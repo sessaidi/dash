@@ -49,8 +49,10 @@ extension AcmeIntegration {
 A route is a path with `{field}` taken from the input (percent-encoded), query parameters
 (`"50"`, `.input("state", default: "open")`, `.limit("limit", default: 15, max: 50)`,
 `.compute { input in … }`), where the list is in the answer (`items: "issues"`), paging
-(`.linkHeader`, `.token`, `.link`) and a limit (`.first(150)`, `.last(60)`). A mapper names the
-fields to keep, each from a path: `"user.login"`, `"labels[].name"` (each element's name),
+(`.linkHeader`, `.token`, `.link`), how many items the input wants (`maxItems: .limit("limit",
+default: 25, max: 200)`: paging stops once they're in) and a limit (`.first(150)`, `.last(60)`).
+A mapper names the fields to keep, each from a path: `"user.login"`, `"labels[].name"` (each
+element's name),
 `"run_started_at|created_at"` (the first that isn't null), or `.path("draft", or: false)`,
 `.exists("merged_at")`, `.prefix("head_sha", 7)`, `.firstLine("message")`,
 `.list("files", fileMapper, limit: .first(150))`, `IngestField { item, input in … }` (nil leaves
