@@ -17,6 +17,9 @@ public struct IngestRoute {
     public var items: String?
     public var paging: IngestPaging?
     public var maxPages: Int
+    /// At most this many items for the input (`.limit("limit", default: 25, max: 200)`): paging
+    /// stops once they're in, and any beyond are dropped.
+    public var maxItems: IngestParam?
     /// Which of the list's items are kept, after `keep`.
     public var limit: IngestLimit?
     /// A failure gives the mapper an empty object instead of failing the fetch (rate limits still fail it).
@@ -25,13 +28,15 @@ public struct IngestRoute {
     public var map: IngestMapper?
 
     public init(_ path: String, query: KeyValuePairs<String, IngestParam> = [:], headers: [String: String] = [:], items: String? = nil,
-                paging: IngestPaging? = nil, maxPages: Int = 10, limit: IngestLimit? = nil, optional: Bool = false, map: IngestMapper? = nil) {
+                paging: IngestPaging? = nil, maxPages: Int = 10, maxItems: IngestParam? = nil, limit: IngestLimit? = nil, optional: Bool = false,
+                map: IngestMapper? = nil) {
         self.path = path
         self.query = query
         self.headers = headers
         self.items = items
         self.paging = paging
         self.maxPages = maxPages
+        self.maxItems = maxItems
         self.limit = limit
         self.optional = optional
         self.map = map
@@ -71,8 +76,12 @@ public struct IngestRoute {
         guard var list else { return map?.map(answer, input: input) ?? answer }
         if let keep = map?.keep { list = list.filter { keep($0, input) } }
         if let limit { list = limit.apply(list) }
+        if let most = mostItems(input) { list = Array(list.prefix(most)) }
         return .array(list.map { map?.map($0, input: input) ?? $0 })
     }
+
+    /// `maxItems` for this input.
+    func mostItems(_ input: JSONValue) -> Int? { maxItems?.value(input).flatMap { Int($0) }.map { max($0, 0) } }
 }
 
 /// A query parameter: a fixed value or one from the input.

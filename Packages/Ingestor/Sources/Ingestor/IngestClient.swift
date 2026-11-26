@@ -75,7 +75,7 @@ public struct IngestClient {
         let url = try route.url(for: input)
         do {
             if let paging = route.paging {
-                let items = try await pages(url, paging: paging, maxPages: route.maxPages, headers: route.headers) { page in
+                let items = try await pages(url, paging: paging, maxPages: route.maxPages, maxItems: route.mostItems(input), headers: route.headers) { page in
                     route.items.map { page.at($0)?.array ?? [] } ?? page.array
                 }
                 return route.shape(.null, pagedItems: items, input: input)
@@ -115,14 +115,14 @@ public struct IngestClient {
         }
     }
 
-    /// Every item of a paged list, up to `maxPages` pages. `items` picks a page's items (default:
-    /// the page itself as an array).
-    public func pages(_ pathOrURL: String, paging: IngestPaging, maxPages: Int = 10, headers: [String: String] = [:],
+    /// Every item of a paged list, up to `maxPages` pages, or until there are `maxItems`. `items`
+    /// picks a page's items (default: the page itself as an array).
+    public func pages(_ pathOrURL: String, paging: IngestPaging, maxPages: Int = 10, maxItems: Int? = nil, headers: [String: String] = [:],
                       items: (JSONValue) -> [JSONValue]? = { $0.array }) async throws -> [JSONValue] {
         var all: [JSONValue] = []
         var next: String? = pathOrURL
         var count = 0
-        while let current = next, count < maxPages {
+        while let current = next, count < maxPages, all.count < maxItems ?? .max {
             let page = try await get(current, headers: headers)
             all += items(page.json) ?? []
             count += 1

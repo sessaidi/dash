@@ -87,4 +87,26 @@ struct IngestRouteTests {
         ingestor.notConnected = "Connect Acme first."
         await #expect(throws: ToolError("Connect Acme first.")) { try await ingestor.fetch(runs, ["repo": "acme/billing-api"]) }
     }
+
+    @Test func pagingStopsOnceTheInputHasEnoughItems() async throws {
+        StubHTTP.serve("most.acme.test") { request in
+            switch request.url?.query() ?? "" {
+            case let query where query.contains("next=b"): (200, Data(#"{"issues":[{"key":"KAN-5"}]}"#.utf8), [:])
+            case let query where query.contains("next=a"): (200, Data(#"{"issues":[{"key":"KAN-3"},{"key":"KAN-4"}],"next":"b"}"#.utf8), [:])
+            default: (200, Data(#"{"issues":[{"key":"KAN-1"},{"key":"KAN-2"}],"next":"a"}"#.utf8), [:])
+            }
+        }
+        let ingestor = ingestor("most.acme.test")
+        let search = IngestResource(kind: "acme.search", reader: "acme_search", summary: "Search.", properties: ["limit": JSONSchema.integer("How many.")],
+                                    route: IngestRoute("/search", items: "issues", paging: .token(field: "next", parameter: "next"),
+                                                       maxItems: .limit("limit", default: 3, max: 4), map: .pluck("key")))
+        try await ingestor.fetch(search, [:])
+        #expect(try ingestor.stored(search, [:])?.data == ["KAN-1", "KAN-2", "KAN-3"])
+        #expect(StubHTTP.requests("most.acme.test").count == 2)
+        try await ingestor.fetch(search, ["limit": 1])
+        #expect(try ingestor.stored(search, ["limit": 1])?.data == ["KAN-1"])
+        #expect(StubHTTP.requests("most.acme.test").count == 3)
+        try await ingestor.fetch(search, ["limit": 50])
+        #expect(try ingestor.stored(search, ["limit": 50])?.data == ["KAN-1", "KAN-2", "KAN-3", "KAN-4"])
+    }
 }
