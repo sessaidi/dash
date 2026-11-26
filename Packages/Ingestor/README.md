@@ -161,6 +161,12 @@ it last ran or what failed, and Fetch Now. Choices and last runs are kept in `de
 (no token, a used-up rate limit) nothing is fetched and the section says why; an item with no
 inputs yet (nothing watched) runs as soon as it has some.
 
+A feature can keep an integration's data fetched the same way without sending a request itself:
+its items name the integration's fetchers (`fetcher: "github.tags"`, one item per repository the
+feature follows), and it reads again when they store something by observing
+`IngestNotification.name`, whose `userInfo` holds the `fetcher`, `kind`, `scope` and `key`.
+Releases works this way.
+
 ## Stored data
 
 `ingestor.summary(resources)` counts the stored answers and gives the newest one's time;
