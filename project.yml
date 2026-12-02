@@ -34,7 +34,10 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    CODE_SIGN_IDENTITY: "-"
+    # A stable self-signed certificate, not ad hoc: macOS ties privacy grants (screen and system
+    # audio recording, microphone, calendars) to the signature, and an ad hoc one changes on every
+    # build, so the grants would reset after each rebuild or update.
+    CODE_SIGN_IDENTITY: "Dash Local Signing"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
 targets:
