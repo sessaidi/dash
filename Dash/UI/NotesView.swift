@@ -472,12 +472,16 @@ struct NotesView: View {
             defer { working = nil }
             do {
                 let result = try await notes.run(action, title: note.title, text: current)
+                // The user may have opened another note meanwhile: build on this note's own text.
+                let base = selection?.url == note.url ? text : store.read(note)
+                let updated: String
                 switch action {
-                case .summarize: text = "> [!summary]\n" + result.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n\n" + text
-                case .continueWriting: text += (text.hasSuffix("\n") ? "\n" : "\n\n") + result + "\n"
-                case .actionItems: text += (text.hasSuffix("\n") ? "\n" : "\n\n") + "## Action items\n" + result + "\n"
+                case .summarize: updated = "> [!summary]\n" + result.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n\n" + base
+                case .continueWriting: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + result + "\n"
+                case .actionItems: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + "## Action items\n" + result + "\n"
                 }
-                save(text, to: note)
+                if selection?.url == note.url { text = updated }
+                save(updated, to: note)
             } catch {
                 self.error = error.localizedDescription
             }
