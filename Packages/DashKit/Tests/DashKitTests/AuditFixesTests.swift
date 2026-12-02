@@ -16,6 +16,17 @@ struct AuditFixesTests {
         #expect(Sanitizer.clean("plain text with nothing secret") == "plain text with nothing secret")
     }
 
+    @Test func camelCaseSecretNamesAreJudgedOnWholeParts() {
+        for name in ["accessToken", "refreshToken", "clientSecret", "idToken", "apiKey", "SessionToken", "SecretAccessKey", "AWSSecretAccessKey"] {
+            #expect(Sanitizer.isSecretName(name), "\(name)")
+        }
+        for name in ["maxTokens", "tokenCount", "outputTokens", "authorName", "authoredAt", "API_KEY_COUNT"] {
+            #expect(!Sanitizer.isSecretName(name), "\(name)")
+        }
+        #expect(Sanitizer.nameParts("AWSSecretAccessKey") == ["aws", "secret", "access", "key"])
+        #expect(Sanitizer.nameParts("API_KEY") == ["api", "key"])
+    }
+
     @Test func hugeNumbersNeverTrap() async throws {
         #expect(DashDate.number(1e19) == "1e+19" && DashDate.number(42) == "42" && DashDate.number(1.5) == "1.5")
         let dataset = QueryDataset(name: "rows", summary: "") { _ in [["n": .number(1e19)], ["n": 2]] }

@@ -88,8 +88,8 @@ public enum Sanitizer {
     public static func isSecretName(_ name: String) -> Bool {
         // Judged on whole name parts: "token_count", "max_tokens", "author" aren't secrets;
         // "account_password", "service_account_token", "refresh_tokens" are.
-        let lower = name.lowercased()
-        let parts = lower.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." }).map(String.init)
+        let parts = nameParts(name)
+        let lower = parts.joined(separator: "_")
         if ["author", "authors", "authored", "authored_at", "auth_type", "authorization_url"].contains(lower) { return false }
         if parts.contains(where: { ["count", "counts", "limit", "budget", "usage", "used"].contains($0) }) { return false }
         if parts.last == "tokens", parts.contains(where: { ["max", "input", "output", "total", "prompt", "completion", "cache"].contains($0) }) { return false }
@@ -98,5 +98,34 @@ public enum Sanitizer {
         if lower.contains("api_key") || lower.contains("api-key") || lower.contains("private_key") || lower.contains("access_key")
             || lower.contains("client_secret") || lower.contains("session_key") || lower.contains("signing_key") { return true }
         return lower == "auth"
+    }
+
+    /// The lowercase words of a key name, which `isSecretName` judges one by one:
+    /// "refresh_token", "refresh-token" and "refreshToken" are ["refresh", "token"]. Case is
+    /// read before lowercasing: a word starts at an uppercase letter after a lowercase letter or
+    /// a digit ("sha256Hash"), or at the last capital of an acronym followed by lowercase
+    /// ("AWSSecret" is "aws", "secret"), so "API_KEY" stays ["api", "key"].
+    static func nameParts(_ name: String) -> [String] {
+        let characters = Array(name)
+        var parts: [String] = []
+        var current = ""
+        for (index, character) in characters.enumerated() {
+            if character == "_" || character == "-" || character == "." || character == " " {
+                if !current.isEmpty { parts.append(current) }
+                current = ""
+                continue
+            }
+            if !current.isEmpty, character.isUppercase {
+                let previous = characters[index - 1]
+                let nextIsLower = index + 1 < characters.count && characters[index + 1].isLowercase
+                if previous.isLowercase || previous.isNumber || (previous.isUppercase && nextIsLower) {
+                    parts.append(current)
+                    current = ""
+                }
+            }
+            current.append(character)
+        }
+        if !current.isEmpty { parts.append(current) }
+        return parts.map { $0.lowercased() }
     }
 }
