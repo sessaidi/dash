@@ -65,5 +65,8 @@ Private repositories use the GitHub CLI's login (`gh auth login`).
 | Dash can't write to /Applications | The folder isn't writable for your user | Install by hand once: `scripts/release.sh <version> --install` |
 | Debug builds don't install updates | Running from Xcode or the build folder | Use the app in `/Applications` |
 
-The app is signed ad hoc, not with a Developer ID: the signature check proves the bundle is intact,
-not who built it, so only point **Source** at repositories and folders you trust.
+The app is signed with a self-signed certificate, `Dash Local Signing`, not a Developer ID: the
+signature check proves the bundle is intact, not who built it, so only point **Source** at
+repositories and folders you trust. The certificate must be in your login keychain to build: create it
+once with `scripts/make-signing-cert.sh`. It keeps the signature
+stable, so macOS keeps Dash's Screen & System Audio Recording grant across rebuilds and updates.
