@@ -172,7 +172,8 @@ enum Skills {
 struct SkillsEditor: View {
     @Environment(ExtensionHost.self) private var host
     @Query(sort: \DashSkill.name) private var skills: [DashSkill]
-    @State private var selection: String?
+    /// By identity, not name: the form edits the name.
+    @State private var selection: PersistentIdentifier?
 
     var body: some View {
         HSplitView {
@@ -186,7 +187,7 @@ struct SkillsEditor: View {
                         }
                         Text(skill.whenToUse).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .tag(skill.name)
+                    .tag(skill.persistentModelID)
                 }
             }
             .frame(minWidth: 200, idealWidth: 230)
@@ -196,9 +197,10 @@ struct SkillsEditor: View {
                         var name = "new-skill"
                         var index = 2
                         while skills.contains(where: { $0.name == name }) { name = "new-skill-\(index)"; index += 1 }
-                        host.context.insert(DashSkill(name: name, whenToUse: "When…", instructions: ""))
+                        let skill = DashSkill(name: name, whenToUse: "When…", instructions: "")
+                        host.context.insert(skill)
                         try? host.context.save()
-                        selection = name
+                        selection = skill.persistentModelID
                     }
                     Button("Ask Dashii to Write One", systemImage: "sparkles") {
                         host.draftForClaude("Create a skill (skill_save) for: ")
@@ -206,7 +208,7 @@ struct SkillsEditor: View {
                 }
                 .buttonStyle(.borderless).padding(8)
             }
-            if let skill = skills.first(where: { $0.name == selection }) {
+            if let skill = skills.first(where: { $0.persistentModelID == selection }) {
                 SkillForm(skill: skill) { selection = nil }
             } else {
                 ContentUnavailableView("Skills", systemImage: "graduationcap",
