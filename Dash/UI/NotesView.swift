@@ -363,7 +363,9 @@ struct NotesView: View {
         error = nil
     }
 
+    /// Runs a change to the notes, saving the open note's edits first (a move takes the file as it is on disk).
     private func attempt(_ work: () throws -> Void) {
+        flush()
         do { try work() } catch { self.error = error.localizedDescription }
     }
 
@@ -427,7 +429,9 @@ struct NotesView: View {
     private func flush() {
         saveTask?.cancel()
         saveTask = nil
-        if let selection, store.read(selection) != text { save(text, to: selection) }
+        // A note that was moved, renamed or trashed is no longer at its old path: don't recreate it there.
+        guard let selection, FileManager.default.fileExists(atPath: selection.url.path(percentEncoded: false)) else { return }
+        if store.read(selection) != text { save(text, to: selection) }
     }
 
     private func save(_ snapshot: String, to note: NoteFile) {
