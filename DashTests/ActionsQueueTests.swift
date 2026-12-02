@@ -50,6 +50,22 @@ struct ActionsQueueTests {
         #expect(try host.context.fetch(FetchDescriptor<QueuedAction>()).first?.status == "done")
     }
 
+    @Test func dashiiProposesButNeverRunsARemoteWrite() async throws {
+        let acme = AcmeIntegration()
+        let host = try host(acme)
+        let tools = ActionTools.tools(host: host)
+        let propose = try #require(tools.first { $0.name == "action_propose" })
+        let answer = try await propose.run(["action": "acme.issue.comment.add", "input": ["key": "KAN-123", "text": "Hi"], "reason": "The user asked to ping the reviewer."])
+        #expect(answer["status"] == "awaitingApproval" && answer["requested_by"] == "Dashii" && acme.comments.isEmpty)
+        #expect(answer["note"]?.string?.contains("Don't say it's done") == true)
+
+        let list = try #require(tools.first { $0.name == "actions_list" })
+        let listed = try await list.run(["status": "awaitingApproval"])
+        #expect(listed.array?.count == 1 && listed.array?.first?["cause"] == "The user asked to ping the reviewer.")
+        // The tool's catalog names the built-in local actions too.
+        #expect(propose.description.contains("dash.note.create (local)") && propose.description.contains("acme.issue.comment.add (remote write, needs approval)"))
+    }
+
     @Test func localActionsRunAtOnce() async throws {
         let host = try host(AcmeIntegration())
         let record = try await host.propose("dash.notification.send", ["title": "KAN-123 is blocked"], by: .flow("Blocked tickets digest"))
