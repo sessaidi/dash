@@ -235,7 +235,11 @@ struct CrashNoticeSheet: View {
     @State private var index = 0
 
     var body: some View {
-        let crash = crashes[min(index, crashes.count - 1)]
+        // The sheet can redraw once more while it dismisses, after the crashes were cleared.
+        if crashes.isEmpty { EmptyView() } else { content(crashes[min(index, crashes.count - 1)]) }
+    }
+
+    private func content(_ crash: CrashReport) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
