@@ -101,6 +101,18 @@ try ingestor.syncTables()
 `item.string`, `int`, `bool`, `date` and `strings` read a path with a default. A model can map
 itself instead (`func update(from:)`) when the table gives no mapper.
 
+A table reads each stored answer's items: the answer when it's a list, its `items`, or the
+answer as one item. When some answers nest the list, name it with `items` (answers without it
+are read as usual, so a search and a board can fill one table), and copy the answer's own fields
+onto each item with `inherit`, so one board answer fills an issues table and a sprints table:
+
+```swift
+IngestTable(AcmeSprint.self, from: [board], items: "sprints", inherit: ["board"], id: "id") { row, item in
+    row.id = item.int("id")
+    row.board = item.int("board")
+}
+```
+
 After each fetch, the tables filled by that resource mirror the cache again: one row per item
 (the newest copy), rows whose answers expired are deleted, and unchanged items aren't rewritten.
 Widgets read them with `@Query` and `.modelContainer(database.container)`.
