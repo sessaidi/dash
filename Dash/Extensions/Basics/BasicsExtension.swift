@@ -17,6 +17,30 @@ final class BasicsExtension: DashExtension {
     private weak var host: (any ExtensionContext)?
     func start(host: any ExtensionContext) { self.host = host }
 
+    /// "Dash (local)" actions: what Flows and plugins can queue that changes only this Mac.
+    var executors: [ActionExecutor] {
+        [
+            ActionExecutor(id: "dash.note.create", title: "Create a note", summary: "Write a Markdown note into the notes vault.",
+                           properties: ["title": JSONSchema.string("Note title."), "markdown": JSONSchema.string("The note's text."),
+                                        "folder": JSONSchema.string("Optional folder in the vault.")],
+                           required: ["title"], effect: .local,
+                           target: { input in ["folder", "title"].compactMap { input[$0]?.string }.joined(separator: " / ") },
+                           describe: { "Create the note “\($0["title"]?.string ?? "")”" }) { [weak self] input in
+                guard let host = self?.host else { throw ToolError("Dash isn't ready.") }
+                let url = try host.createNote(title: input["title"]?.string ?? "Untitled", markdown: input["markdown"]?.string ?? "",
+                                              folder: input["folder"]?.string)
+                return ["note": .string(url.deletingPathExtension().lastPathComponent)]
+            },
+            ActionExecutor(id: "dash.notification.send", title: "macOS notification", summary: "Show a macOS notification.",
+                           properties: ["title": JSONSchema.string("Title."), "body": JSONSchema.string("Text.")],
+                           required: ["title"], effect: .local, idempotent: true,
+                           target: { $0["title"]?.string ?? "" }, describe: { "Notify “\($0["title"]?.string ?? "")”" }) { input in
+                Notifier.shared.notifyNow(title: input["title"]?.string ?? "Dash", body: input["body"]?.string ?? "")
+                return [:]
+            },
+        ]
+    }
+
     /// Claude requests Dash recorded, per day.
     var activitySeries: [ActivitySeries] {
         func calls(_ interval: DateInterval) -> [ClaudeCall] {

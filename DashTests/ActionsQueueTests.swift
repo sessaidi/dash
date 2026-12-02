@@ -49,4 +49,10 @@ struct ActionsQueueTests {
         #expect(approved?.status == .done && acme.comments == ["Ready for review"])
         #expect(try host.context.fetch(FetchDescriptor<QueuedAction>()).first?.status == "done")
     }
+
+    @Test func localActionsRunAtOnce() async throws {
+        let host = try host(AcmeIntegration())
+        let record = try await host.propose("dash.notification.send", ["title": "KAN-123 is blocked"], by: .flow("Blocked tickets digest"))
+        #expect(record.status == .done && record.summary == "Notify “KAN-123 is blocked”")
+    }
 }
