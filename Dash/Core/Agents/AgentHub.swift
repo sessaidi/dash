@@ -268,6 +268,8 @@ final class AgentHub {
             guard let script = input["script"]?.string else { throw ToolError("Give a script.") }
             // Tools that change things ask the user, as when the agent calls them directly.
             var runner = DashScript(host: host, tools: allowed) { tool, input in
+                // The user's hooks apply too: a script must not get around a Block or Ask-first hook.
+                if case .deny(let reason) = await HookEngine.shared.beforeTool(tool.name, input: input) { return reason }
                 guard tool.requiresApproval else { return nil }
                 let approved = await host.permissions.ask(icon: "hammer", title: "\(agent.name) wants to run \(tool.name)",
                                                           message: ChatSession.summary(of: tool.description), input: input,
