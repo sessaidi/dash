@@ -167,7 +167,7 @@ struct BoardPreview: View {
 
 **Tools** (`DashiiTool`): a name, description, JSON-schema properties, `requiresApproval` for
 anything that changes things, `writesRemotely` for anything that writes to another service
-(Dash never gives those to Dashii or agents). Tools Dashii and agents get read Dash's database
+(Dash never gives those to Dashii or agents: they propose an action instead, see Actions). Tools Dashii and agents get read Dash's database
 only. A tool that calls a service and that other extensions run by name is declared
 `callsService: true` (DashKit 2.4): Dash keeps it away from Dashii, agents and hooks.
 
@@ -253,6 +253,45 @@ Bump `version` when the instructions change (it's part of the cache key).
 (`DashiiModel`: strong, balanced, fast, deep), efforts, an optional on/off switch, and prompt
 templates with `{{variables}}`. Dash shows them in an **AI** tab (per widget, or per extension).
 
+### Actions (DashKit 2.5)
+
+Nothing writes to a service except through the **actions queue**. An integration declares what
+it can change as `executors` (`ActionExecutor`); features, Dashii, agents and Flows queue a
+request, and the integration's executor runs it:
+
+```swift
+var executors: [ActionExecutor] {
+    [ActionExecutor(id: "acme.issue.transition", title: "Move to a status", summary: "Move an issue to another status.",
+                    properties: ["key": JSONSchema.string("KAN-123"), "status": JSONSchema.string("Done")], required: ["key", "status"],
+                    idempotent: true,
+                    target: { $0["key"]?.string ?? "" },
+                    describe: { "Move \($0["key"]?.string ?? "") to \($0["status"]?.string ?? "")" },
+                    snapshot: { [weak self] input in ["status": .string(try await self?.status(of: input) ?? "")] },
+                    undo: { input, before, _ in ActionUndo(action: "acme.issue.transition", input: ["key": input["key"] ?? nil, "status": before["status"] ?? nil]) }
+    ) { [weak self] input in
+        try await self?.api.transition(input)
+        return ["status": input["status"] ?? nil]
+    }]
+}
+```
+
+- **Ids** are `<integration>.<object>.<verb>`; the first part is the integration that runs it.
+- **Who runs what**: `host.perform(id, input)` is the user's click (a board move, a sheet
+  button) and runs at once. `host.propose(id, input, by: .agent("dev"), cause: …)` is anyone
+  else: a remote write (`effect: .remoteWrite`, the default) waits as *awaiting approval* until
+  the user clicks Approve in Settings › Automation › Actions; a `.local` action runs at once.
+  Dashii and agents propose with the `action_propose` tool; hooks with the "Queue an action"
+  action (Flows).
+- **Retries**: passing errors (network, 429, 5xx) are tried up to 3 times with growing waits.
+  Mark writes that are safe to repeat `idempotent: true`; others stop after an error that may
+  mean the request landed (a timeout, a dropped connection, 500, 504), and the record says so.
+- **Undo**: give `snapshot` (read the state before) and `undo` (the action that restores it,
+  from the input, the snapshot and the run's result, e.g. a new comment's id); the queue keeps
+  the snapshot and offers Undo once the action is done.
+- Records keep who asked (`ActionRequester`), the cause, attempts, duration, the result
+  (sanitized) and the error. `host.actionQueue` lists them; tests get an in-memory queue per
+  `TestHost`.
+
 ### DashQL
 
 Dashii and agents work in Dash through DashQL. Make your data and actions part of it:
@@ -269,7 +308,9 @@ Dashii and agents work in Dash through DashQL. Make your data and actions part o
 - **Rules** (`Rules/<id>.md` in the bundle, loaded by the default `defaultRules`): instructions
   Dashii follows when your tools or AI tasks run. Users can change them; Dashii can only propose.
 - **Hook presets** (`hookPresets`, built with `HookPresetLibrary`): ready-made watchers (a DashQL
-  query run without Dashii that fires on new rows), notifications and agent wake-ups for your data.
+  query run without Dashii that fires on new rows), notifications, agent wake-ups and queued
+  actions (`.queue(action:input:)`, DashKit 2.5) for your data. A hook made from a preset by
+  another author than Dash proposes its actions as a *shared rule*.
 - `defaultCommands` (`/commands`) and `events` (every activity kind you `emit`).
 
 ### More
@@ -357,6 +398,12 @@ DashKit 2.4 added fetch-then-read: `Freshness`, `SyncedStore.rows(kind:scope:max
 `notFetched(_:input:)`, `JSONValue.queryKey` and `capped(toBytes:)`, `DashiiTool.callsService`
 (with its own initializer) and `isForDashii`, and `NetworkSentinel` in DashKitTesting. Plugins
 that use them need `2.4.0`.
+
+DashKit 2.5 added the actions queue: `ActionExecutor`, `DashExtension.executors`,
+`ExtensionContext.actionQueue`, `perform(_:_:cause:)` and `propose(_:_:by:cause:summary:)`,
+`ActionQueue`, `ActionRecord`, `ActionRequest`, `ActionRequester`, `ActionStatus`,
+`ActionEffect`, `ActionRisk`, `ActionUndo`, `ActionStore` and `MemoryActionStore`. Plugins that
+declare executors or queue actions need `2.5.0`.
 
 A new **major** version may break the API. Dash refuses a plugin built for another major (the
 user is told to update it from the Marketplace) and one needing a newer minor than it has. Set
