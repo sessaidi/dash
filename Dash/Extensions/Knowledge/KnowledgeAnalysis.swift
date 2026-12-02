@@ -349,6 +349,10 @@ extension KnowledgeStore {
 
     /// A read-only SQL query over the graph (nodes, edges, symbol_calls), at most `limit` rows.
     func query(_ sql: String, limit: Int = 200) throws -> [[String: JSONValue]] {
+        // `sqlite3_stmt_readonly` is also true for BEGIN, COMMIT, SAVEPOINT, ATTACH and DETACH,
+        // which would leave a transaction open on the shared connection: only queries pass.
+        let first = sql.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "("))).prefix { $0.isLetter }.uppercased()
+        guard ["SELECT", "WITH"].contains(first) else { throw StoreError.sqlite("Only read-only queries (SELECT, WITH…) are allowed.") }
         let statement = try prepare(sql)
         defer { sqlite3_finalize(statement) }
         guard sqlite3_stmt_readonly(statement) != 0 else { throw StoreError.sqlite("Only read-only queries (SELECT, WITH…) are allowed.") }
