@@ -715,9 +715,12 @@ final class KnowledgeExtension: DashExtension {
                 let url = URL(fileURLWithPath: String(node.repo.dropFirst(5))).appending(path: node.path)
                 let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
                 let start = max(node.line, 1)
-                let end = node.kind == "symbol" ? min(max(node.endLine, start), start + 300) : min(lines.count, 200)
+                let end = node.kind == "symbol" ? min(max(node.endLine, start), start + 300) : start - 1 + 200
+                // The indexed line can be past the end of a file that shrank since.
+                let lower = min(start - 1, lines.count)
+                let upper = max(lower, min(end, lines.count))
                 return ["file": .string(url.path), "from": .number(Double(start)),
-                        "code": .string(lines[(start - 1)..<min(end, lines.count)].joined(separator: "\n"))]
+                        "code": .string(lines[lower..<upper].joined(separator: "\n"))]
             },
             DashiiTool(
                 name: "knowledge_find_repos",
