@@ -101,6 +101,18 @@ final class ExtensionHost: ExtensionContext {
     @ObservationIgnored private var retiredContainers: [ModelContainer] = []
 
     var context: ModelContext { container.mainContext }
+
+    @ObservationIgnored private var queue: ActionQueue?
+    /// What extensions, Dashii, agents and Flows asked to change, run by the owning integration's
+    /// executor. Remote writes anyone but the user asks for wait for the user's approval.
+    var actionQueue: ActionQueue {
+        if let queue { return queue }
+        let made = ActionQueue(store: SwiftDataActionStore { [unowned self] in context }, activity: activity) { [weak self] in
+            self?.executors ?? []
+        }
+        queue = made
+        return made
+    }
     /// Claude for features and plugins: Claude Code with the user's Claude login.
     var dashii: any DashiiService { ClaudeCodeService(settings: settings) }
 
@@ -120,7 +132,7 @@ final class ExtensionHost: ExtensionContext {
     /// store is a lightweight migration, so hot-installed plugins can grow the schema.
     static func makeContainer(models: [any PersistentModel.Type], inMemory: Bool) throws -> ModelContainer {
         let schema = Schema([WidgetRecord.self, DashboardPage.self, SidebarSection.self, ClaudeCall.self,
-                             AutomationRule.self, AutomationCommand.self, AutomationHook.self, HookRun.self, StoredSecret.self, ChatConversation.self, SyncedRecordModel.self, DashSkill.self, PermissionGrant.self] + models)
+                             AutomationRule.self, AutomationCommand.self, AutomationHook.self, HookRun.self, StoredSecret.self, ChatConversation.self, SyncedRecordModel.self, DashSkill.self, PermissionGrant.self, QueuedAction.self] + models)
         let configuration = inMemory
             ? ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
             : ModelConfiguration(schema: schema, url: try storeURL())
