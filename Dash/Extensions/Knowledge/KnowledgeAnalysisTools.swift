@@ -239,7 +239,10 @@ extension KnowledgeExtension {
         let url = URL(fileURLWithPath: String(node.repo.dropFirst(5))).appending(path: node.path)
         if let text = try? String(contentsOf: url, encoding: .utf8) {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-            let range = node.kind == "symbol" ? max(node.line - 1, 0)..<min(max(node.endLine, node.line), lines.count) : 0..<min(lines.count, 200)
+            // The indexed lines can be past the end of a file that shrank since.
+            let lower = node.kind == "symbol" ? min(max(node.line - 1, 0), lines.count) : 0
+            let upper = node.kind == "symbol" ? max(lower, min(max(node.endLine, node.line), lines.count)) : min(lines.count, 200)
+            let range = lower..<upper
             sections.append(("source", .string(lines[range].joined(separator: "\n"))))
         }
         if node.kind == "symbol" {
