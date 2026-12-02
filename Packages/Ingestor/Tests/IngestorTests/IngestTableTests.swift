@@ -171,7 +171,8 @@ struct IngestTableTests {
     }
 
     @Test func aDatabaseThatCantBeOpenedIsMadeAgainAndRebuiltFromTheCache() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "ingest-\(UUID().uuidString)")
+        // A space, as in the real folder (Application Support): paths must not be percent-encoded.
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ingest \(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         service.pulls["acme/billing-api"] = [["number": 7, "title": "Fix the invoice total"]]
 
@@ -193,7 +194,8 @@ struct IngestTableTests {
     }
 
     @Test func aFeatureReadsAnIntegrationsTablesWithoutChangingThem() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "ingest-\(UUID().uuidString)")
+        // A space, as in the real folder (Application Support): paths must not be percent-encoded.
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ingest \(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let ingestor = ingestor(try IngestDatabase(name: "acme", models: [AcmePull.self], folder: folder))
         service.pulls["acme/billing-api"] = [["number": 7, "title": "Fix the invoice total"]]

@@ -127,7 +127,7 @@ public final class IngestDatabase {
         let folder = folder ?? Self.folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: name + ".store")
-        let existed = FileManager.default.fileExists(atPath: url.path())
+        let existed = FileManager.default.fileExists(atPath: url.path(percentEncoded: false))
         let configuration = ModelConfiguration(name, schema: schema, url: url)
         do {
             container = try ModelContainer(for: schema, configurations: configuration)
@@ -153,7 +153,7 @@ public final class IngestDatabase {
     /// another schema version), and the feature reads through the integration's readers instead.
     public static func reading(name: String, models: [any PersistentModel.Type], folder: URL? = nil) -> IngestDatabase? {
         let url = (folder ?? Self.folder).appending(path: name + ".store")
-        guard FileManager.default.fileExists(atPath: url.path()) else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return nil }
         let schema = Schema(models)
         guard let container = try? ModelContainer(for: schema, configurations: ModelConfiguration(name, schema: schema, url: url, allowsSave: false))
         else { return nil }
@@ -169,7 +169,7 @@ public final class IngestDatabase {
     /// The store and its SQLite side files.
     static func deleteFiles(at url: URL) {
         for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(at: URL(filePath: url.path() + suffix))
+            try? FileManager.default.removeItem(at: URL(filePath: url.path(percentEncoded: false) + suffix))
         }
     }
 }
