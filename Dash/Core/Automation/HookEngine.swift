@@ -36,8 +36,18 @@ final class HookEngine {
         for hook in hooks() where hook.enabled {
             if case .launch = hook.trigger { Task { await run(hook, values: Self.baseValues()) } }
         }
+        // Database events: integrations post this after storing what they fetched (Ingestor).
+        NotificationCenter.default.addObserver(forName: Self.storedNotification, object: nil, queue: .main) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            let kind = info["kind"] as? String ?? ""
+            let scope = info["scope"] as? String ?? ""
+            MainActor.assumeIsolated { self?.dataStored(kind: kind, scope: scope) }
+        }
         checkSchedules()
     }
+
+    /// Ingestor's `IngestNotification.name`: Dash doesn't link Ingestor, plugins do.
+    static let storedNotification = Notification.Name("DashIngestorStored")
 
     func hooks() -> [AutomationHook] {
         (try? host?.context.fetch(FetchDescriptor<AutomationHook>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
@@ -94,6 +104,33 @@ final class HookEngine {
     }
 
     @ObservationIgnored private var lastChecked: [UUID: Date] = [:]
+
+    /// Runs the hooks waiting for `kind` to be stored: on every store, or on the new and changed
+    /// rows of their query.
+    func dataStored(kind: String, scope: String) {
+        guard let host else { return }
+        for hook in hooks() where hook.enabled {
+            guard case .dataChanged(let wanted, let query, let key) = hook.trigger, Self.kindMatches(wanted, kind) else { continue }
+            var values = Self.baseValues()
+            values["kind"] = kind
+            values["scope"] = scope
+            guard let query, !query.isEmpty else {
+                Task { await run(hook, values: values) }
+                continue
+            }
+            Task {
+                guard let rows = try? await DashQL.engine(host: host).run(DashQL.resolveSelections(query, host: host).text).rows else { return }
+                // Whole rows unless a key is given: a changed row is new to the hook (an update).
+                let fresh = Self.newRows(rows, key: key, hookID: hook.id)
+                guard !fresh.isEmpty else { return }
+                await run(hook, values: Self.watcherValues(fresh).merging(values) { current, _ in current })
+            }
+        }
+    }
+
+    static func kindMatches(_ wanted: String, _ kind: String) -> Bool {
+        wanted == "*" || wanted == kind || (wanted.hasSuffix("*") && kind.hasPrefix(String(wanted.dropLast())))
+    }
 
     /// The rows not seen on the previous check (none on the first: that check sets the baseline).
     /// What was seen is kept per hook, so a restart doesn't fire on everything again.
@@ -194,6 +231,12 @@ final class HookEngine {
                 output = try await tool.run(json).jsonString()
             case .shell(let command):
                 output = try await shell(fill(command), hook: hook)
+            case .queue(let action, let input):
+                let json = try JSONValue.parse(fill(input).isEmpty ? "{}" : fill(input))
+                let requester: ActionRequester = hook.sharedBy.map { .rule("\($0), \(hook.name)") } ?? .flow(hook.name)
+                let record = try await host.propose(action, json, by: requester, cause: "\(requester.label), woken by \(hook.trigger.summary.lowercased())")
+                if record.status == .failed { throw ToolError(record.error ?? "\(record.summary) failed.") }
+                output = "\(record.status.label): \(record.summary)"
             case .agent(let id, let context):
                 guard !id.isEmpty, AgentHub.shared.entry(id) != nil else { throw ToolError("Pick the agent this hook wakes.") }
                 let report = try await AgentHub.shared.run(id, reason: "Woken by “\(hook.name)”: \(fill(context))")
@@ -283,6 +326,7 @@ final class HookEngine {
         case .beforeTool: names += ["tool.name", "tool.input"]
         case .afterTool: names += ["tool.name", "tool.input", "tool.result"]
         case .query: names += ["count", "rows", "first.<field>"]
+        case .dataChanged(_, let query, _): names += ["kind", "scope"] + (query == nil ? [] : ["count", "rows", "first.<field>"])
         default: break
         }
         return names

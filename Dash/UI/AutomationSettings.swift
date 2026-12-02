@@ -330,7 +330,7 @@ struct HooksEditor: View {
                     ForEach(HookPreset.categories(host: host), id: \.self) { category in
                         Menu(category) {
                             ForEach(presets.filter { $0.category == category }) { preset in
-                                Button(preset.name + Self.missingNote(preset, host: host)) { add(name: preset.name, trigger: preset.trigger, action: preset.action) }
+                                Button(preset.name + Self.missingNote(preset, host: host)) { add(name: preset.name, trigger: preset.trigger, action: preset.action, sharedBy: preset.sharedBy) }
                             }
                         }
                     }
@@ -360,8 +360,9 @@ struct HooksEditor: View {
         return available ? "" : " (needs its plugin)"
     }
 
-    private func add(name: String, trigger: HookTrigger, action: HookAction) {
+    private func add(name: String, trigger: HookTrigger, action: HookAction, sharedBy: String? = nil) {
         let hook = AutomationHook(name: name, trigger: trigger, action: action)
+        hook.sharedBy = sharedBy
         host.context.insert(hook)
         try? host.context.save()
         selection = hook.id
@@ -434,7 +435,7 @@ private struct HookForm: View {
 
     // MARK: Trigger
 
-    private enum TriggerKind: String, CaseIterable { case event, query, schedule, launch, beforeTool, afterTool }
+    private enum TriggerKind: String, CaseIterable { case event, query, dataChanged, schedule, launch, beforeTool, afterTool }
 
     private var triggerKind: Binding<TriggerKind> {
         Binding(get: {
@@ -445,6 +446,7 @@ private struct HookForm: View {
             case .beforeTool: .beforeTool
             case .afterTool: .afterTool
             case .query: .query
+            case .dataChanged: .dataChanged
             }
         }, set: { kind in
             switch kind {
@@ -454,6 +456,7 @@ private struct HookForm: View {
             case .beforeTool: hook.trigger = .beforeTool(name: host.availableTools.first?.name ?? "*")
             case .afterTool: hook.trigger = .afterTool(name: host.availableTools.first?.name ?? "*")
             case .query: hook.trigger = .query(query: "from pods where status ~ crash", everyMinutes: 5, key: "name")
+            case .dataChanged: hook.trigger = .dataChanged(kind: host.fetchers.first?.name ?? "*", query: nil, key: nil)
             }
         })
     }
@@ -463,6 +466,7 @@ private struct HookForm: View {
         Picker("Trigger", selection: triggerKind) {
             Text("An event happens").tag(TriggerKind.event)
             Text("Watch: a query finds something new").tag(TriggerKind.query)
+            Text("Data is stored (a database event)").tag(TriggerKind.dataChanged)
             Text("On a schedule").tag(TriggerKind.schedule)
             Text("Dash starts").tag(TriggerKind.launch)
             Text("Before Dashii runs a tool").tag(TriggerKind.beforeTool)
@@ -508,6 +512,19 @@ private struct HookForm: View {
                       prompt: Text("a field, e.g. name or key (empty: the whole row)"))
             Text("Dash runs the query itself, without Dashii, and fires only for rows it hasn't seen before; the first check just takes note of what's there. Easier: ask Dashii to set up a watcher.")
                 .font(.caption).foregroundStyle(.secondary)
+        case .dataChanged(let kind, let query, let key):
+            Picker("When stored", selection: Binding(get: { kind }, set: { hook.trigger = .dataChanged(kind: $0, query: query, key: key) })) {
+                Text("Anything").tag("*")
+                ForEach(host.fetchers.map(\.name).sorted(), id: \.self) { Text($0).tag($0) }
+                if kind != "*", !host.fetchers.contains(where: { $0.name == kind }) { Text(kind).tag(kind) }
+            }
+            TextField("Only rows of", text: Binding(get: { query ?? "" }, set: { hook.trigger = .dataChanged(kind: kind, query: $0.isEmpty ? nil : $0, key: key) }),
+                      prompt: Text("optional DashQL, e.g. from prs where state = merged"), axis: .vertical)
+                .font(.callout.monospaced()).lineLimit(1...4)
+            TextField("Rows are the same when", text: Binding(get: { key ?? "" }, set: { hook.trigger = .dataChanged(kind: kind, query: query, key: $0.isEmpty ? nil : $0) }),
+                      prompt: Text("a field (empty: the whole row, so a changed row fires too)"))
+            Text("Fires when an integration stores what it fetched. With a query, only for its rows that are new or changed since last time; the first time just takes note of what's there.")
+                .font(.caption).foregroundStyle(.secondary)
         case .launch:
             Text("Runs each time Dash opens.").foregroundStyle(.secondary)
         case .beforeTool(let name):
@@ -537,7 +554,7 @@ private struct HookForm: View {
 
     // MARK: Action
 
-    private enum ActionKind: String, CaseIterable { case prompt, command, note, notify, agent, tool, shell, requireApproval, block }
+    private enum ActionKind: String, CaseIterable { case prompt, command, note, notify, agent, tool, queue, shell, requireApproval, block }
 
     private var actionKind: Binding<ActionKind> {
         Binding(get: {
@@ -549,6 +566,7 @@ private struct HookForm: View {
             case .tool: .tool
             case .agent: .agent
             case .shell: .shell
+            case .queue: .queue
             case .requireApproval: .requireApproval
             case .block: .block
             }
@@ -560,6 +578,7 @@ private struct HookForm: View {
             case .notify: hook.action = .notify(title: "{{event.title}}", body: "{{event.detail}}")
             case .tool: hook.action = .tool(name: host.availableTools.first?.name ?? "", input: "{}")
             case .shell: hook.action = .shell(command: "")
+            case .queue: hook.action = .queue(action: host.executors.first?.id ?? "", input: "{}")
             case .agent: hook.action = .agent(id: AgentHub.shared.entries.first?.id ?? "", context: "{{count}} new: {{rows}}")
             case .requireApproval: hook.action = .requireApproval(message: "Dashii wants to run {{tool.name}}.")
             case .block: hook.action = .block(message: "Not allowed by the user's hook.")
@@ -576,6 +595,7 @@ private struct HookForm: View {
             Text("Notify me").tag(ActionKind.notify)
             Text("Wake an agent").tag(ActionKind.agent)
             Text("Run a tool").tag(ActionKind.tool)
+            Text("Queue an action (a Flow)").tag(ActionKind.queue)
             Text("Run a shell command").tag(ActionKind.shell)
             if case .beforeTool = hook.trigger {
                 Text("Ask me first").tag(ActionKind.requireApproval)
@@ -622,6 +642,17 @@ private struct HookForm: View {
             TextField("What to tell it", text: Binding(get: { context }, set: { hook.action = .agent(id: id, context: $0) }), axis: .vertical)
                 .lineLimit(1...4)
             Text("The agent runs only when this hook fires, with what it found, then reports its findings like a scheduled run.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .queue(let action, let input):
+            Picker("Action", selection: Binding(get: { action }, set: { hook.action = .queue(action: $0, input: input) })) {
+                ForEach(host.executors, id: \.id) { Text("\($0.id) — \($0.title)").tag($0.id) }
+                if !host.executors.contains(where: { $0.id == action }) { Text(action).tag(action) }
+            }
+            TextEditor(text: Binding(get: { input }, set: { hook.action = .queue(action: action, input: $0) }))
+                .font(.body.monospaced()).frame(minHeight: 70).scrollContentBackground(.hidden)
+            Label(host.actionQueue.executor(action)?.effect == .local
+                  ? "Runs at once: it only changes this Mac."
+                  : "Waits for your approval in the actions queue before anything is written.", systemImage: "checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         case .shell(let command):
             TextField("Command", text: Binding(get: { command }, set: { hook.action = .shell(command: $0) }), prompt: Text("e.g. say {{event.title}}"))

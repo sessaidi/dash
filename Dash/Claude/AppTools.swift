@@ -183,6 +183,7 @@ enum AppTools {
                         action = .agent(id: agent, context: context)
                     }
                     let hook = AutomationHook(name: input["name"]?.string ?? preset.name, trigger: preset.trigger, action: action)
+                    hook.sharedBy = preset.sharedBy
                     context.insert(hook)
                     try context.save()
                     return ["id": .string(hook.id.uuidString), "when": .string(preset.trigger.summary), "do": .string(action.summary)]

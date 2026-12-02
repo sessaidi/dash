@@ -10,6 +10,9 @@ struct HookPreset: Identifiable {
     let name: String
     let trigger: HookTrigger
     let action: HookAction
+    /// Who wrote it, when that's someone else than Dash (a third-party plugin's preset): hooks made
+    /// from it are shared rules.
+    var sharedBy: String?
 
     /// The dataset a watcher reads.
     var dataset: String? {
@@ -37,7 +40,13 @@ struct HookPreset: Identifiable {
     @MainActor
     static func all(host: ExtensionHost) -> [HookPreset] {
         generic + host.extensions.filter { host.isEnabled($0) }.flatMap { item in
-            item.hookPresets.compactMap { preset(from: $0, category: $0.category ?? item.name) }
+            item.hookPresets.compactMap { spec in
+                preset(from: spec, category: spec.category ?? item.name).map { preset in
+                    var preset = preset
+                    if item.author.name != ExtensionAuthor.dash.name { preset.sharedBy = item.author.name }
+                    return preset
+                }
+            }
         }
     }
 
@@ -66,6 +75,7 @@ struct HookPreset: Identifiable {
         case .notify(let title, let body): action = .notify(title: title, body: body)
         case .wakeAgent(let context): action = .agent(id: "", context: context)
         case .ask(let prompt, let noteTitle): action = .prompt(prompt: prompt, noteTitle: noteTitle, notify: true)
+        case .queue(let id, let input): action = .queue(action: id, input: input)
         @unknown default: return nil
         }
         return HookPreset(id: spec.id, category: category, name: spec.name, trigger: trigger, action: action)

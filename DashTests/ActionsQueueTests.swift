@@ -71,4 +71,47 @@ struct ActionsQueueTests {
         let record = try await host.propose("dash.notification.send", ["title": "KAN-123 is blocked"], by: .flow("Blocked tickets digest"))
         #expect(record.status == .done && record.summary == "Notify “KAN-123 is blocked”")
     }
+
+    @Test func aFlowWokenByStoredDataProposesItsAction() async throws {
+        let acme = AcmeIntegration()
+        let host = try host(acme)
+        HookEngine.shared.start(host: host)
+        let hook = AutomationHook(name: "Ship ticket", trigger: .dataChanged(kind: "github.*", query: nil, key: nil),
+                                  action: .queue(action: "acme.issue.comment.add", input: #"{"key": "KAN-123", "text": "Merged ({{kind}})"}"#))
+        host.context.insert(hook)
+        try host.context.save()
+
+        HookEngine.shared.dataStored(kind: "jira.board", scope: "acme")  // not its kind
+        HookEngine.shared.dataStored(kind: "github.pulls", scope: "acme")
+        for _ in 0..<100 where host.actionQueue.awaiting.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+
+        let proposed = try #require(host.actionQueue.awaiting.first)
+        #expect(host.actionQueue.awaiting.count == 1)
+        #expect(proposed.requester == .flow("Ship ticket") && proposed.input["text"] == "Merged (github.pulls)")
+        #expect(proposed.cause?.hasPrefix("Flow: Ship ticket, woken by when github.* data is stored") == true)
+        #expect(acme.comments.isEmpty)
+
+        // A hook someone shared proposes as a shared rule.
+        hook.sharedBy = "Grace"
+        try host.context.save()
+        let run = await HookEngine.shared.run(hook, values: ["kind": "github.pulls"])
+        #expect(run.succeeded && host.actionQueue.awaiting.first?.requester == .rule("Grace, Ship ticket"))
+        host.context.delete(hook)
+    }
+
+    @Test func pluginPresetsQueueActionsAsSharedRules() throws {
+        let spec = HookPresetSpec(id: "acme.assign-bugs", name: "Assign new bugs", trigger: .event(kind: "issue.appeared", criticalOnly: false),
+                                  action: .queue(action: "acme.issue.comment.add", input: #"{"key": "{{event.title}}", "text": "Triaged"}"#))
+        let preset = try #require(HookPreset.preset(from: spec, category: "Acme"))
+        #expect(preset.action == .queue(action: "acme.issue.comment.add", input: #"{"key": "{{event.title}}", "text": "Triaged"}"#))
+    }
+
+    @Test func dataChangedTriggersRoundTripAndMatchKinds() throws {
+        let trigger = HookTrigger.dataChanged(kind: "jira.board", query: "from issues where status = Blocked", key: "key")
+        #expect(try JSONDecoder().decode(HookTrigger.self, from: JSONEncoder().encode(trigger)) == trigger)
+        #expect(trigger.summary.hasPrefix("When jira.board data is stored, and `from issues"))
+        #expect(HookEngine.kindMatches("*", "x") && HookEngine.kindMatches("github.*", "github.pulls") && !HookEngine.kindMatches("github.pull", "github.pulls"))
+        #expect(HookEngine.placeholders(for: trigger).contains("first.<field>") && HookEngine.placeholders(for: .dataChanged(kind: "*", query: nil, key: nil)).contains("scope"))
+        #expect(HookAction.queue(action: "acme.issue.comment.add", input: "{}").summary == "Queue acme.issue.comment.add")
+    }
 }

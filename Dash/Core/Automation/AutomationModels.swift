@@ -46,6 +46,9 @@ final class AutomationHook {
     var triggerData: Data
     var actionData: Data
     var createdAt: Date
+    /// Who shared it, when it came from a preset someone else wrote: its queued actions are
+    /// "Shared rule" requests.
+    var sharedBy: String?
     var lastRun: Date?
     var lastStatus: String?
 
@@ -102,6 +105,10 @@ enum HookTrigger: Codable, Hashable {
     /// A watcher: every `everyMinutes`, Dash runs this DashQL query itself (no Claude) and fires
     /// when rows appear that weren't there last time, told apart by `key` (a field) or the whole row.
     case query(query: String, everyMinutes: Int, key: String?)
+    /// A database event: an integration stored new data of `kind` ("jira.board", "github.*").
+    /// With a DashQL `query`, fires on its rows that are new or changed since the last time
+    /// (row insert or update), told apart by `key`; without one, on every store.
+    case dataChanged(kind: String, query: String?, key: String?)
 
     var summary: String {
         switch self {
@@ -113,6 +120,8 @@ enum HookTrigger: Codable, Hashable {
         case .beforeTool(let name): "Before Dashii runs \(name)"
         case .afterTool(let name): "After Dashii ran \(name)"
         case .query(let query, let minutes, _): "When `\(query.count > 60 ? String(query.prefix(60)) + "…" : query)` finds something new (every \(minutes) min)"
+        case .dataChanged(let kind, let query, _):
+            "When \(kind) data is stored" + (query.map { ", and `\($0.count > 60 ? String($0.prefix(60)) + "…" : $0)` has new or changed rows" } ?? "")
         }
     }
 }
@@ -132,6 +141,9 @@ enum HookAction: Codable, Hashable {
     case agent(id: String, context: String)
     /// A shell command; asks every time before running.
     case shell(command: String)
+    /// Queue an action (actions queue): a remote write waits for the user's approval, a local
+    /// one runs. This is what makes a hook a Flow. `input` is JSON with `{{placeholders}}`.
+    case queue(action: String, input: String)
     /// Before a tool: ask the user first.
     case requireApproval(message: String)
     /// Before a tool: refuse it, telling Claude why.
@@ -146,6 +158,7 @@ enum HookAction: Codable, Hashable {
         case .tool(let name, _): "Run \(name)"
         case .agent(let id, _): id.isEmpty ? "Wake an agent (pick one)" : "Wake agent \(id)"
         case .shell: "Run a shell command"
+        case .queue(let action, _): "Queue \(action)"
         case .requireApproval: "Ask me first"
         case .block: "Block it"
         }
