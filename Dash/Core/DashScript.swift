@@ -299,7 +299,10 @@ struct DashScript {
             return name == "add_widget" ? ["id": "(the new widget)"] : name == "create_page" ? ["id": "(the new page)"] : .null
         }
         if let denied = await gate(tool, input) { throw ToolError(denied) }
-        return try await tool.run(input)
+        let result = try await tool.run(input)
+        // After-tool hooks see each tool the script ran, as when it is called directly.
+        HookEngine.shared.afterTool(name, input: input, result: Sanitizer.clean(result).jsonString())
+        return result
     }
 
     private func widgetID(_ name: String) throws -> String {
