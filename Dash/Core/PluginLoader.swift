@@ -271,7 +271,10 @@ final class HotPlugins {
         var record = PluginLoader.inspect(url, bundled: false)
         if host.plugins.contains(where: { $0.id == record.id && $0.isLoaded }) { return record }
         var ids = Set(host.extensions.map(\.id))
-        if case .failed = record.state {} else {
+        if case .failed = record.state {} else if PluginLoader.approvals[record.id] != record.sha256 {
+            // The approval was given for the build inspected earlier; the one on disk now may differ.
+            record.state = .needsApproval
+        } else {
             let (state, made) = PluginLoader.load(url, reserved: &ids)
             record.state = state
             do { try host.addHotLoaded(made) } catch {
