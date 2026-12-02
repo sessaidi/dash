@@ -21,6 +21,10 @@ public struct HookPresetSpec: Sendable, Equatable, Identifiable {
         case wakeAgent(context: String)
         /// Ask Dashii, optionally saving the answer as a note.
         case ask(prompt: String, noteTitle: String?)
+        /// Queue an action (DashKit 2.5): a remote write waits for the user's approval. A preset
+        /// from a plugin someone else wrote shows up as a shared rule. `input` is JSON with
+        /// `{{placeholders}}`.
+        case queue(action: String, input: String)
     }
 
     /// Stable, unique across extensions (prefix it with the extension id).
