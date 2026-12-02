@@ -60,6 +60,9 @@ public protocol DashExtension: AnyObject {
     /// What it can fetch from its service into Dash's database when Dashii or an agent asks
     /// (`data_fetch`): they read the database, never the service. See `DataFetcher`.
     var fetchers: [DataFetcher] { get }
+    /// What it can change for the user, run only through the actions queue (DashKit 2.5): an
+    /// integration's writes to its service, or Dash-local actions. See `ActionExecutor`.
+    var executors: [ActionExecutor] { get }
     /// Background agents it offers (an SRE watching clusters, a triager…). See `AgentDefinition`.
     var agents: [AgentDefinition] { get }
     /// Counts per day it can chart (the Activity Heatmap widget). See `ActivitySeries`.
@@ -91,6 +94,7 @@ extension DashExtension {
     public var events: [EventDefinition] { [] }
     public var knowledge: [KnowledgeEntity] { [] }
     public var fetchers: [DataFetcher] { [] }
+    public var executors: [ActionExecutor] { [] }
     public var agents: [AgentDefinition] { [] }
     public var activitySeries: [ActivitySeries] { [] }
     public var secretKeys: [SecretKey] { [] }
@@ -345,6 +349,10 @@ public protocol ExtensionContext: AnyObject, Sendable {
     /// callouts (`> [!NOTE]`) and Mermaid diagrams, read-only. GitHub's HTML comments are left
     /// out. Hosts before DashKit 2.2 draw inline Markdown only.
     func markdown(_ text: String) -> AnyView
+    /// The actions queue (DashKit 2.5): features, Dashii, agents and Flows queue what they want
+    /// changed, the owning integration's executor runs it, and remote writes anyone but the
+    /// user asks for wait for the user's approval. Use `perform` and `propose`.
+    var actionQueue: ActionQueue { get }
 }
 
 extension ExtensionContext {
@@ -370,6 +378,9 @@ extension ExtensionContext {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return AnyView(Text((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)).textSelection(.enabled))
     }
+
+    /// Default for hosts without their own queue (test fakes): one in memory per host.
+    public var actionQueue: ActionQueue { DefaultActionQueues.queue(for: self) }
 
     /// Default for hosts without saved choices (test fakes): ignored.
     public func setAIChoice(_ choice: AITaskChoice?, task: String, scope: AIScope) {}
