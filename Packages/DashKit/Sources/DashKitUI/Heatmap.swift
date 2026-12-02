@@ -23,7 +23,12 @@ public struct ActivityHeatmap: View {
         self.format = format
     }
 
-    private let calendar = Calendar.current
+    /// Weeks start on Sunday whatever the locale, to match the Mon/Wed/Fri row labels.
+    private let calendar: Calendar = {
+        var calendar = Calendar.current
+        calendar.firstWeekday = 1
+        return calendar
+    }()
 
     /// Weeks (columns) of seven days (Sunday first), padded to whole weeks.
     private var weeks: [[Date]] {
