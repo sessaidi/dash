@@ -257,7 +257,15 @@ final class MarketplaceFeature: DashExtension {
 
     // MARK: Install state
 
-    static func pluginURL(for id: String) -> URL { PluginLoader.userFolder.appending(path: "\(id).dashplugin") }
+    /// Where a plugin is installed. The id comes from a registry, which isn't trusted: one like
+    /// `../../Desktop/x` would point outside the Plugins folder.
+    static func pluginURL(for id: String) throws -> URL {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !id.isEmpty, !id.hasPrefix("."), id.unicodeScalars.allSatisfy(allowed.contains) else {
+            throw ToolError("“\(id)” isn't a valid plugin id (letters, digits, “.”, “_” and “-” only).")
+        }
+        return PluginLoader.userFolder.appending(path: "\(id).dashplugin")
+    }
     private static let pluginInstallsKey = "marketplace.pluginInstalls"
 
     private static var pluginInstalls: [String: InstallRecord] {
@@ -269,7 +277,7 @@ final class MarketplaceFeature: DashExtension {
     }
 
     func installed(_ id: String) -> InstallRecord? {
-        guard let record = Self.pluginInstalls[id], FileManager.default.fileExists(atPath: Self.pluginURL(for: id).path) else { return nil }
+        guard let record = Self.pluginInstalls[id], let url = try? Self.pluginURL(for: id), FileManager.default.fileExists(atPath: url.path) else { return nil }
         return record
     }
 
@@ -384,7 +392,7 @@ final class MarketplaceFeature: DashExtension {
         guard record.id == entry.id else { throw ToolError("The archive holds plugin \(record.id), not \(entry.id).") }
         if case .failed(let reason) = record.state { throw ToolError("\(entry.name): \(reason)") }
 
-        let destination = Self.pluginURL(for: entry.id)
+        let destination = try Self.pluginURL(for: entry.id)
         let wasLoaded = (host as? ExtensionHost)?.plugins.contains { $0.id == entry.id && $0.isLoaded } == true
         try FileManager.default.createDirectory(at: PluginLoader.userFolder, withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
@@ -423,7 +431,7 @@ final class MarketplaceFeature: DashExtension {
             for item in host?.extensions ?? [] where ids.contains(item.id) { host?.setEnabled(item, false) }
             needsRelaunch = true
         }
-        try? FileManager.default.removeItem(at: Self.pluginURL(for: id))
+        if let url = try? Self.pluginURL(for: id) { try? FileManager.default.removeItem(at: url) }
         PluginLoader.revoke(id)
         Self.pluginInstalls[id] = nil
     }
