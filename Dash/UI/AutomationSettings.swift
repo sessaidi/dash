@@ -3,7 +3,7 @@ import DashKitUI
 import SwiftData
 import SwiftUI
 
-/// Settings › Automation: rules Claude follows, `/commands`, and hooks.
+/// Settings › Automation: rules Claude follows, `/commands`, hooks, and the actions queue.
 struct AutomationSettings: View {
     @Binding var section: String
 
@@ -11,6 +11,7 @@ struct AutomationSettings: View {
         switch section {
         case "commands": CommandsEditor()
         case "hooks": HooksEditor()
+        case "actions": ActionsView()
         case "skills": SkillsEditor()
         case "agents": AgentsSettings()
         default: RulesEditor()

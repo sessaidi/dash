@@ -37,9 +37,18 @@ struct ExtensionDetail: View {
     @Environment(ExtensionHost.self) private var host
     @State private var tab = Tab.overview
 
-    enum Tab: String, CaseIterable { case overview = "Overview", settings = "Settings", ai = "AI", rules = "Rules", storage = "Storage" }
+    enum Tab: String, CaseIterable { case overview = "Overview", settings = "Settings", ai = "AI", rules = "Rules", actions = "Actions", storage = "Storage" }
 
-    private var tabs: [Tab] { Tab.allCases.filter { $0 != .ai || !item.aiTasks.isEmpty || !item.agents.isEmpty } }
+    private var tabs: [Tab] {
+        Tab.allCases.filter { ($0 != .ai || !item.aiTasks.isEmpty || !item.agents.isEmpty) && ($0 != .actions || !actionIntegrations.isEmpty) }
+    }
+
+    /// The integrations whose actions this extension shows: its own (an integration) or the ones
+    /// it builds on (a feature), when they offer any.
+    private var actionIntegrations: Set<String> {
+        let ids = Set([item.id] + item.requires + item.optional)
+        return Set(host.executors.map(\.integration).filter(ids.contains))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +66,7 @@ struct ExtensionDetail: View {
             case .settings: item.settingsView().formStyle(.grouped)
             case .ai: AISettingsView(scope: .extension(item.id), tasks: item.aiTasks + item.agents.map(\.task).filter { task in !item.aiTasks.contains { $0.id == task.id } })
             case .rules: RulesEditor(only: item.id)
+            case .actions: ActionsView(integrations: actionIntegrations)
             case .storage: StorageView(item: item)
             }
         }
