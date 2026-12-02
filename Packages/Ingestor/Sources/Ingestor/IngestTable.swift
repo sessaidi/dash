@@ -46,14 +46,18 @@ public struct IngestTable {
 
     /// `stamp`: input fields copied onto each item and into its key (e.g. "repo"); `id`: the
     /// item's id within them (e.g. its number); `map`: sets a row's fields from an item (nil: the
-    /// row's own `update(from:)`).
+    /// row's own `update(from:)`). `items`: where the list is in answers that nest it (a board's
+    /// "issues"); answers without it are read as usual (the answer itself, its `items`, or the
+    /// answer as one item). `inherit`: fields of the answer copied onto each item (the board's
+    /// "board").
     public init<Row: IngestRow>(_ row: Row.Type, from resources: [IngestResource], stamp: [String] = [],
+                                items: String? = nil, inherit: [String] = [],
                                 id: @escaping (JSONValue) -> String, map: ((Row, JSONValue) -> Void)? = nil) {
         let update = map ?? { row, item in row.update(from: item) }
         name = String(describing: row)
         kinds = Set(resources.map(\.kind))
         sync = { ingestor, context in
-            let wanted = ingestor.keyedRows(resources, stamp: stamp, id: id)
+            let wanted = ingestor.keyedRows(resources, stamp: stamp, items: items, inherit: inherit, id: id)
             var existing: [String: Row] = [:]
             for row in try context.fetch(FetchDescriptor<Row>()) {
                 if existing[row.rowKey] == nil { existing[row.rowKey] = row } else { context.delete(row) }
@@ -81,9 +85,10 @@ public struct IngestTable {
     }
 
     /// `id` is a path in the item ("number", "key", "metadata.uid").
-    public init<Row: IngestRow>(_ row: Row.Type, from resources: [IngestResource], stamp: [String] = [], id: String,
+    public init<Row: IngestRow>(_ row: Row.Type, from resources: [IngestResource], stamp: [String] = [],
+                                items: String? = nil, inherit: [String] = [], id: String,
                                 map: ((Row, JSONValue) -> Void)? = nil) {
-        self.init(row, from: resources, stamp: stamp, id: { IngestRoute.text($0.at(id)) ?? "" }, map: map)
+        self.init(row, from: resources, stamp: stamp, items: items, inherit: inherit, id: { IngestRoute.text($0.at(id)) ?? "" }, map: map)
     }
 }
 

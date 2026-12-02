@@ -174,7 +174,7 @@ public struct Ingestor {
 
     /// The newest copy of every item of these resources, keyed by the stamp values and `id`
     /// ("acme/billing-api#7"), sorted by key: what `rows` and the tables are built from.
-    func keyedRows(_ resources: [IngestResource], stamp: [String], id: (JSONValue) -> String)
+    func keyedRows(_ resources: [IngestResource], stamp: [String], items path: String? = nil, inherit: [String] = [], id: (JSONValue) -> String)
         -> [(key: String, item: JSONValue, syncedAt: Date, maxAge: Duration)] {
         guard let store else { return [] }
         var newest: [String: (item: JSONValue, at: Date, maxAge: Duration)] = [:]
@@ -182,8 +182,11 @@ public struct Ingestor {
             for record in store.records(kind: resource.kind, scope: scope) {
                 let input = record.value["input"] ?? [:]
                 let data = record.value["data"] ?? .null
-                let items = data.array ?? data["items"]?.array ?? (data.object != nil ? [data] : [])
+                // A nested list when the answer has one (a board's issues), else the usual shapes,
+                // so one table can take items from lists, single items and nesting answers alike.
+                let items = path.flatMap { data.at($0)?.array } ?? data.array ?? data["items"]?.array ?? (data.object != nil ? [data] : [])
                 var fields: [String: JSONValue] = [:]
+                for name in inherit { fields[name] = data.at(name) ?? .null }
                 for name in stamp { fields[name] = input[name] ?? .null }
                 let prefix = stamp.map { input[$0]?.string ?? input[$0]?.jsonString() ?? "" }.joined(separator: "|")
                 for item in items {

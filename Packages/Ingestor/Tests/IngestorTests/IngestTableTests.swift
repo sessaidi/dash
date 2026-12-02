@@ -149,6 +149,45 @@ struct IngestTableTests {
         #expect(rows[1].status == "Done" && rows[1].points == 0 && !rows[1].flagged && rows[1].updated == nil && rows[1].labels.isEmpty)
     }
 
+    @Test func tablesReadNestedListsWithTheirParentsFields() async throws {
+        let database = try IngestDatabase(name: "acme", models: [AcmeIssue.self, AcmePull.self], inMemory: true)
+        var ingestor = makeIngestor(store, clock: clock)
+        // One answer holding a board, its issues and its sprints.
+        let board = IngestResource(kind: "acme.board", reader: "acme_board", summary: "A board.", properties: ["board": JSONSchema.integer("Board id")]) { input in
+            ["board": input["board"] ?? .null, "name": "Web",
+             "issues": [["key": "KAN-1", "fields": ["status": ["name": "Doing"]]], ["key": "KAN-2", "fields": ["status": ["name": "Done"]]]],
+             "sprints": [["id": 42, "name": "Sprint 42"]]]
+        }
+        ingestor.database = database
+        ingestor.tables = [
+            IngestTable(AcmeIssue.self, from: [board], items: "issues", inherit: ["board", "name"], id: "key") { row, item in
+                row.key = item.string("key")
+                row.status = item.string("fields.status.name")
+                row.points = item.int("board")
+                row.labels = [item.string("name")]
+            },
+            IngestTable(AcmePull.self, from: [board], items: "sprints", inherit: ["board"], id: "id") { row, item in
+                row.number = item.int("id")
+                row.title = item.string("name")
+                row.repo = String(item.int("board"))
+            },
+        ]
+        try await ingestor.fetch(board, ["board": 7])
+        let issues = try database.context.fetch(FetchDescriptor<AcmeIssue>(sortBy: [SortDescriptor(\.rowKey)]))
+        #expect(issues.map(\.key) == ["KAN-1", "KAN-2"] && issues.map(\.status) == ["Doing", "Done"])
+        #expect(issues.allSatisfy { $0.points == 7 && $0.labels == ["Web"] })
+        let sprints = try database.context.fetch(FetchDescriptor<AcmePull>())
+        #expect(sprints.map(\.title) == ["Sprint 42"] && sprints.first?.repo == "7" && sprints.first?.number == 42)
+        // A list answer and a nesting one fill the same table: answers without the path are read as usual.
+        let search = IngestResource(kind: "acme.search", reader: "acme_search", summary: "Search.") { _ in [["key": "KAN-3", "fields": ["status": ["name": "To Do"]]]] }
+        ingestor.tables = [IngestTable(AcmeIssue.self, from: [board, search], items: "issues", id: "key") { row, item in
+            row.key = item.string("key")
+        }]
+        try await ingestor.fetch(search, [:])
+        let all = try database.context.fetch(FetchDescriptor<AcmeIssue>(sortBy: [SortDescriptor(\.key)]))
+        #expect(all.map(\.key) == ["KAN-1", "KAN-2", "KAN-3"])
+    }
+
     @Test func storedDataIsCountedAndClearedWithItsTablesAndETags() async throws {
         let database = try IngestDatabase(name: "acme", models: [AcmePull.self], inMemory: true)
         let ingestor = ingestor(database)
