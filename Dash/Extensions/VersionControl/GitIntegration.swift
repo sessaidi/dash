@@ -143,7 +143,7 @@ final class GitIntegration: Integration {
                 var arguments = ["log", "--format=\(Self.logFormat)", "-n", String(min(input["limit"]?.int ?? 30, 200))]
                 if let author = input["author"]?.string { arguments.append("--author=\(author)") }
                 if let since = input["since"]?.string { arguments.append("--since=\(since)") }
-                if let revision = input["revision"]?.string { arguments.append(revision) }
+                if let revision = input["revision"]?.string { arguments.append(try VCSArgument.checked(revision)) }
                 if let path = input["path"]?.string { arguments += ["--", path] }
                 return .array(Self.parseLog(try await git(arguments, in: url)))
             },
@@ -155,14 +155,14 @@ final class GitIntegration: Integration {
                 var arguments = ["diff", "--no-color", "--no-ext-diff"]
                 if input["stat"]?.bool == true { arguments.append("--stat") }
                 if input["staged"]?.bool == true { arguments.append("--cached") }
-                if let revision = input["revision"]?.string { arguments.append(revision) }
+                if let revision = input["revision"]?.string { arguments.append(try VCSArgument.checked(revision)) }
                 if let path = input["path"]?.string { arguments += ["--", path] }
                 return .string(try await git(arguments, in: url))
             },
             DashiiTool(name: "git_show", description: "One commit: message, author, files changed and its patch. Read-only.",
                        properties: ["repo": repo, "revision": JSONSchema.string("Commit, tag or branch (default HEAD).")], required: ["repo"]) { [weak self] input in
                 guard let self else { return nil }
-                return .string(try await git(["show", "--no-color", "--stat", "--patch", input["revision"]?.string ?? "HEAD"], in: try await repository(input)))
+                return .string(try await git(["show", "--no-color", "--stat", "--patch", try VCSArgument.checked(input["revision"]?.string ?? "HEAD")], in: try await repository(input)))
             },
             DashiiTool(name: "git_branches", description: "Local and remote branches, most recently committed first, with their last commit and upstream tracking. Read-only.",
                        properties: ["repo": repo, "remote": JSONSchema.boolean("Include remote branches (default true).")], required: ["repo"]) { [weak self] input in
@@ -214,7 +214,7 @@ final class GitIntegration: Integration {
                 let url = try await repository(input)
                 let settings = preferences.effective(for: url)
                 let fallback = await baseBranch(url)
-                let base = input["base"]?.string ?? fallback
+                let base = try VCSArgument.checked(input["base"]?.string ?? fallback)
                 _ = try await git(["fetch", "--quiet", "origin", base], in: url, timeout: 180)
                 let strategy = settings.update ?? .rebase
                 var arguments = strategy == .rebase ? ["rebase"] : ["merge", "--no-edit"]
@@ -236,8 +236,8 @@ final class GitIntegration: Integration {
                        required: ["repo", "name"], requiresApproval: true) { [weak self] input in
                 guard let self else { return nil }
                 guard let name = input["name"]?.string, !name.isEmpty else { throw ToolError("Missing name") }
-                var arguments = ["switch", "-c", name]
-                if let from = input["from"]?.string { arguments.append(from) }
+                var arguments = ["switch", "-c", try VCSArgument.checked(name)]
+                if let from = input["from"]?.string { arguments.append(try VCSArgument.checked(from)) }
                 _ = try await git(arguments, in: try await repository(input))
                 return ["branch": .string(name)]
             },

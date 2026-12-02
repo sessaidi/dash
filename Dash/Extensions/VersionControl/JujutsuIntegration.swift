@@ -102,13 +102,13 @@ final class JujutsuIntegration: Integration {
                 var arguments = ["diff", input["stat"]?.bool == true ? "--stat" : "--git"]
                 if let from = input["from"]?.string { arguments += ["--from", from, "--to", input["revision"]?.string ?? "@"] }
                 else { arguments += ["-r", input["revision"]?.string ?? "@"] }
-                if let path = input["path"]?.string { arguments.append(path) }
+                if let path = input["path"]?.string { arguments.append(try VCSArgument.checked(path)) }
                 return .string(try await jj(arguments, in: try await repository(input)))
             },
             DashiiTool(name: "jj_show", description: "One change: description, author and its diff. Read-only.",
                        properties: ["repo": repo, "revision": JSONSchema.string("Change id or revset (default @).")], required: ["repo"]) { [weak self] input in
                 guard let self else { return nil }
-                return .string(try await jj(["show", "--git", input["revision"]?.string ?? "@"], in: try await repository(input)))
+                return .string(try await jj(["show", "--git", try VCSArgument.checked(input["revision"]?.string ?? "@")], in: try await repository(input)))
             },
             DashiiTool(name: "jj_op_log", description: "Recent jj operations (what changed the repository, undoable with jj undo). Read-only.",
                        properties: ["repo": repo, "limit": JSONSchema.integer("How many (default 20).")], required: ["repo"]) { [weak self] input in
@@ -129,7 +129,7 @@ final class JujutsuIntegration: Integration {
                        properties: ["repo": repo, "parents": ["type": "array", "items": ["type": "string"], "description": "Parent revisions (default @)."],
                                     "message": JSONSchema.string("Description.")], required: ["repo"], requiresApproval: true) { [weak self] input in
                 guard let self else { return nil }
-                var arguments = ["new"] + (input["parents"]?.array?.compactMap(\.string) ?? [])
+                var arguments = ["new"] + (try (input["parents"]?.array?.compactMap(\.string) ?? []).map(VCSArgument.checked))
                 if let message = input["message"]?.string { arguments += ["-m", VCSAuthorship.soleAuthor(message)] }
                 return .string(try await jj(arguments, in: try await repository(input)))
             },
@@ -143,7 +143,7 @@ final class JujutsuIntegration: Integration {
                        properties: ["repo": repo, "name": JSONSchema.string("Bookmark name."), "revision": JSONSchema.string("Change (default @).")],
                        required: ["repo", "name"], requiresApproval: true) { [weak self] input in
                 guard let self else { return nil }
-                return .string(try await jj(["bookmark", "set", input["name"]?.string ?? "", "-r", input["revision"]?.string ?? "@", "--allow-backwards"], in: try await repository(input)))
+                return .string(try await jj(["bookmark", "set", try VCSArgument.checked(input["name"]?.string ?? ""), "-r", input["revision"]?.string ?? "@", "--allow-backwards"], in: try await repository(input)))
             },
             DashiiTool(name: "jj_update", description: "Bring the current work up to date with the base the way the user prefers (vcs_preferences): rebase the stack onto <base>@origin, or merge it in with a new change on both. Fetches first. Conflicts are recorded in the changes, not blocking.",
                        properties: ["repo": repo, "base": JSONSchema.string("Base bookmark (default from the preferences, else trunk()).")],
@@ -152,7 +152,7 @@ final class JujutsuIntegration: Integration {
                 let url = try await repository(input)
                 _ = try await jj(["git", "fetch"], in: url, timeout: 180)
                 let settings = preferences.effective(for: url)
-                let base = input["base"]?.string ?? settings.base.map { "\($0)@origin" } ?? "trunk()"
+                let base = try VCSArgument.checked(input["base"]?.string ?? settings.base.map { "\($0)@origin" } ?? "trunk()")
                 let strategy = settings.update ?? .rebase
                 let output = strategy == .rebase
                     ? try await jj(["rebase", "-b", "@", "-d", base], in: url)

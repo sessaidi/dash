@@ -150,6 +150,17 @@ final class VCSPreferences {
     }
 }
 
+/// Values Claude passes to git or jj as bare arguments (revisions, branches, paths).
+enum VCSArgument {
+    /// The value, unless it starts with "-": git and jj would read it as an option, such as
+    /// git's `--output=<file>` (writes anywhere) or jj's `--tool=<program>` (runs a program),
+    /// even in tools that are read-only and so never ask first.
+    static func checked(_ value: String) throws -> String {
+        guard !value.hasPrefix("-") else { throw ToolError("“\(value)” can't start with “-”: give a revision, branch or path.") }
+        return value
+    }
+}
+
 /// Turns what the user or Claude names ("dash", "~/code/acme/api", "acme/api") into a checkout.
 @MainActor
 enum VCSRepository {
