@@ -486,14 +486,17 @@ final class ChatSession {
     }
 
     private func consume(_ session: ClaudeCodeSession) async {
+        var failure: any Error = ToolError("Dashii stopped.")
         do {
             for try await message in session.messages { handle(message) }
         } catch {
-            codeTurn?.resume(throwing: error)
-            codeTurn = nil
+            failure = error
         }
         if code === session { code = nil }
-        codeTurn?.resume(throwing: ToolError("Dashii stopped."))
+        // A session replaced by a newer one (the tools or rules changed) ends after the next turn
+        // started on the new one: that turn isn't this session's to end.
+        guard code == nil else { return }
+        codeTurn?.resume(throwing: failure)
         codeTurn = nil
     }
 
