@@ -15,7 +15,7 @@ public enum DashDate {
         return formatter
     }()
     /// Jira's "2024-01-02T03:04:05.000+0000" (no colon in the offset).
-    nonisolated(unsafe) private static let compactOffset: DateFormatter = {
+    private static let compactOffset: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"

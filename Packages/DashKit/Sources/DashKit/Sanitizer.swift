@@ -16,7 +16,7 @@ public enum Sanitizer {
         let keep: (Substring) -> String
     }
 
-    nonisolated(unsafe) private static let patterns: [Pattern] = {
+    private static let patterns: [Pattern] = {
         func p(_ source: String, keep: @escaping (Substring) -> String = { _ in "" }) -> Pattern {
             // The sources are literals checked by the tests.
             Pattern(regex: try! Regex(source), keep: keep)
