@@ -340,7 +340,9 @@ final class ChatSession {
 
     func delete(_ conversation: ChatConversation) {
         if conversation.id == conversationID {
+            // Cleared first so `reset()` doesn't save it again as a new conversation.
             conversationID = nil
+            transcript = []
             reset()
         }
         host.context.delete(conversation)
