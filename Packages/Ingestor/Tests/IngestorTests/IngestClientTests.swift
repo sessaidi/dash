@@ -114,6 +114,30 @@ struct IngestClientTests {
         #expect(StubHTTP.requests("busy.acme.test").count == 1)
         IngestRateLimit.resume(service: "Acme", scope: "acme:busy.acme.test")
     }
+
+    @Test func queriesPostTheirBodyWithTheSameRetriesAndLimits() async throws {
+        StubHTTP.serve("query.acme.test") { request in
+            let tries = StubHTTP.requests("query.acme.test").count
+            switch request.url?.path() ?? "" {
+            case "/graphql": return tries < 2 ? (503, Data(), [:]) : (200, Data(#"{"data":{"viewer":"ada"}}"#.utf8), [:])
+            default: return (429, Data(#"{"message":"slow down"}"#.utf8), [:])
+            }
+        }
+        let clock = TestClock()
+        var client = client("query.acme.test", clock: clock)
+        client.sleep = { _ in }
+        #expect(try await client.query("/graphql", body: ["query": "{ viewer }"]) == ["data": ["viewer": "ada"]])
+        let sent = try #require(StubHTTP.requests("query.acme.test").last)
+        #expect(sent.httpMethod == "POST" && sent.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(StubHTTP.requests("query.acme.test").count == 2)
+
+        await #expect(throws: IngestError.rateLimited(service: "Acme", until: clock.now.addingTimeInterval(60))) {
+            try await client.query("/search", body: ["q": "error"])
+        }
+        await #expect(throws: IngestError.self) { try await client.json("/user") }
+        #expect(StubHTTP.requests("query.acme.test").count == 3)
+        IngestRateLimit.resume(service: "Acme", scope: "acme:query.acme.test")
+    }
 }
 
 /// The waits a client asked for.

@@ -95,6 +95,17 @@ public struct IngestClient {
         return String(decoding: try await send(request).0, as: UTF8.self)
     }
 
+    /// POST a JSON body and return the JSON answer, for reads a service only takes as a POST
+    /// (GraphQL queries, search endpoints), with the same retries and rate limits but no ETag.
+    /// Never for writes: those are actions the user approves.
+    public func query(_ pathOrURL: String, body: JSONValue, headers: [String: String] = [:]) async throws -> JSONValue {
+        var request = try HTTP.request(try resolve(pathOrURL), method: "POST", body: body, headers: ["Content-Type": "application/json"])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let data = try await send(request).0
+        return data.isEmpty ? .null : try JSONValue.parse(data)
+    }
+
     /// Sends through the connection: refused while the rate limit is used up, tried again on
     /// passing failures (`retry`), and a rate-limit answer pauses the account.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
