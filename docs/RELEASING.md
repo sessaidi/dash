@@ -30,7 +30,10 @@ scripts/release.sh 0.2.4 --install    # quits Dash, replaces /Applications/Dash.
 
 Settings › Updates shows the installed version and the latest release. Dash checks at launch and
 every six hours (**Check automatically**), or on **Check Now** and **Dash › Check for Updates…**.
-When a newer release exists, **Install … and Relaunch** (also in the menu bar item):
+When it finds a newer release, a toast at the top right of the window offers **Install and
+Relaunch** and **What's New…**; closing it hides it until the next release. The menu bar icon
+keeps a dot until the update is installed, and its menu has **Install Dash … and Relaunch**.
+Installing:
 
 1. downloads the zip, and checks it against GitHub's SHA-256 when GitHub gives one;
 2. unzips it and checks it is Dash (same bundle identifier), at that version, with a valid code
