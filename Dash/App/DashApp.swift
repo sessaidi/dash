@@ -114,7 +114,7 @@ struct DashApp: App {
                 .environment(host)
                 .environment(chat)
         } label: {
-            Image(systemName: "circle.circle.fill")
+            MenuBarIcon()
         }
 
         Settings {
@@ -151,6 +151,42 @@ private struct OpenDebugWindowButton: View {
     }
 }
 
+/// The menu bar item's icon, with a dot while a newer Dash waits to be installed (even after its
+/// toast was closed).
+private struct MenuBarIcon: View {
+    @State private var updater = Updater.shared
+
+    var body: some View {
+        Image(nsImage: updater.offered == nil ? Self.plain : Self.badged)
+    }
+
+    private static let plain = icon(badged: false)
+    private static let badged = icon(badged: true)
+
+    /// A template image, so the menu bar tints it: the symbol, and for an update a dot in its
+    /// top-right corner, cut out from the symbol so it reads at that size.
+    private static func icon(badged: Bool) -> NSImage {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: "circle.circle.fill", accessibilityDescription: "Dash")?
+            .withSymbolConfiguration(configuration) else { return NSImage() }
+        let image = NSImage(size: symbol.size, flipped: false) { rect in
+            symbol.draw(in: rect)
+            guard badged else { return true }
+            let side = rect.width * 0.42
+            let dot = NSRect(x: rect.maxX - side, y: rect.maxY - side, width: side, height: side)
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(ovalIn: dot.insetBy(dx: -1.5, dy: -1.5)).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = badged ? "Dash, update available" : "Dash"
+        return image
+    }
+}
+
 /// The menu bar item: Dot is reachable even with the Dash window closed.
 private struct DotMenu: View {
     @Environment(ExtensionHost.self) private var host
@@ -161,7 +197,7 @@ private struct DotMenu: View {
         @Bindable var persona = host.persona
         Button("Ask \(persona.name)…  \(GlobalHotKey.description)") { summon() }
         Button("Open Dash") { DesktopMascot.shared.bringDashForward() }
-        if case .available(let release) = Updater.shared.state {
+        if let release = Updater.shared.offered, !Updater.shared.isInstalling {
             Button("Install Dash \(release.version) and Relaunch") { Task { await Updater.shared.install(release) } }
         }
         Divider()
