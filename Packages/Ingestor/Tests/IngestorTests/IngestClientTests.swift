@@ -147,6 +147,12 @@ struct IngestClientTests {
         let sent = try #require(StubHTTP.requests("form.acme.test").last)
         #expect(sent.httpMethod == "POST" && sent.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
     }
+
+    @Test func rawGetsKeepTheBytes() async throws {
+        let frame = Data([1, 0, 0, 0, 0, 0, 0, 3]) + Data("ok\n".utf8)
+        StubHTTP.serve("raw.acme.test") { _ in (200, frame, [:]) }
+        #expect(try await client("raw.acme.test").data("/containers/web/logs", timeout: 5) == frame)
+    }
 }
 
 /// The waits a client asked for.

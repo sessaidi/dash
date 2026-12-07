@@ -89,10 +89,16 @@ public struct IngestClient {
     /// GET and return the body as text (logs, files), with the same retries and rate limits but
     /// no ETag.
     public func text(_ pathOrURL: String, headers: [String: String] = [:]) async throws -> String {
+        String(decoding: try await data(pathOrURL, headers: headers), as: UTF8.self)
+    }
+
+    /// GET and return the body as sent (a framed log stream, an archive), like `text`.
+    public func data(_ pathOrURL: String, headers: [String: String] = [:], timeout: TimeInterval? = nil) async throws -> Data {
         var request = URLRequest(url: try resolve(pathOrURL))
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let timeout { request.timeoutInterval = timeout }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        return String(decoding: try await send(request).0, as: UTF8.self)
+        return try await send(request).0
     }
 
     /// POST a JSON body and return the JSON answer, for reads a service only takes as a POST
