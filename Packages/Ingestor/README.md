@@ -202,7 +202,10 @@ own use it too (`json`, `text`, `fetch(route, input:)`):
   `X-RateLimit-Remaining: 0`, it stops calling that account until the limit resets and throws
   `IngestError.rateLimited`, while widgets keep showing what's stored;
 - `pages(_:paging:)` follows `Link` headers, page tokens (`nextPageToken`) or links in the
-  answer (`_links.next`).
+  answer (`_links.next`);
+- `query(_:body:)` sends a read that the service only takes as a POST (a GraphQL query, a logs
+  search) with the same retries and rate limits, and no ETag. Writes never go through it: they
+  are actions the user approves.
 
 ## Widgets
 
