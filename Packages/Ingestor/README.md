@@ -190,7 +190,7 @@ stored answers and the scope's ETags, then empties the tables, for a "Clear fetc
 
 `IngestClient` makes the GET requests through the integration's `IntegrationConnection`, which
 adds the auth headers. It's the ingestor's `client` for routes, and resources with code of their
-own use it too (`json`, `text`, `fetch(route, input:)`):
+own use it too (`json`, `text`, `data` for bytes as sent, `fetch(route, input:)`):
 
 - a request that failed for a passing reason (500, 502, 503, 504, 408, a timeout, a dropped
   network) is tried again after about 0.5 s, then 1 s, doubling up to `maxDelay` with some
@@ -204,8 +204,9 @@ own use it too (`json`, `text`, `fetch(route, input:)`):
 - `pages(_:paging:)` follows `Link` headers, page tokens (`nextPageToken`) or links in the
   answer (`_links.next`);
 - `query(_:body:)` sends a read that the service only takes as a POST (a GraphQL query, a logs
-  search) with the same retries and rate limits, and no ETag. Writes never go through it: they
-  are actions the user approves.
+  search) with the same retries and rate limits, and no ETag; `query(_:data:headers:)` does the
+  same with a body that isn't JSON (a form, an XML API) and returns the answer as sent. Writes
+  never go through it: they are actions the user approves.
 
 ## Widgets
 
