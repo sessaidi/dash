@@ -38,4 +38,33 @@ struct UpdaterTests {
         #expect(release.version == "0.10.0" && release.asset.downloadURL.lastPathComponent == "Dash-0.10.0.zip")
         #expect(throws: UpdateError.self) { try Updater.latestRelease(in: folder.appending(path: "missing")) }
     }
+
+    @MainActor
+    @Test func theToastOffersEachNewReleaseOnce() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-updates-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: "dash-updates-\(UUID())")!
+        let updater = Updater(defaults: defaults)
+        updater.source = folder.path
+
+        try Data().write(to: folder.appending(path: "Dash-0.0.1.zip"))
+        await updater.check()
+        #expect(updater.state == .upToDate && updater.offered == nil && updater.toastRelease == nil)
+
+        try Data().write(to: folder.appending(path: "Dash-99.0.0.zip"))
+        await updater.check()
+        #expect(updater.offered?.version == "99.0.0" && updater.toastRelease?.version == "99.0.0")
+        // Later hides the toast for this release only, across launches; the offer stays (menu bar dot).
+        updater.dismissToast()
+        #expect(updater.toastRelease == nil && updater.offered != nil)
+        let relaunched = Updater(defaults: defaults)
+        relaunched.source = folder.path
+        await relaunched.check()
+        #expect(relaunched.offered?.version == "99.0.0" && relaunched.toastRelease == nil)
+
+        try Data().write(to: folder.appending(path: "Dash-99.1.0.zip"))
+        await relaunched.check()
+        #expect(relaunched.toastRelease?.version == "99.1.0")
+    }
 }

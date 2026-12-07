@@ -43,6 +43,25 @@ final class Updater {
 
     private(set) var state: State = .idle
     private(set) var lastCheck: Date?
+    /// The newer release the last check found: it stays offered while installing, and after a
+    /// failed install, until a check finds Dash up to date.
+    private(set) var offered: Release?
+    /// Why the last install failed, shown with the offer.
+    private(set) var installError: String?
+    /// The version whose toast was closed with Later: the toast comes back for a newer one.
+    private(set) var dismissedVersion: String? {
+        didSet { defaults.set(dismissedVersion, forKey: "updates.dismissed") }
+    }
+
+    /// The release the window's toast offers: the one found, unless its toast was closed.
+    var toastRelease: Release? {
+        guard let offered, offered.version != dismissedVersion else { return nil }
+        return offered
+    }
+
+    var isInstalling: Bool {
+        if case .installing = state { true } else { false }
+    }
 
     var automaticChecks: Bool {
         didSet { defaults.set(automaticChecks, forKey: "updates.automatic") }
@@ -72,6 +91,12 @@ final class Updater {
         self.defaults = defaults
         automaticChecks = defaults.object(forKey: "updates.automatic") as? Bool ?? true
         source = defaults.string(forKey: "updates.source") ?? Self.defaultSource
+        dismissedVersion = defaults.string(forKey: "updates.dismissed")
+    }
+
+    /// Hides the toast for the release on offer (Later). The menu bar item keeps its dot.
+    func dismissToast() {
+        dismissedVersion = offered?.version
     }
 
     enum Source: Equatable {
@@ -117,7 +142,10 @@ final class Updater {
         do {
             let release = try await latestRelease()
             lastCheck = .now
-            state = Self.isNewer(release.version, than: currentVersion) ? .available(release) : .upToDate
+            let newer = Self.isNewer(release.version, than: currentVersion)
+            if offered != (newer ? release : nil) { installError = nil }
+            offered = newer ? release : nil
+            state = newer ? .available(release) : .upToDate
         } catch {
             DashLog.error("Update check failed: \(error.localizedDescription)", category: "updates")
             state = quietly ? (previous == .checking ? .idle : previous) : .failed(error.localizedDescription)
@@ -126,10 +154,13 @@ final class Updater {
 
     /// Downloads and checks the release, then quits and relaunches into it.
     func install(_ release: Release) async {
-        guard canInstall else { state = .failed("Debug builds don't install updates; build a release with scripts/release.sh."); return }
         let target = Bundle.main.bundleURL
-        guard FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) else {
-            state = .failed("Dash can't write to \(target.deletingLastPathComponent().path).")
+        let problem = !canInstall ? "Debug builds don't install updates; build a release with scripts/release.sh."
+            : !FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) ? "Dash can't write to \(target.deletingLastPathComponent().path)."
+            : nil
+        installError = problem
+        if let problem {
+            state = .failed(problem)
             return
         }
         do {
@@ -142,6 +173,7 @@ final class Updater {
             NSApp.terminate(nil)
         } catch {
             DashLog.error("Update failed: \(error.localizedDescription)", category: "updates")
+            installError = error.localizedDescription
             state = .failed(error.localizedDescription)
         }
     }

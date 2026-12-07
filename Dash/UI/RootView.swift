@@ -66,6 +66,7 @@ struct RootView: View {
             .frame(width: isHome ? homeWidth(window: geometry.size.width, free: geometry.size.width - leading - trailing) : nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottomTrailing) { MascotOverlay() }
+            .overlay(alignment: .topTrailing) { UpdateToast() }
             .padding(.leading, leading)
             HStack(spacing: 0) {
                 Sidebar(pages: pages, compact: compact, editing: $editing) {
