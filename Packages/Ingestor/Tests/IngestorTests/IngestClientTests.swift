@@ -138,6 +138,15 @@ struct IngestClientTests {
         #expect(StubHTTP.requests("query.acme.test").count == 3)
         IngestRateLimit.resume(service: "Acme", scope: "acme:query.acme.test")
     }
+
+    @Test func formQueriesSendTheirBodyAsIs() async throws {
+        StubHTTP.serve("form.acme.test") { _ in (200, Data("<Arn>arn:acme:user/ada</Arn>".utf8), [:]) }
+        let client = client("form.acme.test")
+        let answer = try await client.query("/", data: Data("Action=GetCallerIdentity".utf8), headers: ["Content-Type": "application/x-www-form-urlencoded"])
+        #expect(String(decoding: answer, as: UTF8.self) == "<Arn>arn:acme:user/ada</Arn>")
+        let sent = try #require(StubHTTP.requests("form.acme.test").last)
+        #expect(sent.httpMethod == "POST" && sent.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded")
+    }
 }
 
 /// The waits a client asked for.

@@ -106,6 +106,17 @@ public struct IngestClient {
         return data.isEmpty ? .null : try JSONValue.parse(data)
     }
 
+    /// The same for a body that isn't JSON (a form, an XML API), set with its `Content-Type` in
+    /// `headers`; returns the answer as sent.
+    public func query(_ pathOrURL: String, data body: Data, headers: [String: String]) async throws -> Data {
+        var request = URLRequest(url: try resolve(pathOrURL))
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        return try await send(request).0
+    }
+
     /// Sends through the connection: refused while the rate limit is used up, tried again on
     /// passing failures (`retry`), and a rate-limit answer pauses the account.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
