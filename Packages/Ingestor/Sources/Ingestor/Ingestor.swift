@@ -80,9 +80,9 @@ public struct Ingestor {
     public func fetch(_ resource: IngestResource, _ raw: JSONValue) async throws -> IngestReceipt {
         guard let store else { throw ToolError(notStarted) }
         let input = try checkedInput(resource, raw)
-        let data = Sanitizer.clean(try await load(resource, input)).capped(toBytes: cap)
+        let answer = try await load(resource, input)
         let key = input.queryKey
-        let unchanged = store.record(kind: resource.kind, scope: scope, key: key)?.value["data"] == data
+        let (data, unchanged) = await IngestWork.prepare(answer, cap: cap, previous: store.record(kind: resource.kind, scope: scope, key: key)?.value["data"])
         let syncedAt = clock()
         store.upsert([SyncedRecord(kind: resource.kind, scope: scope, key: key, value: ["input": input, "data": data], source: source, updatedAt: syncedAt)])
         if resource.queryShaped { expire(resource.kind, before: syncedAt.addingTimeInterval(-retention)) }

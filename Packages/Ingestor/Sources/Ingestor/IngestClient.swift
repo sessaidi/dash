@@ -53,14 +53,13 @@ public struct IngestClient {
         if response.statusCode == 304, let body = cached?.value["body"] {
             return IngestResponse(json: body, headers: headers, status: 304, fromCache: true)
         }
-        let json = data.isEmpty ? JSONValue.null : try JSONValue.parse(data)
-        if let store, let etag = headers["etag"] {
-            if data.count <= etagBodyLimit {
-                store.upsert([SyncedRecord(kind: Self.etagKind, scope: scope, key: etagKey,
-                                           value: ["etag": .string(etag), "url": .string(url.absoluteString), "body": Sanitizer.clean(json)],
-                                           source: source, updatedAt: clock())])
-                trimETags(store)
-            }
+        let etag = store == nil || data.count > etagBodyLimit ? nil : headers["etag"]
+        let (json, cleaned) = try await IngestWork.parse(data, clean: etag != nil)
+        if let store, let etag, let cleaned {
+            store.upsert([SyncedRecord(kind: Self.etagKind, scope: scope, key: etagKey,
+                                       value: ["etag": .string(etag), "url": .string(url.absoluteString), "body": cleaned],
+                                       source: source, updatedAt: clock())])
+            trimETags(store)
         }
         return IngestResponse(json: json, headers: headers, status: response.statusCode, fromCache: false)
     }
@@ -108,8 +107,7 @@ public struct IngestClient {
         var request = try HTTP.request(try resolve(pathOrURL), method: "POST", body: body, headers: ["Content-Type": "application/json"])
         request.cachePolicy = .reloadIgnoringLocalCacheData
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let data = try await send(request).0
-        return data.isEmpty ? .null : try JSONValue.parse(data)
+        return try await IngestWork.parse(try await send(request).0, clean: false).json
     }
 
     /// The same for a body that isn't JSON (a form, an XML API), set with its `Content-Type` in

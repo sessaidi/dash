@@ -35,6 +35,21 @@ struct IngestClientTests {
         #expect(StubHTTP.requests("etag.acme.test").last?.value(forHTTPHeaderField: "If-None-Match") == nil)
     }
 
+    @Test func bigAnswersAreParsedAndCleanedLikeSmallOnes() async throws {
+        // Over IngestWork.inlineLimit: parsed and cleaned off the main thread.
+        let items = (0..<2_000).map { index in
+            #"{"id":\#(index),"title":"Fix the invoice total","url":"https://acme.test/pulls/\#(index)","password":"pw\#(index)"}"#
+        }
+        let body = Data(("[" + items.joined(separator: ",") + "]").utf8)
+        StubHTTP.serve("big.acme.test") { _ in (200, body, ["ETag": #""v1""#]) }
+        let store = MemorySyncedStore()
+        let answer = try await client("big.acme.test", store: store).get("/pulls")
+        #expect(answer.json.array?.count == 2_000 && answer.json[1999]?["title"] == "Fix the invoice total")
+        let kept = store.records(kind: IngestClient.etagKind, scope: "acme:big.acme.test").first?.value["body"]
+        #expect(kept?.array?.count == 2_000 && kept?[7]?["password"] == .string(Sanitizer.mask) && kept?[7]?["id"] == 7)
+        #expect(answer.json[7]?["password"] == "pw7")
+    }
+
     @Test func pagesFollowLinkHeadersTokensAndLinks() async throws {
         StubHTTP.serve("pages.acme.test") { request in
             switch request.url?.path() ?? "" {
