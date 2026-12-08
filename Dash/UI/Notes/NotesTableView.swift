@@ -10,6 +10,8 @@ struct NotesTableView<RowMenu: View>: View {
     @ViewBuilder let menu: (NoteFile) -> RowMenu
     @State private var collapsed: Set<String> = []
     @State private var hovered: URL?
+    /// The width the table has; spare room goes to the title (up to 520) then to the other columns.
+    @State private var available: CGFloat = 0
 
     private var config: NoteViewConfig { model.view }
     private var tall: Bool { config.option("rowHeight", "compact") == "tall" }
@@ -19,6 +21,7 @@ struct NotesTableView<RowMenu: View>: View {
     var body: some View {
         let columns = model.columns
         let groups = model.groups
+        let fixed = CGFloat(columns.count) * 8 + (numbered ? 36 : 0) + 32
         ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
@@ -35,8 +38,11 @@ struct NotesTableView<RowMenu: View>: View {
                     header(columns)
                 }
             }
-            .frame(minWidth: totalWidth(columns), alignment: .leading)
+            .frame(minWidth: columns.map(width).reduce(0, +) + fixed, alignment: .leading)
             .padding(.bottom, 12)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            available = width - fixed
         }
         .onAppear {
             if config.collapseGroups { collapsed = Set(groups.map(\.id)) }
@@ -44,6 +50,15 @@ struct NotesTableView<RowMenu: View>: View {
     }
 
     // MARK: Columns
+
+    private func width(_ definition: NotePropertyDefinition) -> CGFloat {
+        let columns = model.columns
+        let base = columns.map(Self.width).reduce(0, +)
+        let spare = max(0, available - base)
+        let toTitle = min(spare, 240)
+        if definition.key == NotePropertyDefinition.title.key { return Self.width(definition) + toTitle }
+        return Self.width(definition) + (columns.count > 1 ? (spare - toTitle) / CGFloat(columns.count - 1) : 0)
+    }
 
     private static func width(_ definition: NotePropertyDefinition) -> CGFloat {
         switch definition.type {
@@ -58,19 +73,20 @@ struct NotesTableView<RowMenu: View>: View {
         }
     }
 
-    private func totalWidth(_ columns: [NotePropertyDefinition]) -> CGFloat {
-        columns.map(Self.width).reduce(0, +) + (numbered ? 36 : 0) + 40
-    }
-
     private func header(_ columns: [NotePropertyDefinition]) -> some View {
         HStack(spacing: 0) {
             if numbered { Text("#").frame(width: 36, alignment: .leading) }
             ForEach(columns) { column in
                 let sorted = config.sort.first?.property == column.key ? config.sort.first?.direction : nil
-                Button {
-                    model.updateView { view in
-                        let direction: NoteSort.Direction = sorted == .desc ? .asc : .desc
-                        view.sort = [NoteSort(property: column.key, direction: sorted == nil ? (column.type == .date ? .desc : .asc) : direction)]
+                Menu {
+                    Button("Sort Ascending", systemImage: "arrow.up") { model.updateView { $0.sort = [NoteSort(property: column.key, direction: .asc)] } }
+                    Button("Sort Descending", systemImage: "arrow.down") { model.updateView { $0.sort = [NoteSort(property: column.key, direction: .desc)] } }
+                    if column.type.groups, column.key != NotePropertyDefinition.title.key {
+                        Button("Group by \(column.name)", systemImage: "rectangle.3.group") { model.updateView { $0.groupBy = column.key } }
+                    }
+                    if column.key != NotePropertyDefinition.title.key {
+                        Divider()
+                        Button("Hide", systemImage: "eye.slash") { model.updateView { $0.properties.removeAll { $0 == column.key } } }
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -79,12 +95,15 @@ struct NotesTableView<RowMenu: View>: View {
                         Text(column.name)
                         if let sorted { Image(systemName: sorted == .asc ? "arrow.up" : "arrow.down").font(.caption2).foregroundStyle(.tint) }
                         Spacer(minLength: 0)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary).padding(.trailing, 6)
                     }
                     .contentShape(.rect)
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .frame(width: Self.width(column), alignment: .leading)
-                .help("Sort by \(column.name)")
+                .menuIndicator(.hidden)
+                .frame(width: width(column), alignment: .leading)
+                .padding(.trailing, 8)
             }
             Spacer(minLength: 0)
         }
@@ -135,7 +154,7 @@ struct NotesTableView<RowMenu: View>: View {
         HStack(alignment: tall ? .top : .center, spacing: 0) {
             if numbered { Text("\(number)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 36, alignment: .leading) }
             ForEach(columns) { column in
-                cell(row, column).frame(width: Self.width(column), alignment: .leading).padding(.trailing, 8)
+                cell(row, column).frame(width: width(column), alignment: .leading).padding(.trailing, 8)
             }
             Spacer(minLength: 0)
         }
@@ -160,23 +179,8 @@ struct NotesTableView<RowMenu: View>: View {
                     if tall, !row.preview.isEmpty { Text(row.preview).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 }
             }
-        } else if column.type == .select, !column.options.isEmpty {
-            Menu {
-                ForEach(column.options, id: \.self) { option in
-                    Button(option) { model.set(column.key, .text(option), on: row.note) }
-                }
-                Divider()
-                Button("Clear") { model.set(column.key, nil, on: row.note) }
-            } label: {
-                NotePropertyValue(definition: column, value: row.value(column.key))
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Change \(column.name)")
         } else {
-            NotePropertyValue(definition: column, value: row.value(column.key), date: column.type == .date ? row.date(column.key) : nil)
+            NoteEditableValue(definition: column, row: row) { value in model.set(column.key, value, on: row.note) }
         }
     }
 
@@ -191,7 +195,7 @@ struct NotesTableView<RowMenu: View>: View {
                         ProgressView(value: fraction).progressViewStyle(.linear).tint(.green).frame(width: 70)
                     }
                 }
-                .frame(width: Self.width(column), alignment: .leading)
+                .frame(width: width(column), alignment: .leading)
                 .padding(.trailing, 8)
             }
             Spacer(minLength: 0)

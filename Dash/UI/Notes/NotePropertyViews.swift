@@ -150,3 +150,108 @@ struct NotePropertyValue: View {
             ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 }
+
+/// A cell that edits its property in place: a menu for options (select, folder), a popover for
+/// the rest (a text field, comma-separated for lists; a date picker; a checkbox). Titles and the
+/// file dates aren't editable here.
+struct NoteEditableValue: View {
+    let definition: NotePropertyDefinition
+    let row: NoteRow
+    let set: (NoteFrontMatter.Value?) -> Void
+    @State private var editing = false
+
+    private var editable: Bool {
+        ![NotePropertyDefinition.title.key, NotePropertyDefinition.created.key, NotePropertyDefinition.edited.key].contains(definition.key)
+    }
+
+    var body: some View {
+        let value = row.value(definition.key)
+        let shown = NotePropertyValue(definition: definition, value: value, date: definition.type == .date ? row.date(definition.key) : nil)
+        if !editable {
+            shown
+        } else if definition.type == .select, !definition.options.isEmpty {
+            Menu {
+                ForEach(definition.options, id: \.self) { option in Button(option) { set(.text(option)) } }
+                Divider()
+                Button(definition.key == NotePropertyDefinition.folder.key ? "Top Level" : "Clear") { set(nil) }
+            } label: { shown }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help(definition.key == NotePropertyDefinition.folder.key ? "Move to another folder" : "Change \(definition.name)")
+        } else {
+            Button { editing = true } label: { shown.contentShape(.rect) }
+                .buttonStyle(.plain)
+                .help("Edit \(definition.name)")
+                .popover(isPresented: $editing, arrowEdge: .bottom) {
+                    NoteValueEditor(definition: definition, value: value, date: row.date(definition.key)) { newValue in
+                        set(newValue)
+                        editing = false
+                    }
+                }
+        }
+    }
+}
+
+/// The popover behind an editable cell.
+private struct NoteValueEditor: View {
+    let definition: NotePropertyDefinition
+    let value: NoteFrontMatter.Value?
+    let date: Date?
+    let save: (NoteFrontMatter.Value?) -> Void
+    @State private var text = ""
+    @State private var day = Date.now
+    @State private var checked = false
+
+    private var isList: Bool { [.multiSelect, .person, .ticket, .service, .pr].contains(definition.type) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(definition.name).font(.headline)
+            switch definition.type {
+            case .date:
+                DatePicker(definition.name, selection: $day, displayedComponents: .date).datePickerStyle(.graphical).labelsHidden()
+            case .checkbox:
+                Toggle(definition.name, isOn: $checked)
+            default:
+                TextField(placeholder, text: $text).textFieldStyle(.roundedBorder).frame(width: 260).onSubmit(commit)
+                if isList { Text("Separate values with commas.").font(.caption).foregroundStyle(.secondary) }
+            }
+            HStack {
+                Button("Clear", role: .destructive) { save(nil) }
+                Spacer()
+                Button("Done", action: commit).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .onAppear {
+            text = isList ? (value?.items ?? []).joined(separator: ", ") : value?.text ?? ""
+            day = date ?? .now
+            checked = ["true", "yes"].contains(value?.text.lowercased() ?? "")
+        }
+    }
+
+    private var placeholder: String {
+        switch definition.type {
+        case .person: "e.g. maya-chen"
+        case .ticket: "e.g. KAN-123"
+        case .service: "e.g. billing-api"
+        case .pr: "e.g. acme/billing-api#12"
+        default: definition.name
+        }
+    }
+
+    private func commit() {
+        switch definition.type {
+        case .date: save(.text(NoteDate.string(day)))
+        case .checkbox: save(.text(checked ? "true" : "false"))
+        default:
+            if isList {
+                let items = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                // One person or link stays a plain value; tags are always a list.
+                save(items.isEmpty ? nil : items.count == 1 && definition.type != .multiSelect ? .text(items[0]) : .list(items))
+            } else {
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                save(trimmed.isEmpty ? nil : .text(trimmed))
+            }
+        }
+    }
+}
