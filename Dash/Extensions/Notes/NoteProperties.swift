@@ -1,0 +1,237 @@
+import Foundation
+
+/// A note's front matter: the `---` block at the top of its Markdown, read and written in place.
+/// Keys keep their order, unknown keys and the body stay as they are, so a note edited from a
+/// view is still the same file in any other editor.
+struct NoteFrontMatter: Equatable {
+    enum Value: Equatable {
+        case text(String)
+        case list([String])
+
+        var text: String {
+            switch self {
+            case .text(let value): value
+            case .list(let values): values.joined(separator: ", ")
+            }
+        }
+
+        var items: [String] {
+            switch self {
+            case .text(let value): value.isEmpty ? [] : [value]
+            case .list(let values): values
+            }
+        }
+    }
+
+    private(set) var entries: [(key: String, value: Value)] = []
+
+    static func == (a: NoteFrontMatter, b: NoteFrontMatter) -> Bool {
+        a.entries.map(\.key) == b.entries.map(\.key) && a.entries.map(\.value) == b.entries.map(\.value)
+    }
+
+    var isEmpty: Bool { entries.isEmpty }
+
+    subscript(key: String) -> Value? {
+        entries.first { $0.key == key }?.value
+    }
+
+    /// Sets a value (appended when the key is new); nil, an empty text or an empty list removes it.
+    mutating func set(_ key: String, _ value: Value?) {
+        let empty = value.map { $0.items.isEmpty } ?? true
+        if let index = entries.firstIndex(where: { $0.key == key }) {
+            if empty { entries.remove(at: index) } else { entries[index].value = value! }
+        } else if !empty {
+            entries.append((key, value!))
+        }
+    }
+
+    /// The front matter and the body after it. A file without front matter has an empty one.
+    static func parse(_ source: String) -> (frontMatter: NoteFrontMatter, body: String) {
+        let lines = source.components(separatedBy: "\n")
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
+              let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else {
+            return (NoteFrontMatter(), source)
+        }
+        var matter = NoteFrontMatter()
+        var index = 1
+        while index < end {
+            let line = lines[index]
+            index += 1
+            guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" "), !line.hasPrefix("-") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let raw = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { continue }
+            if raw.hasPrefix("[") && raw.hasSuffix("]") {
+                matter.entries.append((key, .list(Self.items(String(raw.dropFirst().dropLast())))))
+            } else if raw.isEmpty {
+                // A YAML block list on the next lines: "  - value".
+                var items: [String] = []
+                while index < end, let item = lines[index].trimmingCharacters(in: .whitespaces).firstMatch(of: /^-\s+(.*)$/) {
+                    items.append(Self.unquoted(String(item.output.1)))
+                    index += 1
+                }
+                matter.entries.append((key, items.isEmpty ? .text("") : .list(items)))
+            } else {
+                matter.entries.append((key, .text(Self.unquoted(raw))))
+            }
+        }
+        return (matter, lines[(end + 1)...].joined(separator: "\n"))
+    }
+
+    /// The source with this front matter in front of `body` (none at all when it's empty).
+    func render(body: String) -> String {
+        guard !entries.isEmpty else { return body }
+        let lines = entries.map { entry in
+            switch entry.value {
+            case .text(let value): "\(entry.key): \(Self.quoted(value))"
+            case .list(let values): "\(entry.key): [\(values.map(Self.quoted).joined(separator: ", "))]"
+            }
+        }
+        return "---\n" + lines.joined(separator: "\n") + "\n---\n" + body
+    }
+
+    /// `source` with `key` set to `value` (nil removes it); everything else is kept.
+    static func setting(_ key: String, _ value: Value?, in source: String) -> String {
+        var (matter, body) = parse(source)
+        matter.set(key, value)
+        return matter.render(body: body)
+    }
+
+    private static func items(_ text: String) -> [String] {
+        text.split(separator: ",").map { unquoted($0.trimmingCharacters(in: .whitespaces)) }.filter { !$0.isEmpty }
+    }
+
+    private static func unquoted(_ text: String) -> String {
+        guard text.count >= 2, let first = text.first, first == text.last, first == "\"" || first == "'" else { return text }
+        return String(text.dropFirst().dropLast())
+    }
+
+    /// Quotes values YAML would read as something else (a colon, a comma in a list, leading symbols).
+    private static func quoted(_ text: String) -> String {
+        let special = text.contains(":") || text.contains(",") || text.contains("#") || text.hasPrefix("[") || text.hasPrefix("-")
+            || text.hasPrefix("@") || text.hasPrefix("*") || text.hasPrefix("&") || text != text.trimmingCharacters(in: .whitespaces)
+        return special ? "\"" + text.replacingOccurrences(of: "\"", with: "\\\"") + "\"" : text
+    }
+}
+
+/// What a property holds, which decides how views show it, filter it and group by it.
+enum NotePropertyType: String, Codable, CaseIterable, Identifiable {
+    case text, select, multiSelect, date, person, checkbox, ticket, service, pr
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .text: "Text"
+        case .select: "Select"
+        case .multiSelect: "Multi-select"
+        case .date: "Date"
+        case .person: "Person"
+        case .checkbox: "Checkbox"
+        case .ticket: "Dash link: ticket"
+        case .service: "Dash link: service"
+        case .pr: "Dash link: PR"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .text: "textformat"
+        case .select: "chevron.down.circle"
+        case .multiSelect: "number"
+        case .date: "calendar"
+        case .person: "at"
+        case .checkbox: "checkmark.square"
+        case .ticket, .service, .pr: "arrow.up.right"
+        }
+    }
+
+    /// Notes can be grouped (and boards split into columns) by it.
+    var groups: Bool { [.select, .person, .text, .checkbox, .ticket, .service].contains(self) }
+}
+
+/// One property of a collection: a front matter key, the name shown, its type and, for selects,
+/// its options in order (groups and board columns follow that order).
+struct NotePropertyDefinition: Codable, Equatable, Identifiable {
+    var key: String
+    var name: String
+    var type: NotePropertyType
+    var options: [String] = []
+
+    var id: String { key }
+
+    /// Built-in columns every note has, not stored in front matter.
+    static let title = NotePropertyDefinition(key: "title", name: "Title", type: .text)
+    static let folder = NotePropertyDefinition(key: "folder", name: "Folder", type: .select)
+    static let edited = NotePropertyDefinition(key: "edited", name: "Edited", type: .date)
+    static let builtIns = [title, folder, edited]
+
+    var isBuiltIn: Bool { Self.builtIns.contains { $0.key == key } }
+
+    /// Definitions guessed from the notes' front matter, for a collection that has none saved:
+    /// keys in order of first appearance.
+    static func inferred(from matters: [NoteFrontMatter]) -> [NotePropertyDefinition] {
+        var keys: [String] = []
+        var values: [String: [NoteFrontMatter.Value]] = [:]
+        for matter in matters {
+            for entry in matter.entries {
+                if values[entry.key] == nil { keys.append(entry.key) }
+                values[entry.key, default: []].append(entry.value)
+            }
+        }
+        return keys.filter { !["title"].contains($0) }.map { key in
+            let seen = values[key] ?? []
+            let type = inferredType(key: key, values: seen)
+            var options: [String] = []
+            if type == .select || type == .multiSelect {
+                for item in seen.flatMap(\.items) where !options.contains(item) { options.append(item) }
+            }
+            return NotePropertyDefinition(key: key, name: displayName(key), type: type, options: options)
+        }
+    }
+
+    static func inferredType(key: String, values: [NoteFrontMatter.Value]) -> NotePropertyType {
+        switch key.lowercased() {
+        case "ticket", "tickets", "jira": return .ticket
+        case "service", "services": return .service
+        case "pr", "prs", "pull_request": return .pr
+        case "owner", "assignee", "author", "person", "attendees": return .person
+        case "tags", "labels": return .multiSelect
+        default: break
+        }
+        if values.contains(where: { if case .list = $0 { true } else { false } }) { return .multiSelect }
+        let texts = values.map(\.text).filter { !$0.isEmpty }
+        guard !texts.isEmpty else { return .text }
+        if texts.allSatisfy({ NoteDate.parse($0) != nil }) { return .date }
+        if texts.allSatisfy({ ["true", "false", "yes", "no"].contains($0.lowercased()) }) { return .checkbox }
+        let distinct = Set(texts)
+        if distinct.count <= 12, texts.allSatisfy({ $0.count <= 30 }) { return .select }
+        return .text
+    }
+
+    /// "end_date" → "End date".
+    static func displayName(_ key: String) -> String {
+        let words = key.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+}
+
+/// Dates in front matter: `YYYY-MM-DD`, optionally with a time.
+enum NoteDate {
+    static func parse(_ text: String) -> Date? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard text.firstMatch(of: /^\d{4}-\d{2}-\d{2}/) != nil else { return nil }
+        if let day = day.date(from: String(text.prefix(10))), text.count == 10 { return day }
+        return (try? Date(text, strategy: .iso8601)) ?? day.date(from: String(text.prefix(10)))
+    }
+
+    static func string(_ date: Date) -> String { day.string(from: date) }
+
+    private static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+}
