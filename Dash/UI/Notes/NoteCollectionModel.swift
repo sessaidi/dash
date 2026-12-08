@@ -13,6 +13,11 @@ final class NoteCollectionModel {
     private(set) var rows: [NoteRow] = []
     var search = ""
     private(set) var error: String?
+    /// Bumped when the rows or the view file change: what the derived values below are kept by
+    /// (a render reads them many times; inferring definitions walks every row).
+    private var revision = 0
+    @ObservationIgnored private var properties: (revision: Int, own: [NotePropertyDefinition], all: [NotePropertyDefinition])?
+    @ObservationIgnored private var shown: (revision: Int, search: String, rows: [NoteRow], groups: [NoteGroup]?)?
 
     init(store: NotesStore, collection: NoteCollection) {
         self.store = store
@@ -24,18 +29,24 @@ final class NoteCollectionModel {
     /// Re-reads the notes (after an edit, or when the vault changed).
     func reload() {
         rows = store.rows(in: collection)
+        revision += 1
     }
 
-    var definitions: [NotePropertyDefinition] { store.definitions(file, rows: rows) }
+    var definitions: [NotePropertyDefinition] { derivedProperties.own }
 
     /// Every property a view can show or sort by: the built-ins and the collection's own. Folder's
     /// options are the vault's top-level folders.
-    var allProperties: [NotePropertyDefinition] {
-        let own = definitions
+    var allProperties: [NotePropertyDefinition] { derivedProperties.all }
+
+    private var derivedProperties: (own: [NotePropertyDefinition], all: [NotePropertyDefinition]) {
+        if let properties, properties.revision == revision { return (properties.own, properties.all) }
+        let own = store.definitions(file, rows: rows)
         var folder = NotePropertyDefinition.folder
         folder.options = store.collections.dropFirst().map(\.name)
         let builtIns = [folder, NotePropertyDefinition.created, NotePropertyDefinition.edited]
-        return [NotePropertyDefinition.title] + own + builtIns.filter { built in !own.contains { $0.key == built.key } }
+        let all = [NotePropertyDefinition.title] + own + builtIns.filter { built in !own.contains { $0.key == built.key } }
+        properties = (revision, own, all)
+        return (own, all)
     }
 
     /// The collection's notes have no properties yet (only the built-ins show).
@@ -80,6 +91,7 @@ final class NoteCollectionModel {
         edit(&copy)
         guard copy != file else { return }
         file = copy
+        revision += 1
         do {
             try store.save(copy, for: collection)
             error = nil
@@ -91,14 +103,21 @@ final class NoteCollectionModel {
     // MARK: What the view shows
 
     var visibleRows: [NoteRow] {
+        if let shown, shown.revision == revision, shown.search == search { return shown.rows }
         let config = view
         let filtered = NoteQuery.filtered(rows, config.filter, definitions: allProperties, search: search)
-        return NoteQuery.sorted(filtered, config.sort, definitions: allProperties)
+        let sorted = NoteQuery.sorted(filtered, config.sort, definitions: allProperties)
+        shown = (revision, search, sorted, nil)
+        return sorted
     }
 
     var groups: [NoteGroup] {
+        let visible = visibleRows
+        if let groups = shown?.groups { return groups }
         let config = view
-        return NoteQuery.grouped(visibleRows, by: config.groupBy, definition: config.groupBy.flatMap(definition), showEmpty: config.showEmptyGroups)
+        let groups = NoteQuery.grouped(visible, by: config.groupBy, definition: config.groupBy.flatMap(definition), showEmpty: config.showEmptyGroups)
+        shown?.groups = groups
+        return groups
     }
 
     /// The columns shown, title first.

@@ -124,4 +124,29 @@ struct NoteCollectionsTests {
         model.set("owner", .text("maya-chen"), on: standup)
         #expect(store.read(standup) == "---\nowner: maya-chen\n---\nShipped.")
     }
+
+    @Test func derivedRowsFollowSearchViewAndNoteChanges() throws {
+        let store = NotesStore(vault: FileManager.default.temporaryDirectory.appending(path: "dash-derived-\(UUID().uuidString)", directoryHint: .isDirectory))
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        try store.create(title: "Alpha", markdown: "---\nstatus: Open\n---\nA.")
+        try store.create(title: "Beta", markdown: "---\nstatus: Done\n---\nB.")
+        let model = NoteCollectionModel(store: store, collection: .all)
+        model.updateView { $0.sort = [NoteSort(property: "title", direction: .asc)]; $0.groupBy = nil }
+        #expect(model.visibleRows.map(\.note.title) == ["Alpha", "Beta"] && model.definitions.map(\.key) == ["status"])
+
+        model.search = "bet"
+        #expect(model.visibleRows.map(\.note.title) == ["Beta"])
+        model.search = ""
+        model.updateView { $0.sort = [NoteSort(property: "title", direction: .desc)] }
+        #expect(model.visibleRows.map(\.note.title) == ["Beta", "Alpha"])
+        model.updateView { $0.groupBy = "status" }
+        #expect(model.groups.map(\.value) == ["Open", "Done"])
+
+        try store.create(title: "Gamma", markdown: "---\nstatus: Open\nowner: maya-chen\n---\nC.")
+        model.reload()
+        #expect(model.visibleRows.map(\.note.title) == ["Gamma", "Beta", "Alpha"] && model.definitions.map(\.key).contains("owner"))
+        let alpha = try #require(store.note(titled: "Alpha"))
+        model.set("status", .text("Done"), on: alpha)
+        #expect(model.groups.first { $0.value == "Done" }?.rows.map(\.note.title) == ["Beta", "Alpha"])
+    }
 }
