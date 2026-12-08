@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+@_spi(DashHost) import DashKit
 
 extension Notification.Name {
     /// Open the mascot's ask bubble (global shortcut, menu bar).
@@ -51,7 +52,10 @@ final class DashAppDelegate: NSObject, NSApplicationDelegate {
             running.activate()
             exit(0)
         }
-        MainActor.assumeIsolated { Appearance.shared.apply() }
+        MainActor.assumeIsolated {
+            Appearance.shared.apply()
+            DashResources.setAppActive(NSApp.isActive)
+        }
         // An uncaught Objective-C exception can end Dash without a macOS crash report: keep it
         // for the crash notice at the next launch.
         NSSetUncaughtExceptionHandler { exception in CrashReports.saveException(exception) }
@@ -62,6 +66,15 @@ final class DashAppDelegate: NSObject, NSApplicationDelegate {
         guard environment["XCTestConfigurationFilePath"] == nil, let id = Bundle.main.bundleIdentifier else { return nil }
         return NSRunningApplication.runningApplications(withBundleIdentifier: id)
             .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }
+    }
+
+    /// Background polls slow down while another app is in front (`DashResources.pollInterval`).
+    func applicationDidBecomeActive(_ notification: Notification) {
+        MainActor.assumeIsolated { DashResources.setAppActive(true) }
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        MainActor.assumeIsolated { DashResources.setAppActive(false) }
     }
 
     /// Preferences are saved a moment after they change; save what's pending before quitting.
