@@ -22,4 +22,28 @@ struct ResourceUseTests {
         DashResources.memoryPressure(critical: true)
         #expect(knowledge.vectorCache.items.count == 1)
     }
+
+    @Test func noteTextsAreReadOnceUntilTheFileChanges() throws {
+        let vault = FileManager.default.temporaryDirectory.appending(path: "dash-texts-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let store = NotesStore(vault: vault)
+        let note = try store.create(title: "Billing", markdown: "Invoice totals")
+        #expect(store.read(note) == "Invoice totals" && store.cachedTextCount == 1)
+        #expect(store.search("invoice").map(\.title) == ["Billing"])
+
+        // Changed outside Dash (an editor, a git pull): the next read sees it, even through an
+        // old NoteFile.
+        try "Refund totals, longer now".write(to: note.url, atomically: true, encoding: .utf8)
+        #expect(store.read(note) == "Refund totals, longer now")
+        #expect(store.search("refund").map(\.title) == ["Billing"] && store.search("invoice").isEmpty)
+
+        let other = try store.create(title: "Gone", markdown: "Soon deleted")
+        _ = store.read(other)
+        try store.delete(other)
+        #expect(store.cachedTextCount == 1)
+
+        DashResources.memoryPressure(critical: false)
+        #expect(store.cachedTextCount == 0)
+        #expect(store.read(note) == "Refund totals, longer now")
+    }
 }

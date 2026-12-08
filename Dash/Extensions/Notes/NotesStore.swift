@@ -33,9 +33,40 @@ final class NotesStore {
     /// Hand-arranged order of each folder's pages (folder → titles), from `.dash/order.json`.
     /// Pages not listed come after, alphabetically.
     private(set) var order: [String: [String]] = [:]
+    /// Note texts by file, kept while the file's modification time and size don't change:
+    /// search, backlinks and collection rows read every note.
+    @ObservationIgnored private var texts: [URL: (stamp: FileStamp, text: String)] = [:]
+    @ObservationIgnored private var textBytes = 0
+    @ObservationIgnored private var memoryPressure: ActivitySubscription?
+    /// Past this many bytes of cached text, the cache starts over.
+    static let textCacheLimit = 32 << 20
 
     init(vault: URL) {
         self.vault = vault
+        memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.forgetTexts() }
+    }
+
+    /// When a file last changed and how big it is: enough to tell a cached text is current.
+    struct FileStamp: Equatable {
+        let seconds: Int
+        let nanoseconds: Int
+        let size: Int64
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+            size = info.st_size
+        }
+    }
+
+    /// How many note texts are cached (tests).
+    var cachedTextCount: Int { texts.count }
+
+    func forgetTexts() {
+        texts = [:]
+        textBytes = 0
     }
 
     static var defaultVault: URL {
@@ -67,6 +98,11 @@ final class NotesStore {
             found.append(NoteFile(url: url, modified: values.contentModificationDate ?? .distantPast, created: values.creationDate, folder: folder))
         }
         notes = found.sorted { $0.modified > $1.modified }
+        let present = Set(found.map(\.url))
+        if texts.keys.contains(where: { !present.contains($0) }) {
+            texts = texts.filter { present.contains($0.key) }
+            textBytes = texts.values.reduce(0) { $0 + $1.text.utf8.count }
+        }
         order = (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: orderURL))) ?? [:]
     }
 
@@ -205,7 +241,13 @@ final class NotesStore {
     }
 
     func read(_ note: NoteFile) -> String {
-        (try? String(contentsOf: note.url, encoding: .utf8)) ?? ""
+        guard let stamp = FileStamp(note.url) else { return "" }
+        if let cached = texts[note.url], cached.stamp == stamp { return cached.text }
+        let text = (try? String(contentsOf: note.url, encoding: .utf8)) ?? ""
+        if textBytes + text.utf8.count > Self.textCacheLimit { forgetTexts() }
+        textBytes += text.utf8.count - (texts[note.url]?.text.utf8.count ?? 0)
+        texts[note.url] = (stamp, text)
+        return text
     }
 
     func write(_ text: String, to note: NoteFile) throws {
