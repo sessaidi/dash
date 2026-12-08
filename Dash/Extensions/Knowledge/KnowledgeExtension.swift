@@ -46,8 +46,9 @@ final class KnowledgeExtension: DashExtension {
     @ObservationIgnored private(set) weak var host: (any ExtensionContext)?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var lastUnderstood: Date?
-    /// Search vectors, loaded once per graph revision.
+    /// Search vectors, loaded once per graph revision (tens of MB): dropped when memory is short.
     @ObservationIgnored var vectorCache: (revision: Int, items: [(id: String, vector: [Float])]) = (-1, [])
+    @ObservationIgnored private var memoryPressure: ActivitySubscription?
 
     static var defaultURL: URL {
         if NSClassFromString("XCTestCase") != nil {
@@ -72,6 +73,8 @@ final class KnowledgeExtension: DashExtension {
 
     func start(host: any ExtensionContext) {
         self.host = host
+        memoryPressure?.cancel()
+        memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.vectorCache = (-1, []) }
         Task {
             // The graph is the source of truth: a repository it indexed stays listed even if the
             // preference lost it (only removing a repository drops it from both).
@@ -99,6 +102,8 @@ final class KnowledgeExtension: DashExtension {
     func stop() {
         loop?.cancel()
         loop = nil
+        memoryPressure?.cancel()
+        memoryPressure = nil
     }
 
     func settingsView() -> AnyView { AnyView(KnowledgeSettings(knowledge: self)) }
