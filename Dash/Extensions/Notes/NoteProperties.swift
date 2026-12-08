@@ -185,6 +185,7 @@ struct NotePropertyDefinition: Codable, Equatable, Identifiable {
             var options: [String] = []
             if type == .select || type == .multiSelect {
                 for item in seen.flatMap(\.items) where !options.contains(item) { options.append(item) }
+                options = orderedOptions(options)
             }
             return NotePropertyDefinition(key: key, name: displayName(key), type: type, options: options)
         }
@@ -207,6 +208,17 @@ struct NotePropertyDefinition: Codable, Equatable, Identifiable {
         let distinct = Set(texts)
         if distinct.count <= 12, texts.allSatisfy({ $0.count <= 30 }) { return .select }
         return .text
+    }
+
+    /// Guessed options in a stable order: workflow words in the order work moves (draft, open,
+    /// in review, done), then the rest by name.
+    static func orderedOptions(_ options: [String]) -> [String] {
+        let workflow = ["backlog", "draft", "todo", "to do", "planned", "proposed", "open", "in progress", "active", "in review",
+                        "review", "waiting", "blocked", "done", "closed", "shipped", "resolved", "cancelled"]
+        return options.sorted { a, b in
+            let (x, y) = (workflow.firstIndex(of: a.lowercased()) ?? Int.max, workflow.firstIndex(of: b.lowercased()) ?? Int.max)
+            return x != y ? x < y : a.localizedStandardCompare(b) == .orderedAscending
+        }
     }
 
     /// "end_date" → "End date".

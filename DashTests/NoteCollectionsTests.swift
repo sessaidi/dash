@@ -50,9 +50,8 @@ struct NoteCollectionsTests {
 
         let status = try #require(definitions.first { $0.key == "status" })
         let groups = NoteQuery.grouped(rows, by: "status", definition: status, showEmpty: false)
-        // Guessed options follow the order the notes were read in; "no value" stays last.
-        #expect(Set(groups.map(\.value)) == ["Open", "Done", "Draft", nil] && groups.last?.value == nil)
-        #expect(groups.first { $0.value == "Open" }?.rows.count == 2)
+        // Guessed options follow how work moves; "no value" stays last.
+        #expect(groups.map(\.value) == ["Draft", "Open", "Done", nil] && groups[1].rows.count == 2)
         let ordered = NotePropertyDefinition(key: "status", name: "Status", type: .select, options: ["Draft", "Open", "In review", "Done"])
         #expect(NoteQuery.grouped(rows, by: "status", definition: ordered, showEmpty: true).map(\.value) == ["Draft", "Open", "In review", "Done", nil])
         #expect(NoteQuery.summary(rows, ordered) == "20% done" && NoteQuery.summary(rows, .title) == "5 notes")

@@ -59,6 +59,8 @@ struct NotePropertiesTests {
         #expect(types["type"] == .select && types["status"] == .select && types["owner"] == .person && types["date"] == .date)
         #expect(types["tags"] == .multiSelect && types["ticket"] == .ticket && types["done"] == .checkbox)
         #expect(definitions.first { $0.key == "status" }?.options == ["Open", "Done"])
+        #expect(definitions.first { $0.key == "type" }?.options == ["Decisions", "Meetings"])
+        #expect(NotePropertyDefinition.orderedOptions(["Done", "In review", "Draft", "Open"]) == ["Draft", "Open", "In review", "Done"])
         #expect(NotePropertyDefinition.displayName("end_date") == "End date")
         #expect(NoteDate.parse("2026-11-09") != nil && NoteDate.parse("Nov 9") == nil)
     }
