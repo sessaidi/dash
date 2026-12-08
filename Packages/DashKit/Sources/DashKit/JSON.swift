@@ -14,19 +14,21 @@ public enum JSONValue: Hashable, Sendable {
 
 extension JSONValue: Codable {
     public init(from decoder: Decoder) throws {
+        // Each miss costs a DecodingError carrying the whole coding path: try the commonest
+        // shapes first. JSON decoders never read a number as a Bool or the other way round.
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
-        } else if let value = try? container.decode([JSONValue].self) {
-            self = .array(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
         } else if let value = try? container.decode([String: JSONValue].self) {
             self = .object(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
         } else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
         }
@@ -83,8 +85,41 @@ extension JSONValue {
 // MARK: - Coding helpers
 
 extension JSONValue {
+    /// Through `JSONSerialization`, several times faster than `JSONDecoder` for untyped JSON.
+    /// Invalid JSON throws `DecodingError.dataCorrupted`, like the decoder did.
     public static func parse(_ data: Data) throws -> JSONValue {
-        try JSONDecoder().decode(JSONValue.self, from: data)
+        let object: Any
+        do {
+            object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        } catch {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "The given data was not valid JSON.", underlyingError: error))
+        }
+        return JSONValue(foundation: object)
+    }
+
+    /// A value `JSONSerialization` produced. Booleans arrive as `NSNumber` too: told apart by
+    /// their CoreFoundation type.
+    init(foundation object: Any) {
+        switch object {
+        case let dictionary as NSDictionary:
+            var fields = [String: JSONValue](minimumCapacity: dictionary.count)
+            for (key, value) in dictionary {
+                guard let key = key as? String else { continue }
+                fields[key] = JSONValue(foundation: value)
+            }
+            self = .object(fields)
+        case let array as NSArray:
+            var items: [JSONValue] = []
+            items.reserveCapacity(array.count)
+            for item in array { items.append(JSONValue(foundation: item)) }
+            self = .array(items)
+        case let string as String:
+            self = .string(string)
+        case let number as NSNumber:
+            self = CFGetTypeID(number) == CFBooleanGetTypeID() ? .bool(number.boolValue) : .number(number.doubleValue)
+        default:
+            self = .null
+        }
     }
 
     public static func parse(_ text: String) throws -> JSONValue {
@@ -101,14 +136,79 @@ extension JSONValue {
 
     /// Sorted keys keep request bodies byte-stable, which keeps prompt caching effective.
     public func data(pretty: Bool = false) throws -> Data {
+        guard pretty else { return Data(compactBytes()) }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = pretty ? [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes] : [.sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         return try encoder.encode(self)
     }
 
     public func jsonString(pretty: Bool = false) -> String {
-        guard let data = try? data(pretty: pretty) else { return "null" }
+        guard pretty else { return String(decoding: compactBytes(), as: UTF8.self) }
+        guard let data = try? data(pretty: true) else { return "null" }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The compact form, byte for byte what `JSONEncoder` writes with `.sortedKeys` and
+    /// `.withoutEscapingSlashes` (stored keys are hashes of it), without its per-value cost.
+    /// A number that isn't finite, which the encoder refuses, is written as null.
+    func compactBytes() -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(256)
+        write(into: &out)
+        return out
+    }
+
+    private func write(into out: inout [UInt8]) {
+        switch self {
+        case .null: out.append(contentsOf: "null".utf8)
+        case .bool(let value): out.append(contentsOf: (value ? "true" : "false").utf8)
+        case .number(let value):
+            if !value.isFinite {
+                out.append(contentsOf: "null".utf8)
+            } else if value.rounded() == value, abs(value) < 9_007_199_254_740_992 {
+                out.append(contentsOf: String(Int64(value)).utf8)
+            } else {
+                let text = value.description
+                out.append(contentsOf: (text.hasSuffix(".0") ? text.dropLast(2) : Substring(text)).utf8)
+            }
+        case .string(let value): Self.write(value, into: &out)
+        case .array(let items):
+            out.append(UInt8(ascii: "["))
+            for (index, item) in items.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                item.write(into: &out)
+            }
+            out.append(UInt8(ascii: "]"))
+        case .object(let fields):
+            out.append(UInt8(ascii: "{"))
+            for (index, key) in fields.keys.sorted().enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                Self.write(key, into: &out)
+                out.append(UInt8(ascii: ":"))
+                fields[key]?.write(into: &out)
+            }
+            out.append(UInt8(ascii: "}"))
+        }
+    }
+
+    private static func write(_ string: String, into out: inout [UInt8]) {
+        out.append(UInt8(ascii: "\""))
+        for byte in string.utf8 {
+            switch byte {
+            case UInt8(ascii: "\""): out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "\"")])
+            case UInt8(ascii: "\\"): out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "\\")])
+            case 0x0A: out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "n")])
+            case 0x0D: out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "r")])
+            case 0x09: out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "t")])
+            case 0x08: out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "b")])
+            case 0x0C: out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "f")])
+            case 0..<0x20:
+                let hex = Array("0123456789abcdef".utf8)
+                out.append(contentsOf: [UInt8(ascii: "\\"), UInt8(ascii: "u"), UInt8(ascii: "0"), UInt8(ascii: "0"), hex[Int(byte >> 4)], hex[Int(byte & 0xF)]])
+            default: out.append(byte)
+            }
+        }
+        out.append(UInt8(ascii: "\""))
     }
 }
 
