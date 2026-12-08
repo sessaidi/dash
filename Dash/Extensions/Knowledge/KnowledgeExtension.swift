@@ -82,7 +82,12 @@ final class KnowledgeExtension: DashExtension {
         loop = Task { [weak self] in
             try? await Task.sleep(for: .seconds(20))  // after launch settles
             while !Task.isCancelled {
-                await self?.refresh()
+                // Low Power Mode or a hot Mac: indexing can wait.
+                if DashResources.isConstrained {
+                    try? await Task.sleep(for: .seconds(300))
+                    continue
+                }
+                await DashResources.backgroundSlots.run { await self?.refresh() }
                 if let self, understand, Date.now.timeIntervalSince(lastUnderstood ?? .distantPast) > Double(understandHours) * 3600 {
                     _ = await self.learn(budget: understandBudget)
                 }
