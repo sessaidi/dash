@@ -173,11 +173,20 @@ private struct Sidebar: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if host.ext(NotesExtension.self) != nil {
+                    if let notes = host.ext(NotesExtension.self) {
                         Button { host.mainView = "notes" } label: {
                             row("Notes", icon: "note.text", key: "notes", tinted: true, selected: host.mainView == "notes")
                         }
                         .buttonStyle(.plain)
+                        // The collections, under Notes while it's open.
+                        if host.mainView == "notes", !compact {
+                            ForEach(notes.store.collections) { collection in
+                                Button { notes.showCollection(collection.id) } label: {
+                                    collectionRow(collection, count: notes.store.count(in: collection), selected: notes.selectedCollection == collection.id)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                     if let knowledge = host.ext(KnowledgeExtension.self), host.isEnabled(knowledge) {
                         Button { host.mainView = "knowledge" } label: {
@@ -401,6 +410,35 @@ private struct Sidebar: View {
 
     /// One sidebar row. The icon sits at the same place in both widths; the title fades and is
     /// clipped by the row as the sidebar narrows, and the highlight shrinks with it.
+    /// A notes collection under Notes: indented, with its note count.
+    private func collectionRow(_ collection: NoteCollection, count: Int, selected: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: collection.folder.isEmpty ? "tray.full" : "folder")
+                .font(.system(size: 13))
+                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 18)
+            Text(collection.name).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .padding(.leading, 30)
+        .padding(.trailing, 12)
+        .padding(.vertical, 4)
+        .background {
+            RoundedRectangle(cornerRadius: 7)
+                .fill(selected ? AnyShapeStyle(.tint.opacity(0.14)) : hoveredRow == "notes:" + collection.id ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear))
+        }
+        .contentShape(.rect)
+        .onHover { inside in
+            if inside { hoveredRow = "notes:" + collection.id } else if hoveredRow == "notes:" + collection.id { hoveredRow = nil }
+        }
+        .help(collection.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(collection.name), \(count) notes")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
     private func row(_ title: String, icon: String, key: String, tinted: Bool = false, selected: Bool = false) -> some View {
         HStack(spacing: compact ? 0 : 10) {
             Image(systemName: icon)
