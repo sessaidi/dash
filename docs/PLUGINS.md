@@ -320,6 +320,13 @@ Dashii and agents work in Dash through DashQL. Make your data and actions part o
 instructions, scope, read-only or act-with-approval, schedule, a `precheck` that can skip idle
 runs, an `AgentReport` at the end), **activity series** (counts per day for the heatmap).
 
+**Resources** (DashKit 2.6): background work backs off together. A poll loop sleeps
+`DashResources.pollInterval(base)` (longer while Dash isn't frontmost, in Low Power Mode or when
+the Mac is hot); work that can wait checks `DashResources.isConstrained`; heavy background jobs
+run inside `DashResources.backgroundSlots.run { … }` (two at a time across Dash and plugins);
+caches and models go in `DashResources.onMemoryPressure { critical in … }` (cancel the returned
+subscription in `stop()`).
+
 **UI** (DashKitUI): `StateView`, `ItemRow`, `MetricView`, `Badge`, `StatusDot`, `Tone`,
 `SecretField`, `ConnectionStatusLabel`, `AsyncButton`, `RelativeTime`, `DetailScaffold`,
 `ActivityHeatmap`. Use them so plugins look like Dash.
@@ -404,6 +411,9 @@ DashKit 2.5 added the actions queue: `ActionExecutor`, `DashExtension.executors`
 `ActionQueue`, `ActionRecord`, `ActionRequest`, `ActionRequester`, `ActionStatus`,
 `ActionEffect`, `ActionRisk`, `ActionUndo`, `ActionStore` and `MemoryActionStore`. Plugins that
 declare executors or queue actions need `2.5.0`.
+
+DashKit 2.6 added `DashResources` (`pollInterval(_:)`, `isConstrained`, `isAppActive`,
+`onMemoryPressure(_:)`, `backgroundSlots`) and `AsyncSlots`. Plugins that use them need `2.6.0`.
 
 A new **major** version may break the API. Dash refuses a plugin built for another major (the
 user is told to update it from the Marketplace) and one needing a newer minor than it has. Set
