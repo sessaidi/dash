@@ -53,6 +53,23 @@ struct IngestScheduleTests {
         #expect(schedule.due.map(\.id) == ["old"])
     }
 
+    @Test func theLoopWaitsItsStartDelayBeforeTheFirstFetch() async throws {
+        let (shelf, host, clock, defaults) = try setUp()
+        let waiting = schedule(host, clock, defaults)
+        waiting.startDelay = 600...600
+        waiting.start(host: host)
+        try await Task.sleep(for: .milliseconds(50))
+        waiting.stop()
+        #expect(shelf.loads == 0)
+
+        let prompt = schedule(host, clock, defaults)
+        prompt.startDelay = 0...0
+        prompt.start(host: host)
+        for _ in 0..<200 where shelf.loads < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        prompt.stop()
+        #expect(shelf.loads == 2)
+    }
+
     @Test func choicesAndLastRunsSurviveARestart() async throws {
         let (shelf, host, clock, defaults) = try setUp()
         let first = schedule(host, clock, defaults)

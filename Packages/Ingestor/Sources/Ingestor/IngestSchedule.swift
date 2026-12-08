@@ -61,8 +61,10 @@ public final class IngestSchedule {
     /// Why nothing can be fetched now ("Add a token first.", a used-up rate limit), or nil.
     @ObservationIgnored public var blocked: @MainActor () -> String? = { nil }
     @ObservationIgnored public var clock: @MainActor () -> Date = { .now }
-    /// How often the loop looks for due items.
+    /// How often the loop looks for due items (longer while Dash backs off: `DashResources`).
     @ObservationIgnored public var tick: Duration = .seconds(30)
+    /// Seconds before the first look, picked at random: integrations don't all fetch at launch.
+    @ObservationIgnored public var startDelay: ClosedRange<Double> = 10...40
 
     @ObservationIgnored private let prefix: String
     @ObservationIgnored private let defaults: UserDefaults
@@ -120,15 +122,17 @@ public final class IngestSchedule {
 
     // MARK: Running
 
-    /// Looks for due items now and every `tick` until `stop`.
+    /// Looks for due items after `startDelay`, then every `tick` until `stop`, in the background.
     public func start(host: any ExtensionContext) {
         self.host = host
         loop?.cancel()
-        loop = Task { [weak self] in
+        let delay = Double.random(in: startDelay)
+        loop = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
             while !Task.isCancelled {
                 await self?.runDue()
                 guard let tick = self?.tick else { return }
-                try? await Task.sleep(for: tick)
+                try? await Task.sleep(for: DashResources.pollInterval(tick))
             }
         }
     }
@@ -138,9 +142,10 @@ public final class IngestSchedule {
         loop = nil
     }
 
-    /// Fetches the items that are due.
+    /// Fetches the items that are due, each when a background slot is free (a few syncs at once
+    /// across every integration).
     public func runDue() async {
-        for item in due { await run(item) }
+        for item in due { await DashResources.backgroundSlots.run { await run(item) } }
     }
 
     /// Fetches one item now (or every item that's on), whatever its interval.
