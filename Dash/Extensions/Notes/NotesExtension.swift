@@ -23,6 +23,10 @@ final class NotesExtension: DashExtension {
     var openNoteEditing = false
     /// Set to a title to have the Notes view open that note (Claude's view_show).
     var openRequest: String?
+    /// The collection the Notes view shows (its id), remembered across launches.
+    var selectedCollection: String { didSet { defaults.set(selectedCollection, forKey: "notes.collection") } }
+    /// Bumped to bring the Notes view back to its collection (closing the open note).
+    var collectionRequest = 0
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private weak var host: (any ExtensionContext)?
 
@@ -30,6 +34,13 @@ final class NotesExtension: DashExtension {
         self.defaults = defaults
         let saved = defaults.string(forKey: "notes.vault").map { URL(fileURLWithPath: $0, isDirectory: true) }
         store = NotesStore(vault: vault ?? saved ?? NotesStore.defaultVault)
+        selectedCollection = defaults.string(forKey: "notes.collection") ?? NoteCollection.all.id
+    }
+
+    /// Shows a collection (the sidebar's rows), closing the open note.
+    func showCollection(_ id: String) {
+        selectedCollection = id
+        collectionRequest += 1
     }
 
     func start(host: any ExtensionContext) {

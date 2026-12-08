@@ -2,16 +2,17 @@ import DashKit
 import DashKitUI
 import SwiftUI
 
-/// Notes: a tree of notes on the left (sub-notes under their parent, folders as groups; a flat
-/// list while searching), the selected note on the right with an edit/preview toggle,
-/// components, `[[links]]`, backlinks and AI. Right-click works on notes in the list and on
-/// selected text in the editor. Edits save as you type.
+/// Notes: the collection chosen in the sidebar shown as a database (Table or Board, with
+/// filters, sorts and groups over the notes' front matter), or the open note with an
+/// edit/preview toggle, components, `[[links]]`, backlinks and AI. Right-click works on notes in
+/// views and on selected text in the editor. Edits save as you type.
 struct NotesView: View {
     let notes: NotesExtension
     @Environment(ExtensionHost.self) private var host
     @Environment(ChatSession.self) private var chat
     @State private var selection: NoteFile?
-    @State private var search = ""
+    /// The collection on screen when no note is open.
+    @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
     @State private var drafting: DocKind?
     @State private var text = ""
@@ -22,36 +23,31 @@ struct NotesView: View {
     @State private var error: String?
     @State private var exporting = false
     @State private var exportTarget: NoteFile?
-    /// The row a page is being dragged over, and where it would land.
-    @State private var dropTarget: (path: String, placement: NotesStore.Placement)?
 
     private var store: NotesStore { notes.store }
 
     var body: some View {
-        HStack(spacing: 0) {
-            list.frame(width: 260)
-            Divider()
+        Group {
             if let selection {
                 editor(selection)
+            } else if let model {
+                collectionView(model)
             } else {
-                ContentUnavailableView {
-                    Label("No note selected", systemImage: "note.text")
-                } description: {
-                    Text("Write Markdown with components (@Columns, @Callout, @TOC…), link notes with [[Title]], and nest notes under others.")
-                } actions: {
-                    Button("New Note", systemImage: "square.and.pencil") { newNote() }.buttonStyle(.borderedProminent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onAppear {
             store.reload()
-            if selection == nil, let first = store.notes.first { open(first) }
+            loadCollection()
         }
         .onDisappear {
             flush()
             notes.openNote = nil
         }
+        // Another collection picked in the sidebar, or the same one again: back to the collection.
+        .onChange(of: notes.selectedCollection) { closeNote(); loadCollection() }
+        .onChange(of: notes.collectionRequest) { closeNote(); model?.reload() }
+        .onChange(of: store.notes) { model?.reload() }
         // Claude asked to show a note.
         .task(id: notes.openRequest) {
             guard let title = notes.openRequest else { return }
@@ -60,6 +56,27 @@ struct NotesView: View {
         }
         .onChange(of: preview, initial: true) { notes.openNoteEditing = !preview }
         .sheet(isPresented: $exporting) { NoteExportSheet(store: store, current: exportTarget) }
+        .sheet(item: $drafting) { kind in
+            DocRequestSheet(kind: kind) { topic in
+                drafting = nil
+                host.askDashii(kind.prompt(topic: topic))
+            } cancel: { drafting = nil }
+        }
+    }
+
+    private var currentCollection: NoteCollection {
+        store.collections.first { $0.id == notes.selectedCollection } ?? .all
+    }
+
+    private func loadCollection() {
+        let collection = currentCollection
+        if model?.collection != collection { model = NoteCollectionModel(store: store, collection: collection) } else { model?.reload() }
+    }
+
+    private func closeNote() {
+        flush()
+        selection = nil
+        notes.openNote = nil
     }
 
     private func exportPDF(_ note: NoteFile?) {
@@ -68,106 +85,28 @@ struct NotesView: View {
         exporting = true
     }
 
-    // MARK: List
+    // MARK: Collection
 
-    private var list: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search notes", text: $search).textFieldStyle(.plain)
-                Menu {
-                    ForEach(DocKind.allCases) { kind in
-                        Button(kind.title, systemImage: kind.systemImage) { drafting = kind }
+    private func collectionView(_ model: NoteCollectionModel) -> some View {
+        NotesCollectionView(model: model, open: open, askDashii: {
+            host.askDashii("Look at my notes in “\(model.collection.name)” (notes_search, notes_read): what's open, what's stale, and what should I do next?")
+        }, rowMenu: { note in noteMenu(note) }, newMenu: {
+            Button("New Note", systemImage: "square.and.pencil") { newNote() }
+            if !store.collections.dropFirst().isEmpty {
+                Menu("New Note In", systemImage: "folder") {
+                    ForEach(store.collections.dropFirst()) { collection in
+                        Button(collection.name) { attempt { open(try store.create(title: "Untitled", markdown: "", folder: collection.folder)); preview = false } }
                     }
-                } label: {
-                    Image(systemName: "sparkles.rectangle.stack")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Write a how-to, runbook, postmortem, meeting notes or daily note from what Dash knows")
-                Button("New Note", systemImage: "square.and.pencil") { newNote() }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .keyboardShortcut("n", modifiers: [.command, .option])
-                    .help("New note (⌥⌘N)")
             }
-            .sheet(item: $drafting) { kind in
-                DocRequestSheet(kind: kind) { topic in
-                    drafting = nil
-                    host.askDashii(kind.prompt(topic: topic))
-                } cancel: { drafting = nil }
-            }
-            .padding(10)
             Divider()
-            List(selection: Binding(get: { selection?.url.path }, set: { path in
-                if let path, let note = store.notes.first(where: { $0.url.path == path }) { open(note) }
-            })) {
-                if search.trimmingCharacters(in: .whitespaces).isEmpty {
-                    OutlineGroup(store.tree, children: \.children) { node in
-                        row(node)
-                    }
-                } else {
-                    ForEach(store.search(search)) { note in
-                        row(NoteNode(id: note.url.path, title: note.title, note: note, children: nil))
-                    }
-                }
+            ForEach(DocKind.allCases) { kind in
+                Button("Write a \(kind.title)…", systemImage: kind.systemImage) { drafting = kind }
             }
-            .listStyle(.sidebar)
-            // Opaque: the window behind shouldn't show through these panes.
-            .scrollContentBackground(.hidden)
-            .background(Color(nsColor: .controlBackgroundColor))
-            // A drag that ends anywhere (or changes the tree) leaves no stale drop marker.
-            .onChange(of: store.notes) { dropTarget = nil }
-            .onDrop(of: [.text], isTargeted: Binding(get: { false }, set: { if !$0 { dropTarget = nil } })) { providers in
-                dropTarget = nil
-                // Dropped on empty space: to the end of the top level.
-                guard search.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
-                return NoteDropDelegate.load(providers, store: store) { note in
-                    attempt { open(try store.move(note, toFolder: "", at: Int.max)) }
-                }
-            }
-            .contextMenu {
-                Button("New Note", systemImage: "square.and.pencil") { newNote() }
-                Button("Export All as PDF…", systemImage: "doc.richtext") { exportPDF(nil) }
-            }
-        }
-        .background(.background.secondary)
-    }
-
-    @ViewBuilder
-    private func row(_ node: NoteNode) -> some View {
-        if let note = node.note {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(note.title).lineLimit(1)
-                Text(note.modified.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
-            .tag(note.url.path)
-            .help(note.title)
-            .contextMenu { noteMenu(note) }
-            .draggable(note.url.path) {
-                Label(note.title, systemImage: "doc.text").padding(6).background(.background.secondary, in: .rect(cornerRadius: 6))
-            }
-            .onDrop(of: [.text], delegate: NoteDropDelegate(target: note, store: store, dropTarget: $dropTarget) { dragged, placement in
-                attempt { open(try store.move(dragged, placement, note)) }
-            })
-            .overlay(alignment: dropTarget?.placement == .after ? .bottom : .top) {
-                if let dropTarget, dropTarget.path == note.url.path, dropTarget.placement != .inside {
-                    Rectangle().fill(.tint).frame(height: 2).offset(y: dropTarget.placement == .after ? 4 : -4)
-                }
-            }
-            .background {
-                if let dropTarget, dropTarget.path == note.url.path, dropTarget.placement == .inside {
-                    RoundedRectangle(cornerRadius: 5).fill(.tint.opacity(0.2)).padding(-3)
-                }
-            }
-        } else {
-            Label(node.title, systemImage: "folder")
-                .foregroundStyle(.secondary)
-                .selectionDisabled()
-        }
+        }, moreMenu: {
+            Button("Export All as PDF…", systemImage: "doc.richtext") { exportPDF(nil) }
+            Button("Show Vault in Finder", systemImage: "folder") { NSWorkspace.shared.open(store.vault) }
+        })
     }
 
     @ViewBuilder
@@ -221,10 +160,20 @@ struct NotesView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let parent = store.parent(of: note) {
-                        Button { open(parent) } label: { Label(parent.title, systemImage: "chevron.left").font(.caption) }
+                    HStack(spacing: 4) {
+                        Button { closeNote(); model?.reload() } label: { Label("Notes", systemImage: "chevron.left") }
                             .buttonStyle(.link)
+                            .help("Back to \(currentCollection.name)")
+                        if !note.folder.isEmpty {
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            Text(note.folder.replacingOccurrences(of: "/", with: " › ")).foregroundStyle(.secondary)
+                        }
+                        if let parent = store.parent(of: note) {
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            Button(parent.title) { open(parent) }.buttonStyle(.link)
+                        }
                     }
+                    .font(.caption)
                     // Wraps instead of being cut off when the toolbar leaves little room; Return renames.
                     TextField("Title", text: $title, axis: .vertical)
                         .textFieldStyle(.plain)
@@ -496,55 +445,6 @@ struct NotesView: View {
         flush()
         chat.isPanelVisible = true
         chat.send("Read my note “\(note.title)” (notes_read) and tell me what stands out, what's missing, and what I should do next.")
-    }
-}
-
-/// Drop on a page row: the top quarter places before it, the bottom quarter after it,
-/// the middle makes the dragged page its sub-page.
-private struct NoteDropDelegate: DropDelegate {
-    let target: NoteFile
-    let store: NotesStore
-    @Binding var dropTarget: (path: String, placement: NotesStore.Placement)?
-    let perform: (NoteFile, NotesStore.Placement) -> Void
-
-    /// Row height used to split it into zones; sidebar rows here are about this tall.
-    static let rowHeight: CGFloat = 36
-
-    static func placement(y: CGFloat, height: CGFloat = rowHeight, canNest: Bool) -> NotesStore.Placement {
-        if !canNest { return y < height / 2 ? .before : .after }
-        if y < height * 0.25 { return .before }
-        if y > height * 0.75 { return .after }
-        return .inside
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        dropTarget = (target.url.path, Self.placement(y: info.location.y, canNest: store.canHaveChildren(target)))
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        if dropTarget?.path == target.url.path { dropTarget = nil }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        let placement = Self.placement(y: info.location.y, canNest: store.canHaveChildren(target))
-        dropTarget = nil
-        return Self.load(info.itemProviders(for: [.text]), store: store) { note in
-            guard note != target else { return }
-            perform(note, placement)
-        }
-    }
-
-    /// Reads the dragged page's path and finds the note.
-    static func load(_ providers: [NSItemProvider], store: NotesStore, then action: @escaping @MainActor (NoteFile) -> Void) -> Bool {
-        guard let provider = providers.first else { return false }
-        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
-            guard let path = object as? String else { return }
-            Task { @MainActor in
-                if let note = store.notes.first(where: { $0.url.path == path }) { action(note) }
-            }
-        }
-        return true
     }
 }
 
