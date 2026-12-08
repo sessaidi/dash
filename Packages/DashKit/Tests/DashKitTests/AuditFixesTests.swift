@@ -14,6 +14,11 @@ struct AuditFixesTests {
             #expect(!Sanitizer.isSecretName(name), "\(name)")
         }
         #expect(Sanitizer.clean("plain text with nothing secret") == "plain text with nothing secret")
+        // Timestamps, URLs and labels are everywhere in API answers: no pattern runs on them.
+        for text in ["2026-12-08T10:00:00Z", "https://github.com/acme/billing-api/pull/7", "app=billing-api", "10.0.3.7:8080", "ghost_town", "Running"] {
+            #expect(!Sanitizer.mayHoldSecret(text), "\(text)")
+        }
+        #expect(Sanitizer.mayHoldSecret("TOKEN: abcdefgh") && Sanitizer.mayHoldSecret("https://app:pw@db") && Sanitizer.mayHoldSecret("Bearer x"))
     }
 
     @Test func camelCaseSecretNamesAreJudgedOnWholeParts() {

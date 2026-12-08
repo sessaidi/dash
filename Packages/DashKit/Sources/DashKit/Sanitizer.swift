@@ -12,32 +12,76 @@ public enum Sanitizer {
 
     private struct Pattern: @unchecked Sendable {
         let regex: Regex<AnyRegexOutput>
+        /// Cheap test the text must pass before the regex runs: what every match contains.
+        let applies: (Haystack) -> Bool
         /// Keep this many leading characters of the match (a prefix that says what it was).
         let keep: (Substring) -> String
     }
 
+    /// The text being redacted, searched as UTF-8 bytes: Foundation's `contains` costs far more
+    /// than the search itself on the many short strings of an API answer.
+    private struct Haystack {
+        var text: String
+
+        init(_ text: String) {
+            self.text = text
+            self.text.makeContiguousUTF8()
+        }
+
+        /// Any of `needles`; `foldingCase`: ASCII capitals in the text match lowercase needles.
+        func has(_ needles: [[UInt8]], foldingCase: Bool = false) -> Bool {
+            var text = text
+            return text.withUTF8 { hay in needles.contains { Self.find($0, in: hay, foldingCase: foldingCase) } }
+        }
+
+        func has(byte: UInt8) -> Bool { text.utf8.contains(byte) }
+
+        private static func find(_ needle: [UInt8], in hay: UnsafeBufferPointer<UInt8>, foldingCase: Bool) -> Bool {
+            guard let first = needle.first, hay.count >= needle.count else { return false }
+            func fold(_ byte: UInt8) -> UInt8 { foldingCase && byte >= 65 && byte <= 90 ? byte | 0x20 : byte }
+            for index in 0...(hay.count - needle.count) where fold(hay[index]) == first {
+                var offset = 1
+                while offset < needle.count, fold(hay[index + offset]) == needle[offset] { offset += 1 }
+                if offset == needle.count { return true }
+            }
+            return false
+        }
+    }
+
     private static let patterns: [Pattern] = {
-        func p(_ source: String, keep: @escaping (Substring) -> String = { _ in "" }) -> Pattern {
+        func bytes(_ words: [String]) -> [[UInt8]] { words.map { Array($0.utf8) } }
+        func p(_ source: String, markers: [String], keep: @escaping (Substring) -> String = { _ in "" }) -> Pattern {
+            let markers = bytes(markers)
+            return p(source, applies: { $0.has(markers) }, keep: keep)
+        }
+        let authWords = bytes(["bearer", "basic", "token"])
+        let urlMarker = bytes(["://"])
+        let secretWords = bytes(["passw", "secret", "token", "key"])
+        func p(_ source: String, applies: @escaping (Haystack) -> Bool, keep: @escaping (Substring) -> String = { _ in "" }) -> Pattern {
             // The sources are literals checked by the tests.
-            Pattern(regex: try! Regex(source), keep: keep)
+            Pattern(regex: try! Regex(source), applies: applies, keep: keep)
         }
         func prefix(_ length: Int) -> (Substring) -> String { { String($0.prefix(length)) } }
         return [
-            p(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#),
-            p(#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, keep: prefix(4)),
-            p(#"\bgh[pousr]_[A-Za-z0-9]{30,}\b"#, keep: prefix(4)),
-            p(#"\bgithub_pat_[A-Za-z0-9_]{40,}\b"#, keep: prefix(11)),
-            p(#"\bglpat-[A-Za-z0-9_\-]{20,}"#, keep: prefix(6)),
-            p(#"\bxox[abposr]-[A-Za-z0-9\-]{10,}"#, keep: prefix(5)),
-            p(#"\bAIza[0-9A-Za-z_\-]{35}\b"#, keep: prefix(4)),
-            p(#"\bsk-ant-[A-Za-z0-9_\-]{20,}"#, keep: prefix(7)),
-            p(#"\bsk-[A-Za-z0-9]{32,}\b"#, keep: prefix(3)),
-            p(#"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#),
-            p(#"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9_\-.=+/]{16,}"#, keep: { match in String(match.prefix { !$0.isWhitespace }) + " " }),
+            p(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, markers: ["-----BEGIN"]),
+            p(#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, markers: ["AKIA", "ASIA"], keep: prefix(4)),
+            p(#"\bgh[pousr]_[A-Za-z0-9]{30,}\b"#, markers: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], keep: prefix(4)),
+            p(#"\bgithub_pat_[A-Za-z0-9_]{40,}\b"#, markers: ["github_pat_"], keep: prefix(11)),
+            p(#"\bglpat-[A-Za-z0-9_\-]{20,}"#, markers: ["glpat-"], keep: prefix(6)),
+            p(#"\bxox[abposr]-[A-Za-z0-9\-]{10,}"#, markers: ["xox"], keep: prefix(5)),
+            p(#"\bAIza[0-9A-Za-z_\-]{35}\b"#, markers: ["AIza"], keep: prefix(4)),
+            p(#"\bsk-ant-[A-Za-z0-9_\-]{20,}"#, markers: ["sk-ant-"], keep: prefix(7)),
+            p(#"\bsk-[A-Za-z0-9]{32,}\b"#, markers: ["sk-"], keep: prefix(3)),
+            p(#"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#, markers: ["eyJ"]),
+            p(#"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9_\-.=+/]{16,}"#,
+              applies: { $0.has(authWords, foldingCase: true) && $0.text.contains { $0.isWhitespace } },
+              keep: { match in String(match.prefix { !$0.isWhitespace }) + " " }),
             // user:password@host in URLs keeps the user.
-            p(#"://[^/\s:@]+:[^/\s@]+(?=@)"#, keep: { match in "://" + String(match.dropFirst(3).prefix { $0 != ":" }) + ":" }),
+            p(#"://[^/\s:@]+:[^/\s@]+(?=@)"#, applies: { $0.has(byte: UInt8(ascii: "@")) && $0.has(urlMarker) },
+              keep: { match in "://" + String(match.dropFirst(3).prefix { $0 != ":" }) + ":" }),
             // NAME=value, name: value, "name": "value" in plain text.
             p(#"(?i)\b[A-Z0-9_.\-]*(?:password|passwd|secret|token|api[_\-]?key|apikey|private[_\-]?key|access[_\-]?key|client[_\-]?secret)[A-Z0-9_.\-]*["']?\s*[=:]\s*["']?[^\s"',;}]{4,}"#,
+              applies: { ($0.has(byte: UInt8(ascii: "=")) || $0.has(byte: UInt8(ascii: ":"))) && $0.has(secretWords, foldingCase: true) },
               keep: { match in
                   let separator = match.firstIndex { $0 == "=" || $0 == ":" } ?? match.endIndex
                   let head = match[..<separator]
@@ -49,11 +93,11 @@ public enum Sanitizer {
 
     /// The text with secrets replaced by `[REDACTED]`, and how many were found.
     public static func redact(_ text: String) -> (text: String, count: Int) {
-        // Most text holds no secret: skip the patterns unless something that starts one is there.
-        guard mayHoldSecret(text) else { return (text, 0) }
+        // Most text holds no secret: a pattern only runs when what it matches could be there.
+        let haystack = Haystack(text)
         var result = text
         var count = 0
-        for pattern in patterns {
+        for pattern in patterns where pattern.applies(haystack) {
             result = result.replacing(pattern.regex) { match in
                 count += 1
                 return pattern.keep(match.output[0].substring ?? "") + mask
@@ -64,24 +108,45 @@ public enum Sanitizer {
 
     public static func clean(_ text: String) -> String { redact(text).text }
 
-    /// Cheap check before running the patterns: every pattern starts with one of these.
+    /// Cheap check before running the patterns: some pattern could match.
     static func mayHoldSecret(_ text: String) -> Bool {
-        let markers = ["AKIA", "ASIA", "gh", "github_pat_", "glpat-", "xox", "AIza", "sk-", "eyJ", "-----BEGIN", "://", "=", ":",
-                       "earer", "asic", "oken"]
-        return markers.contains { text.contains($0) }
+        let haystack = Haystack(text)
+        return patterns.contains { $0.applies(haystack) }
     }
 
     /// The JSON with secret-named fields masked and secrets in strings redacted.
     public static func clean(_ value: JSONValue) -> JSONValue {
+        var secretNames: [String: Bool] = [:]
+        return clean(value, secretNames: &secretNames)
+    }
+
+    /// `secretNames` remembers each key's verdict: lists repeat the same keys in every item.
+    private static func clean(_ value: JSONValue, secretNames: inout [String: Bool]) -> JSONValue {
         switch value {
-        case .string(let text): .string(clean(text))
-        case .array(let items): .array(items.map(clean))
+        case .string(let text): return .string(clean(text))
+        case .array(let items):
+            var cleaned: [JSONValue] = []
+            cleaned.reserveCapacity(items.count)
+            for item in items { cleaned.append(clean(item, secretNames: &secretNames)) }
+            return .array(cleaned)
         case .object(let fields):
-            .object(Dictionary(uniqueKeysWithValues: fields.map { key, field in
-                if isSecretName(key), case .string(let text) = field, !text.isEmpty { return (key, .string(mask)) }
-                return (key, clean(field))
-            }))
-        default: value
+            var cleaned = [String: JSONValue](minimumCapacity: fields.count)
+            for (key, field) in fields {
+                let secret: Bool
+                if let known = secretNames[key] {
+                    secret = known
+                } else {
+                    secret = isSecretName(key)
+                    secretNames[key] = secret
+                }
+                if secret, case .string(let text) = field, !text.isEmpty {
+                    cleaned[key] = .string(mask)
+                } else {
+                    cleaned[key] = clean(field, secretNames: &secretNames)
+                }
+            }
+            return .object(cleaned)
+        default: return value
         }
     }
 
