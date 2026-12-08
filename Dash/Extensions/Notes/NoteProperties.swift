@@ -160,11 +160,21 @@ struct NotePropertyDefinition: Codable, Equatable, Identifiable {
 
     var id: String { key }
 
-    /// Built-in columns every note has, not stored in front matter.
+    /// Built-in columns every note has, not stored in front matter: the file name, its top-level
+    /// folder (what a note is: Meetings, Reports…), when it was made and last changed.
     static let title = NotePropertyDefinition(key: "title", name: "Title", type: .text)
     static let folder = NotePropertyDefinition(key: "folder", name: "Folder", type: .select)
+    static let created = NotePropertyDefinition(key: "created", name: "Created", type: .date)
     static let edited = NotePropertyDefinition(key: "edited", name: "Edited", type: .date)
-    static let builtIns = [title, folder, edited]
+    static let builtIns = [title, folder, created, edited]
+
+    /// What "Add properties" sets up for a collection whose notes have none yet.
+    static let suggested = [
+        NotePropertyDefinition(key: "status", name: "Status", type: .select, options: ["Draft", "Open", "In review", "Done"]),
+        NotePropertyDefinition(key: "owner", name: "Owner", type: .person),
+        NotePropertyDefinition(key: "date", name: "Date", type: .date),
+        NotePropertyDefinition(key: "tags", name: "Tags", type: .multiSelect),
+    ]
 
     var isBuiltIn: Bool { Self.builtIns.contains { $0.key == key } }
 
@@ -179,7 +189,7 @@ struct NotePropertyDefinition: Codable, Equatable, Identifiable {
                 values[entry.key, default: []].append(entry.value)
             }
         }
-        return keys.filter { !["title"].contains($0) }.map { key in
+        return keys.filter { !builtIns.map(\.key).contains($0) }.map { key in
             let seen = values[key] ?? []
             let type = inferredType(key: key, values: seen)
             var options: [String] = []

@@ -28,11 +28,28 @@ final class NoteCollectionModel {
 
     var definitions: [NotePropertyDefinition] { store.definitions(file, rows: rows) }
 
-    /// Every property a view can show or sort by: the built-ins and the collection's own.
+    /// Every property a view can show or sort by: the built-ins and the collection's own. Folder's
+    /// options are the vault's top-level folders.
     var allProperties: [NotePropertyDefinition] {
         let own = definitions
-        return [NotePropertyDefinition.title] + own + NotePropertyDefinition.builtIns.filter { built in
-            built.key != NotePropertyDefinition.title.key && !own.contains { $0.key == built.key }
+        var folder = NotePropertyDefinition.folder
+        folder.options = store.collections.dropFirst().map(\.name)
+        let builtIns = [folder, NotePropertyDefinition.created, NotePropertyDefinition.edited]
+        return [NotePropertyDefinition.title] + own + builtIns.filter { built in !own.contains { $0.key == built.key } }
+    }
+
+    /// The collection's notes have no properties yet (only the built-ins show).
+    var hasNoProperties: Bool { file.definitions == nil && definitions.isEmpty }
+
+    /// Adds Status, Owner, Date and Tags to the collection and shows them; notes get a value
+    /// when you set one.
+    func addSuggestedProperties() {
+        updateDefinitions { list in
+            for property in NotePropertyDefinition.suggested where !list.contains(where: { $0.key == property.key }) { list.append(property) }
+        }
+        updateView { view in
+            let keys = NotePropertyDefinition.suggested.map(\.key)
+            view.properties = keys + view.properties.filter { !keys.contains($0) }
         }
     }
 
@@ -97,10 +114,15 @@ final class NoteCollectionModel {
 
     // MARK: Notes
 
-    /// Sets a property on a note (a board move, a cell edit) and refreshes the rows.
+    /// Sets a property on a note (a board move, a cell edit) and refreshes the rows. Folder moves
+    /// the file (with its sub-notes) to that top-level folder; created and edited can't be set.
     func set(_ key: String, _ value: NoteFrontMatter.Value?, on note: NoteFile) {
         do {
-            try store.setProperty(key, value, on: note)
+            switch key {
+            case NotePropertyDefinition.folder.key: try store.move(note, toFolder: value?.text ?? "", at: Int.max)
+            case NotePropertyDefinition.created.key, NotePropertyDefinition.edited.key, NotePropertyDefinition.title.key: break
+            default: try store.setProperty(key, value, on: note)
+            }
             error = nil
         } catch {
             self.error = error.localizedDescription

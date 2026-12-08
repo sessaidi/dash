@@ -131,13 +131,16 @@ struct NoteCollectionFile: Codable, Equatable {
         if let saved = views[type.rawValue] { return saved }
         let keys = definitions.map(\.key)
         let firstSelect = definitions.first { $0.key == "status" && $0.type == .select } ?? definitions.first { $0.type == .select }
+        // Without a type property, the top-level folder says what a note is: All notes groups by it.
+        let kind = keys.contains("type") ? "type" : folder.isEmpty ? NotePropertyDefinition.folder.key : nil
         switch type {
         case .table:
             let dateKey = definitions.first { $0.type == .date }?.key
-            return NoteViewConfig(name: "Table", sort: [NoteSort(property: dateKey ?? "edited", direction: .desc)],
-                                  groupBy: keys.contains("type") ? "type" : nil, properties: Array(keys.filter { $0 != "type" }.prefix(7)))
+            let own = Array(keys.filter { $0 != "type" }.prefix(7))
+            return NoteViewConfig(name: "Table", sort: [NoteSort(property: dateKey ?? "edited", direction: .desc)], groupBy: kind,
+                                  properties: own + (own.count < 4 ? ["created", "edited"] : []))
         case .board:
-            return NoteViewConfig(name: "Board", sort: [NoteSort(property: "edited", direction: .desc)], groupBy: firstSelect?.key,
+            return NoteViewConfig(name: "Board", sort: [NoteSort(property: "edited", direction: .desc)], groupBy: firstSelect?.key ?? kind,
                                   properties: Array(keys.prefix(6)), summaryRow: false)
         }
     }
@@ -159,14 +162,19 @@ struct NoteRow: Identifiable, Hashable {
     func value(_ key: String) -> NoteFrontMatter.Value? {
         switch key {
         case NotePropertyDefinition.title.key: .text(note.title)
-        case NotePropertyDefinition.folder.key: note.folder.isEmpty ? nil : .text(note.folder)
+        case NotePropertyDefinition.folder.key: note.folder.split(separator: "/").first.map { .text(String($0)) }
+        case NotePropertyDefinition.created.key: .text(NoteDate.string(note.created ?? note.modified))
         case NotePropertyDefinition.edited.key: .text(NoteDate.string(note.modified))
         default: matter[key]
         }
     }
 
     func date(_ key: String) -> Date? {
-        key == NotePropertyDefinition.edited.key ? note.modified : value(key).flatMap { NoteDate.parse($0.text) }
+        switch key {
+        case NotePropertyDefinition.edited.key: note.modified
+        case NotePropertyDefinition.created.key: note.created ?? note.modified
+        default: value(key).flatMap { NoteDate.parse($0.text) }
+        }
     }
 }
 
@@ -227,7 +235,7 @@ enum NoteQuery {
     }
 
     private static func compare(_ a: NoteRow, _ b: NoteRow, _ key: String, definition: NotePropertyDefinition?) -> ComparisonResult {
-        let type = key == NotePropertyDefinition.edited.key ? .date : definition?.type ?? .text
+        let type = [NotePropertyDefinition.edited.key, NotePropertyDefinition.created.key].contains(key) ? .date : definition?.type ?? .text
         switch type {
         case .date:
             guard let x = a.date(key), let y = b.date(key) else { return .orderedSame }

@@ -91,4 +91,37 @@ struct NoteCollectionsTests {
         try store.setProperty("tags", .list(["standup"]), on: moved)
         #expect(store.read(moved).contains("tags: [standup]"))
     }
+
+    @Test func notesWithoutFrontMatterGroupByFolderAndCanGetProperties() throws {
+        let store = NotesStore(vault: FileManager.default.temporaryDirectory.appending(path: "dash-plain-\(UUID().uuidString)", directoryHint: .isDirectory))
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        let docs = try store.create(title: "Billing API", markdown: "Overview.", folder: "Docs")
+        let child = try store.createChild(of: docs, title: "Billing API - Operations", markdown: "Runbook.")
+        try store.create(title: "Standup", markdown: "Shipped.", folder: "Standups")
+        try store.create(title: "Hello", markdown: "Hi.")
+
+        // No properties: All notes groups by top-level folder and shows the file dates.
+        let model = NoteCollectionModel(store: store, collection: .all)
+        #expect(model.hasNoProperties && model.view.groupBy == "folder" && model.view.properties == ["created", "edited"])
+        #expect(model.file.view(.board, definitions: []).groupBy == "folder")
+        #expect(store.row(child).value("folder") == .text("Docs") && store.row(child).date("created") != nil)
+        #expect(model.groups.map(\.value) == ["Docs", "Standups", nil])
+        #expect(model.definition("folder")?.options == ["Docs", "Standups"])
+        // A folder collection has nothing to group by.
+        #expect(NoteCollectionModel(store: store, collection: .folder("Docs")).view.groupBy == nil)
+
+        // Setting the folder moves the file (a board drag between folder columns).
+        let hello = try #require(store.note(titled: "Hello"))
+        model.set("folder", .text("Standups"), on: hello)
+        let moved = try #require(store.note(titled: "Hello"))
+        #expect(moved.folder == "Standups" && store.read(moved) == "Hi.")
+
+        // Add Properties: the usual four become columns; notes stay untouched until a value is set.
+        model.addSuggestedProperties()
+        #expect(!model.hasNoProperties && Array(model.view.properties.prefix(4)) == ["status", "owner", "date", "tags"])
+        let standup = try #require(store.note(titled: "Standup"))
+        #expect(store.read(standup) == "Shipped.")
+        model.set("owner", .text("maya-chen"), on: standup)
+        #expect(store.read(standup) == "---\nowner: maya-chen\n---\nShipped.")
+    }
 }

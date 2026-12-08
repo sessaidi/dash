@@ -19,6 +19,7 @@ struct NotesCollectionView<RowMenu: View, NewMenu: View, MoreMenu: View>: View {
             Divider()
             toolbar
             Divider()
+            if model.hasNoProperties { setUpBanner }
             Group {
                 switch model.viewType {
                 case .table: NotesTableView(model: model, open: open, menu: rowMenu)
@@ -99,6 +100,30 @@ struct NotesCollectionView<RowMenu: View, NewMenu: View, MoreMenu: View>: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 6)
+    }
+
+    /// For notes without front matter: one click adds the usual properties to fill in.
+    private var setUpBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "list.bullet.rectangle")
+                .font(.title3).foregroundStyle(.tint)
+                .frame(width: 34, height: 34)
+                .background(.tint.opacity(0.12), in: .circle)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("These notes have no properties yet").font(.callout.weight(.semibold))
+                Text("Add Status, Owner, Date and Tags to sort, group and plan with them. Click a cell to fill it in: the value goes into that note's front matter.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Button("Choose…") { settings = .definitions }
+            Button("Add Properties", systemImage: "plus") { model.addSuggestedProperties() }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(12)
+        .background(.tint.opacity(0.06), in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.tint.opacity(0.2)))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 
     // MARK: Toolbar

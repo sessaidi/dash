@@ -14,6 +14,8 @@ struct NoteNode: Identifiable, Hashable {
 struct NoteFile: Identifiable, Hashable {
     let url: URL
     let modified: Date
+    /// When the file was made (the modification date when the disk doesn't say).
+    var created: Date?
     var id: URL { url }
     /// File name without `.md`: what `[[wikilinks]]` refer to.
     var title: String { url.deletingPathExtension().lastPathComponent }
@@ -52,7 +54,7 @@ final class NotesStore {
     /// Re-reads the vault (every `.md`, newest first). Hidden files and folders (`.git`) are skipped.
     func reload() {
         // The vault folder is created by the first note, not by looking.
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey, .isRegularFileKey]
         let enumerator = FileManager.default.enumerator(at: vault, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
         var found: [NoteFile] = []
         while let url = enumerator?.nextObject() as? URL {
@@ -62,7 +64,7 @@ final class NotesStore {
             let root = vault.resolvingSymlinksInPath().pathComponents
             let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
             let folder = parent.starts(with: root) ? parent.dropFirst(root.count).joined(separator: "/") : ""
-            found.append(NoteFile(url: url, modified: values.contentModificationDate ?? .distantPast, folder: folder))
+            found.append(NoteFile(url: url, modified: values.contentModificationDate ?? .distantPast, created: values.creationDate, folder: folder))
         }
         notes = found.sorted { $0.modified > $1.modified }
         order = (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: orderURL))) ?? [:]
@@ -226,7 +228,7 @@ final class NotesStore {
         try markdown.write(to: url, atomically: true, encoding: .utf8)
         reload()
         return notes.first { $0.url.standardizedFileURL == url.standardizedFileURL }
-            ?? NoteFile(url: url, modified: .now, folder: folder ?? "")
+            ?? NoteFile(url: url, modified: .now, created: .now, folder: folder ?? "")
     }
 
     func rename(_ note: NoteFile, to title: String) throws -> NoteFile {
