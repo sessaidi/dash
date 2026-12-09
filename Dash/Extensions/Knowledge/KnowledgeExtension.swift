@@ -121,6 +121,7 @@ final class KnowledgeExtension: DashExtension {
         isWorking = true
         lastError = nil
         defer { isWorking = false; status = "" }
+        await relocateMovedRepositories()
         await followWatchedRepositories()
         for path in repositories {
             status = "Indexing \((path as NSString).lastPathComponent)…"
@@ -398,6 +399,39 @@ final class KnowledgeExtension: DashExtension {
         let indexed = (try? await store?.repositoryPaths()) ?? []
         let missing = indexed.filter { !repositories.contains($0) && FileManager.default.fileExists(atPath: $0) }
         if !missing.isEmpty { repositories += missing }
+    }
+
+    /// Repositories whose folder is gone but whose clone turns up under `roots` (same origin,
+    /// whatever the folder is called now): the graph follows them, and so do the repository list
+    /// and what's followed for the GitHub and GitLab integrations.
+    func relocateMovedRepositories(roots: [URL] = KnowledgeExtension.searchRoots) async {
+        guard let store else { return }
+        let gone = repositories.filter { !FileManager.default.fileExists(atPath: $0) && Self.remote(at: $0) == nil }
+        guard !gone.isEmpty else { return }
+        var origins: [String: URL]?
+        for old in gone {
+            guard let slug = (try? await store.node("repo:" + old))?.qualified, !slug.isEmpty else { continue }
+            if origins == nil {
+                origins = await Task.detached {
+                    var found: [String: URL] = [:]
+                    for checkout in Self.findCheckouts(matching: "", roots: roots) {
+                        if let remote = CodeIndexer.remoteSlug(checkout)?.lowercased(), found[remote] == nil { found[remote] = checkout }
+                    }
+                    return found
+                }.value
+            }
+            guard let target = origins?[slug.lowercased()]?.standardizedFileURL.path, !repositories.contains(target) else { continue }
+            do {
+                status = "Following \(slug) to \(target)…"
+                try await store.moveRepository(from: old, to: target)
+                repositories = repositories.map { $0 == old ? target : $0 }
+                for (key, path) in followed where path == old { followed[key] = target }
+                revision += 1
+            } catch {
+                lastError = "\(slug): \(error.localizedDescription)"
+            }
+        }
+        status = ""
     }
 
     func removeRepository(_ path: String) {
