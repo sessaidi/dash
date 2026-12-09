@@ -84,6 +84,9 @@ struct KnowledgeSearchTests {
         sqlite3_close(db)
 
         let store = try KnowledgeStore(url: url)
+        // Opening doesn't migrate (it may be on the main thread); `prepare` does.
+        #expect(try await store.meta("search-index") == nil)
+        try await store.prepare()
         #expect(try await store.node("dir:/r/billing")?.summary == "Bills customers every month.")
         #expect(try await store.search("subscription").map(\.name) == ["renewSubscriptionPlan"])
         #expect(try await store.search("customers").first?.id == "dir:/r/billing")
@@ -92,6 +95,7 @@ struct KnowledgeSearchTests {
         try await store.upsert([symbol("cancelSubscription")])
         #expect(Set(try await store.search("subscription").map(\.name)) == ["renewSubscriptionPlan", "cancelSubscription"])
         let again = try KnowledgeStore(url: url)
+        try await again.prepare()
         #expect(try await again.search("cancel").map(\.name) == ["cancelSubscription"])
     }
 }

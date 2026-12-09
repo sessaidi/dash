@@ -76,6 +76,8 @@ final class KnowledgeExtension: DashExtension {
         memoryPressure?.cancel()
         memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.vectorCache = (-1, []) }
         Task {
+            // An older database is brought up to date first, off the main thread.
+            do { try await store?.prepare() } catch { lastError = error.localizedDescription }
             // The graph is the source of truth: a repository it indexed stays listed even if the
             // preference lost it (only removing a repository drops it from both).
             await restoreRepositories()

@@ -101,7 +101,26 @@ actor KnowledgeStore {
             CREATE INDEX IF NOT EXISTS refs_file ON refs(file);
             CREATE INDEX IF NOT EXISTS refs_repo ON refs(repo);
             """)
-        try Self.prepareSearch(handle)
+        // A new database gets its current layout at once; an existing one is brought up to date
+        // by `prepare()`, off the main thread (rebuilding a large graph's index takes seconds).
+        if Self.isEmpty(handle) { try Self.migrate(handle) }
+    }
+
+    /// Brings an existing database's layout up to date (search index, vector format). Run it
+    /// before anything else: calls made after it wait for it on the actor.
+    func prepare() throws {
+        try Self.migrate(db)
+    }
+
+    private static func migrate(_ db: OpaquePointer?) throws {
+        try prepareSearch(db)
+    }
+
+    private static func isEmpty(_ db: OpaquePointer?) -> Bool {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "SELECT 1 FROM nodes LIMIT 1", -1, &statement, nil) == SQLITE_OK else { return false }
+        return sqlite3_step(statement) != SQLITE_ROW
     }
 
     deinit { sqlite3_close_v2(db) }
