@@ -95,6 +95,7 @@ actor KnowledgeStore {
             CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst, kind);
             CREATE INDEX IF NOT EXISTS edges_source ON edges(source) WHERE source NOT IN ('code', 'git');
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS file_stamps(repo TEXT NOT NULL, path TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(repo, path)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS repo_keys(id INTEGER PRIMARY KEY, repo TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS calls(repo INTEGER NOT NULL, src TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(repo, src, name)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS calls_name ON calls(repo, name);
@@ -271,6 +272,7 @@ actor KnowledgeStore {
         try run("DELETE FROM nodes WHERE repo = ?1 OR id = ?1", [repo])
         try run("DELETE FROM calls WHERE repo IN (SELECT id FROM repo_keys WHERE repo = ?1)", [repo])
         try run("DELETE FROM repo_keys WHERE repo = ?1", [repo])
+        try run("DELETE FROM file_stamps WHERE repo = ?1", [repo])
         try run("DELETE FROM vectors WHERE repo = ?1", [repo])
         // Edges extractors filed under the repository's files ("file:<root>/…"), between shared nodes too.
         let files = "file:" + String(repo.dropFirst(5)) + "/"
@@ -326,6 +328,25 @@ actor KnowledgeStore {
     /// The first node whose qualified name matches (repositories by "owner/name").
     func node(qualified: String, kind: String) throws -> KnowledgeNode? {
         try nodes("SELECT * FROM nodes WHERE qualified = ?1 AND kind = ?2 LIMIT 1", [qualified, kind]).first
+    }
+
+    /// path → when each indexed file last changed and its size (`CodeIndexer.stamp`): a file
+    /// whose stamp is the same isn't read again.
+    func fileStamps(repo: String) throws -> [String: String] {
+        Dictionary(try pairs("SELECT path, stamp FROM file_stamps WHERE repo = ?1", [repo]), uniquingKeysWith: { first, _ in first })
+    }
+
+    func setFileStamps(repo: String, _ stamps: [String: String], removing: [String]) throws {
+        try transaction {
+            for path in removing { try run("DELETE FROM file_stamps WHERE repo = ?1 AND path = ?2", [repo, path]) }
+            let statement = try prepare("INSERT OR REPLACE INTO file_stamps(repo, path, stamp) VALUES (?1, ?2, ?3)")
+            defer { sqlite3_finalize(statement) }
+            for (path, stamp) in stamps {
+                sqlite3_reset(statement)
+                bind(statement, [repo, path, stamp])
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw error("file stamp") }
+            }
+        }
     }
 
     /// path → hash of the files indexed in a repository.

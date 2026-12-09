@@ -57,6 +57,9 @@ struct CodeIndexer: Sendable {
         let callsStored = try await store.meta("calls-v2:" + repoID) != nil
         let extractStored = try await store.meta(CodeExtractors.version + ":" + repoID) != nil
         let known = callsStored && extractStored ? try await store.fileHashes(repo: repoID) : [:]
+        // A file whose modification time and size are what they were when it was indexed isn't read.
+        let stamps = known.isEmpty ? [:] : try await store.fileStamps(repo: repoID)
+        var freshStamps: [String: String] = [:]
         // Names defined in files that change or go: their callers elsewhere are resolved again.
         var touchedNames = Set<String>()
         let goModule = Self.goModule(root)
@@ -74,6 +77,8 @@ struct CodeIndexer: Sendable {
         for path in files {
             let url = root.appending(path: path)
             guard let language = CodeParser.language(of: path) else { continue }
+            let stamp = Self.stamp(url)
+            if let stamp, known[path] != nil, stamps[path] == stamp { continue }
             // Reading, parsing and extracting one file create many short-lived Foundation
             // objects: drain them per file rather than at the end of the run.
             let prepared: (hash: String, text: String)? = autoreleasepool {
@@ -82,6 +87,7 @@ struct CodeIndexer: Sendable {
                 return (SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), text)
             }
             guard let prepared else { continue }
+            if let stamp { freshStamps[path] = stamp }
             let hash = prepared.hash
             if known[path] == hash { continue }
             if known[path] != nil { touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path)) }
@@ -119,6 +125,7 @@ struct CodeIndexer: Sendable {
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
         try await store.replaceFiles(repo: repoID, batch)
+        try await store.setFileStamps(repo: repoID, freshStamps, removing: known.keys.filter { !current.contains($0) })
 
         // Directories: new or changed ones get a fresh `updated` (so Claude looks again);
         // directories without files any more go.
@@ -217,6 +224,14 @@ struct CodeIndexer: Sendable {
         if readHistory { try await indexHistory() }
         try await store.setMeta("indexed:" + repoID, ISO8601DateFormatter().string(from: .now))
         return report
+    }
+
+    /// When a file last changed (to the nanosecond) and its size: equal stamps mean the file
+    /// wasn't touched, so it isn't read and hashed again.
+    static func stamp(_ url: URL) -> String? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)-\(info.st_size)"
     }
 
     static func milliseconds(_ duration: Duration) -> String {
