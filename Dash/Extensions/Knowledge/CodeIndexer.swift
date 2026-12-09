@@ -21,6 +21,8 @@ struct CodeIndexer: Sendable {
         /// Time spent in the extractors (services, endpoints, …) and in the link pass after them.
         var extractTime: Duration = .zero
         var linkTime: Duration = .zero
+        /// Git history was read again (a new commit or a new day).
+        var history = false
     }
 
     var repoID: String { "repo:" + root.path }
@@ -52,6 +54,9 @@ struct CodeIndexer: Sendable {
                                      url: mirror?.webURL ?? remote.map { "https://github.com/\($0)" } ?? "", source: "code")
         let files = listFiles()
         report.files = files.count
+        // The file list as it was at the last index: directories and test links only follow it.
+        let listing = KnowledgeAnalysis.stableHash(files.joined(separator: "\n"))
+        let sameFiles = try await store.meta("files:" + repoID) == listing
         // Call names are kept per symbol since v2 of the index, and extractors find more with each
         // version: parse everything once when either is missing.
         let callsStored = try await store.meta("calls-v2:" + repoID) != nil
@@ -128,84 +133,92 @@ struct CodeIndexer: Sendable {
         try await store.setFileStamps(repo: repoID, freshStamps, removing: known.keys.filter { !current.contains($0) })
 
         // Directories: new or changed ones get a fresh `updated` (so Claude looks again);
-        // directories without files any more go.
-        let liveDirectories = Set(files.filter { CodeParser.language(of: $0) != nil }.flatMap(Self.ancestors))
-        let existingDirectories = try await store.nodes(kind: "directory", repo: repoID, limit: 100_000)
-        for directory in existingDirectories where !liveDirectories.contains(directory.path) {
-            try await store.removeNode(directory.id)
+        // directories without files any more go. Nothing to do when no file came, went or changed.
+        if try await store.node(repoID).map({ $0.name != repoNode.name || $0.qualified != repoNode.qualified || $0.url != repoNode.url }) ?? true {
+            try await store.upsert([repoNode])
         }
-        let existingPaths = Set(existingDirectories.map(\.path))
-        var directoryNodes: [KnowledgeNode] = []
-        var directoryEdges: [KnowledgeEdge] = []
-        for path in liveDirectories where touchedDirectories.contains(path) || !existingPaths.contains(path) {
-            directoryNodes.append(KnowledgeNode(id: directoryID(path), kind: "directory", name: (path as NSString).lastPathComponent,
-                                                qualified: path, repo: repoID, path: path, source: "code"))
-            let parent = (path as NSString).deletingLastPathComponent
-            directoryEdges.append(KnowledgeEdge(src: parent.isEmpty ? repoID : directoryID(parent), dst: directoryID(path), kind: "contains", source: "code"))
+        if !(sameFiles && changed.isEmpty && report.removed == 0) {
+            let liveDirectories = Set(files.filter { CodeParser.language(of: $0) != nil }.flatMap(Self.ancestors))
+            let existingDirectories = try await store.nodes(kind: "directory", repo: repoID, limit: 100_000)
+            for directory in existingDirectories where !liveDirectories.contains(directory.path) {
+                try await store.removeNode(directory.id)
+            }
+            let existingPaths = Set(existingDirectories.map(\.path))
+            var directoryNodes: [KnowledgeNode] = []
+            var directoryEdges: [KnowledgeEdge] = []
+            for path in liveDirectories where touchedDirectories.contains(path) || !existingPaths.contains(path) {
+                directoryNodes.append(KnowledgeNode(id: directoryID(path), kind: "directory", name: (path as NSString).lastPathComponent,
+                                                    qualified: path, repo: repoID, path: path, source: "code"))
+                let parent = (path as NSString).deletingLastPathComponent
+                directoryEdges.append(KnowledgeEdge(src: parent.isEmpty ? repoID : directoryID(parent), dst: directoryID(path), kind: "contains", source: "code"))
+            }
+            try await store.upsert(directoryNodes)
+            try await store.upsert(directoryEdges)
         }
-        try await store.upsert([repoNode] + directoryNodes)
-        try await store.upsert(directoryEdges)
 
         // Phase 2: calls, resolved by name with a confidence (same file, imported file, same
         // directory, unique in the repository, ambiguous). The changed files' symbols are resolved,
         // and so is every symbol elsewhere that calls a name a changed file defines or dropped, so
         // edges never point at what was renamed or moved.
-        for file in changed {
-            try await store.replaceSymbolCalls(repo: repoID, path: root.path + "/" + file.path, file.symbols.map { ($0.id, $0.calls) })
-            touchedNames.formUnion(file.symbols.map(\.name))
-        }
-        let index = try await store.symbolIndex(repo: repoID)
-        let imports = try await store.importTargets(repo: repoID)
-        // Resolved and written in slices, so the call edges of the whole repository are never
-        // held at once.
-        var resolved = Set<String>()
-        func writeCalls(_ callers: [(id: String, names: [String])]) async throws {
-            var edges: [KnowledgeEdge] = []
-            for (id, names) in callers {
-                edges += Self.resolveCalls(from: id, names: names, index: index, imports: imports, root: root.path)
+        // Nothing changed and no name went: every call edge is as it was.
+        if !changed.isEmpty || !touchedNames.isEmpty {
+            for file in changed {
+                try await store.replaceSymbolCalls(repo: repoID, path: root.path + "/" + file.path, file.symbols.map { ($0.id, $0.calls) })
+                touchedNames.formUnion(file.symbols.map(\.name))
             }
-            try await store.replaceCallEdges(from: Set(callers.map(\.id)), edges)
-        }
-        var slice: [(id: String, names: [String])] = []
-        // Backwards, so a symbol id that appears twice (overloads) keeps its last definition's
-        // calls, as before.
-        for file in changed.reversed() {
-            for symbol in file.symbols.reversed() where resolved.insert(symbol.id).inserted {
-                slice.append((symbol.id, symbol.calls))
-                if slice.count >= 2_000 {
-                    try await writeCalls(slice)
-                    slice.removeAll(keepingCapacity: true)
+            let index = try await store.symbolIndex(repo: repoID)
+            let imports = try await store.importTargets(repo: repoID)
+            // Resolved and written in slices, so the call edges of the whole repository are never
+            // held at once.
+            var resolved = Set<String>()
+            func writeCalls(_ callers: [(id: String, names: [String])]) async throws {
+                var edges: [KnowledgeEdge] = []
+                for (id, names) in callers {
+                    edges += Self.resolveCalls(from: id, names: names, index: index, imports: imports, root: root.path)
+                }
+                try await store.replaceCallEdges(from: Set(callers.map(\.id)), edges)
+            }
+            var slice: [(id: String, names: [String])] = []
+            // Backwards, so a symbol id that appears twice (overloads) keeps its last definition's
+            // calls, as before.
+            for file in changed.reversed() {
+                for symbol in file.symbols.reversed() where resolved.insert(symbol.id).inserted {
+                    slice.append((symbol.id, symbol.calls))
+                    if slice.count >= 2_000 {
+                        try await writeCalls(slice)
+                        slice.removeAll(keepingCapacity: true)
+                    }
                 }
             }
-        }
-        if !touchedNames.isEmpty {
-            for (id, names) in try await store.symbolCalls(repo: repoID, calling: touchedNames) where resolved.insert(id).inserted {
-                slice.append((id, names))
-                if slice.count >= 2_000 {
-                    try await writeCalls(slice)
-                    slice.removeAll(keepingCapacity: true)
+            if !touchedNames.isEmpty {
+                for (id, names) in try await store.symbolCalls(repo: repoID, calling: touchedNames) where resolved.insert(id).inserted {
+                    slice.append((id, names))
+                    if slice.count >= 2_000 {
+                        try await writeCalls(slice)
+                        slice.removeAll(keepingCapacity: true)
+                    }
                 }
             }
-        }
-        try await writeCalls(slice)
-        slice = []
-        resolved = []
-        // Inheritance: a changed type's supertypes and protocols, resolved to types of the repository.
-        var inheritEdges: [KnowledgeEdge] = []
-        for file in changed {
-            for symbol in file.symbols where !symbol.inherits.isEmpty {
-                let id = symbol.id
-                for name in symbol.inherits {
-                    let targets = (index[name] ?? []).filter { $0 != id && !$0.contains("#" + name + ".") }
-                    let sameFile = targets.filter { Self.path(ofSymbol: $0, root: root.path) == file.path }
-                    let chosen = !sameFile.isEmpty ? sameFile : targets.count <= 2 ? targets : []
-                    for target in chosen { inheritEdges.append(KnowledgeEdge(src: id, dst: target, kind: "inherits", weight: 1 / Double(chosen.count), source: "code")) }
+            try await writeCalls(slice)
+            slice = []
+            resolved = []
+            // Inheritance: a changed type's supertypes and protocols, resolved to types of the repository.
+            var inheritEdges: [KnowledgeEdge] = []
+            for file in changed {
+                for symbol in file.symbols where !symbol.inherits.isEmpty {
+                    let id = symbol.id
+                    for name in symbol.inherits {
+                        let targets = (index[name] ?? []).filter { $0 != id && !$0.contains("#" + name + ".") }
+                        let sameFile = targets.filter { Self.path(ofSymbol: $0, root: root.path) == file.path }
+                        let chosen = !sameFile.isEmpty ? sameFile : targets.count <= 2 ? targets : []
+                        for target in chosen { inheritEdges.append(KnowledgeEdge(src: id, dst: target, kind: "inherits", weight: 1 / Double(chosen.count), source: "code")) }
+                    }
                 }
             }
+            changed = []
+            try await store.upsert(inheritEdges)
         }
-        changed = []
-        try await store.upsert(inheritEdges)
-        try await store.setMeta("calls-v2:" + repoID, "1")
+        if !callsStored { try await store.setMeta("calls-v2:" + repoID, "1") }
 
         // What extractors found that needs the whole repository: handlers, run folders, …
         report.extractTime = timings.values.reduce(.zero, +)
@@ -218,10 +231,11 @@ struct CodeIndexer: Sendable {
             DashLog.info("Indexed \(root.lastPathComponent): \(report.parsed) of \(report.files) files parsed; extractors \(Self.milliseconds(report.extractTime))"
                          + (each.isEmpty ? "" : " (\(each))") + ", links \(Self.milliseconds(report.linkTime))", category: "knowledge")
         }
-        try await store.setMeta(CodeExtractors.version + ":" + repoID, "1")
+        if !extractStored { try await store.setMeta(CodeExtractors.version + ":" + repoID, "1") }
 
-        try await indexTests(files)
-        if readHistory { try await indexHistory() }
+        if !sameFiles { try await indexTests(files) }
+        if readHistory { report.history = try await indexHistory() }
+        if !sameFiles { try await store.setMeta("files:" + repoID, listing) }
         try await store.setMeta("indexed:" + repoID, ISO8601DateFormatter().string(from: .now))
         return report
     }
@@ -429,9 +443,15 @@ struct CodeIndexer: Sendable {
 
     /// Who changes which files, which files change together, and which tickets (keys in commit
     /// subjects) touched them, over the last `historyDays`.
-    func indexHistory() async throws {
+    /// Who changed which files, files changed together and tickets named in commits, from the
+    /// last `historyDays` days; read again only for a new commit or a new day. True when read.
+    @discardableResult
+    func indexHistory() async throws -> Bool {
+        let head = (Self.git(root, ["rev-parse", "HEAD"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let state = head + " " + ISO8601DateFormatter.string(from: .now, timeZone: .current, formatOptions: [.withFullDate])
+        guard try await store.meta("history:" + repoID) != state else { return false }
         guard let log = Self.git(root, ["log", "--since=\(historyDays).days", "--no-merges", "-n", "3000",
-                                        "--format=%x1e%an%x1f%ae%x1f%s", "--name-only"]) else { return }
+                                        "--format=%x1e%an%x1f%ae%x1f%s", "--name-only"]) else { return false }
         let indexed = try await store.fileHashes(repo: repoID)
         var authored: [String: [String: Int]] = [:]
         var names: [String: String] = [:]
@@ -469,6 +489,8 @@ struct CodeIndexer: Sendable {
             for (path, count) in files { edges.append(KnowledgeEdge(src: ticket, dst: fileID(path), kind: "touches", weight: Double(count), source: "git")) }
         }
         try await store.upsert(edges)
+        try await store.setMeta("history:" + repoID, state)
+        return true
     }
 
     // MARK: Files and git

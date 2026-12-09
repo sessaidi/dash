@@ -40,3 +40,52 @@ struct KnowledgeRefreshTests {
         #expect(try await store.fileStamps(repo: "repo:" + root.path).keys.sorted() == ["billing/total.go"])
     }
 }
+
+extension KnowledgeRefreshTests {
+    func git(_ root: URL, _ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", root.path, "-c", "user.name=Ada Lovelace", "-c", "user.email=ada@acme.test", "-c", "commit.gpgsign=false"] + arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+    }
+
+    @Test func historyIsReadAgainOnlyForANewCommit() async throws {
+        let root = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try git(root, "init", "-q")
+        try git(root, "add", ".")
+        try git(root, "commit", "-q", "-m", "KAN-123 first")
+        let store = try KnowledgeStore(url: nil)
+        #expect(try await KnowledgeExtension.index(root.path, store: store, history: true).history)
+        #expect(try await store.edgeCounts()["authored"] == 2)
+        #expect(!(try await KnowledgeExtension.index(root.path, store: store, history: true).history))
+
+        try "package billing\n\nfunc Sum() int { return 3 }\n".write(to: root.appending(path: "billing/sum.go"), atomically: true, encoding: .utf8)
+        try git(root, "commit", "-q", "-am", "KAN-124 second")
+        #expect(try await KnowledgeExtension.index(root.path, store: store, history: true).history)
+        #expect(try await store.neighbors("ticket:KAN-124", kinds: ["touches"]).count == 1)
+    }
+
+    @Test func testLinksAndDirectoriesFollowTheFileList() async throws {
+        let root = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.edgeCounts()["tests"] == nil)
+        try "package billing\n\nfunc TestSum() {}\n".write(to: root.appending(path: "billing/sum_test.go"), atomically: true, encoding: .utf8)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.edgeCounts()["tests"] == 1)
+        // The same files: the links aren't rebuilt (a link removed by hand stays removed).
+        try await store.removeEdges(source: "code-tests")
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.edgeCounts()["tests"] == nil)
+        // A new folder: its directory node comes.
+        try FileManager.default.createDirectory(at: root.appending(path: "refunds"), withIntermediateDirectories: true)
+        try "package refunds\n\nfunc Refund() {}\n".write(to: root.appending(path: "refunds/refund.go"), atomically: true, encoding: .utf8)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.nodes(kind: "directory", repo: "repo:" + root.path).map(\.path).sorted() == ["billing", "refunds"])
+    }
+}
