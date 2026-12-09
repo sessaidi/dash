@@ -13,12 +13,12 @@ struct ResourceUseTests {
         let host = try TestHost([knowledge])
         defer { _ = host }
         knowledge.start(host: host)
-        knowledge.vectorCache = (3, [("sym:a", [0.1, 0.2])])
+        knowledge.vectorCache = (3, [("sym:a", [12, 25])])
         DashResources.memoryPressure(critical: false)
         #expect(knowledge.vectorCache.items.isEmpty && knowledge.vectorCache.revision == -1)
 
         knowledge.stop()
-        knowledge.vectorCache = (3, [("sym:a", [0.1, 0.2])])
+        knowledge.vectorCache = (3, [("sym:a", [12, 25])])
         DashResources.memoryPressure(critical: true)
         #expect(knowledge.vectorCache.items.count == 1)
     }

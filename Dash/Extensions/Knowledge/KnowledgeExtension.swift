@@ -47,7 +47,7 @@ final class KnowledgeExtension: DashExtension {
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var lastUnderstood: Date?
     /// Search vectors, loaded once per graph revision (tens of MB): dropped when memory is short.
-    @ObservationIgnored var vectorCache: (revision: Int, items: [(id: String, vector: [Float])]) = (-1, [])
+    @ObservationIgnored var vectorCache: (revision: Int, items: [(id: String, vector: [Int8])]) = (-1, [])
     @ObservationIgnored private var memoryPressure: ActivitySubscription?
 
     static var defaultURL: URL {
@@ -854,7 +854,8 @@ final class KnowledgeExtension: DashExtension {
     /// Ids closest in meaning to `query` (on-device sentence vectors), best first; empty when the
     /// embedding isn't available or nothing is embedded yet. Vectors are cached until the graph changes.
     func semanticSearch(_ query: String, limit: Int) async -> [String] {
-        guard let store, let vector = KnowledgeAnalysis.embed(KnowledgeAnalysis.words(query)) else { return [] }
+        guard let store, let embedded = KnowledgeAnalysis.embed(KnowledgeAnalysis.words(query)) else { return [] }
+        let vector = KnowledgeVectors.quantize(embedded)
         if vectorCache.revision != revision || vectorCache.items.isEmpty {
             vectorCache = (revision, (try? await store.vectors()) ?? [])
         }

@@ -114,6 +114,7 @@ actor KnowledgeStore {
 
     private static func migrate(_ db: OpaquePointer?) throws {
         try prepareSearch(db)
+        try prepareVectors(db)
     }
 
     private static func isEmpty(_ db: OpaquePointer?) -> Bool {

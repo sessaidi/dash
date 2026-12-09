@@ -224,6 +224,19 @@ enum KnowledgeAnalysis {
         return vector.map { Float($0) }
     }
 
+    /// Cosine of two 8-bit vectors (`KnowledgeVectors.quantize`).
+    static func cosine(_ a: [Int8], _ b: [Int8]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return 0 }
+        var dot: Int32 = 0, na: Int32 = 0, nb: Int32 = 0
+        for i in a.indices {
+            let x = Int32(a[i]), y = Int32(b[i])
+            dot += x * y
+            na += x * x
+            nb += y * y
+        }
+        return na > 0 && nb > 0 ? Float(dot) / (Float(na).squareRoot() * Float(nb).squareRoot()) : 0
+    }
+
     static func cosine(_ a: [Float], _ b: [Float]) -> Float {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         var dot: Float = 0, na: Float = 0, nb: Float = 0
@@ -386,6 +399,7 @@ extension KnowledgeStore {
         return result
     }
 
+    /// Stores vectors at 8 bits (`KnowledgeVectors.quantize`).
     func setVectors(repo: String, _ vectors: [(id: String, hash: String, vector: [Float])], removing: [String]) throws {
         try transaction {
             for id in removing { try run("DELETE FROM vectors WHERE id = ?1", [id]) }
@@ -394,28 +408,79 @@ extension KnowledgeStore {
             for item in vectors {
                 sqlite3_reset(statement)
                 bind(statement, [item.id, repo, item.hash])
-                _ = item.vector.withUnsafeBytes { sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32($0.count), Self.transientBlob) }
+                _ = KnowledgeVectors.quantize(item.vector).withUnsafeBytes { sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32($0.count), Self.transientBlob) }
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw error("vector") }
             }
         }
     }
 
-    /// Every stored vector (optionally of one repository).
-    func vectors(repo: String? = nil) throws -> [(id: String, vector: [Float])] {
+    /// Every stored vector (optionally of one repository), at 8 bits.
+    func vectors(repo: String? = nil) throws -> [(id: String, vector: [Int8])] {
         let statement = try prepare(repo == nil ? "SELECT id, vector FROM vectors" : "SELECT id, vector FROM vectors WHERE repo = ?1")
         defer { sqlite3_finalize(statement) }
         if let repo { bind(statement, [repo]) }
-        var result: [(String, [Float])] = []
+        var result: [(String, [Int8])] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            let count = Int(sqlite3_column_bytes(statement, 1)) / MemoryLayout<Float>.size
+            let count = Int(sqlite3_column_bytes(statement, 1))
             guard count > 0, let bytes = sqlite3_column_blob(statement, 1) else { continue }
-            let vector = Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Float.self), count: count))
-            result.append((text(statement, 0), vector))
+            result.append((text(statement, 0), Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Int8.self), count: count))))
         }
         return result
     }
 
+    /// Vectors written before 8 bits (32-bit floats) are converted in place, once.
+    static func prepareVectors(_ db: OpaquePointer?) throws {
+        var statement: OpaquePointer?
+        var format: String?
+        if sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'vectors-format'", -1, &statement, nil) == SQLITE_OK,
+           sqlite3_step(statement) == SQLITE_ROW {
+            format = String(cString: sqlite3_column_text(statement, 0))
+        }
+        sqlite3_finalize(statement)
+        guard format != KnowledgeVectors.format else { return }
+        try exec(db, "BEGIN IMMEDIATE")
+        do {
+            var select: OpaquePointer?, update: OpaquePointer?
+            defer { sqlite3_finalize(select); sqlite3_finalize(update) }
+            guard sqlite3_prepare_v2(db, "SELECT rowid, vector FROM vectors", -1, &select, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, "UPDATE vectors SET vector = ?1 WHERE rowid = ?2", -1, &update, nil) == SQLITE_OK else {
+                throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
+            }
+            while sqlite3_step(select) == SQLITE_ROW {
+                let count = Int(sqlite3_column_bytes(select, 1)) / MemoryLayout<Float>.size
+                guard count > 0, let bytes = sqlite3_column_blob(select, 1) else { continue }
+                let floats = Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Float.self), count: count))
+                sqlite3_reset(update)
+                _ = KnowledgeVectors.quantize(floats).withUnsafeBytes { sqlite3_bind_blob(update, 1, $0.baseAddress, Int32($0.count), transientBlob) }
+                sqlite3_bind_int64(update, 2, sqlite3_column_int64(select, 0))
+                guard sqlite3_step(update) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+            }
+            try exec(db, """
+                INSERT INTO meta(key, value) VALUES ('vectors-format', '\(KnowledgeVectors.format)')
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                COMMIT;
+                """)
+        } catch {
+            try? exec(db, "ROLLBACK")
+            throw error
+        }
+    }
+
     nonisolated static let transientBlob = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+}
+
+/// Search vectors at 8 bits: a normalized vector's components × 127, rounded. A quarter of the
+/// room of 32-bit floats, in the database and in memory, for the same ranking (measured on a
+/// real graph: hits in the top 10 within a point).
+enum KnowledgeVectors {
+    /// The stored format, kept in `meta` ("vectors-format").
+    static let format = "int8"
+
+    static func quantize(_ vector: [Float]) -> [Int8] {
+        let norm = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        guard norm > 0 else { return vector.map { _ in 0 } }
+        return vector.map { Int8(max(-127, min(127, ($0 / norm * 127).rounded()))) }
+    }
 }
 
 // MARK: - Per-repository pass
