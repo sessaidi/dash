@@ -133,6 +133,7 @@ final class KnowledgeExtension: DashExtension {
         await fetchDocs()
         status = "Linking tickets, PRs, docs and notes…"
         await ingestEntities()
+        try? await store.updateWeights()
         counts = (try? await store.counts()) ?? [:]
         lastRefresh = .now
         revision += 1

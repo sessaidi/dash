@@ -3,8 +3,8 @@ import SQLite3
 import Testing
 @testable import Dash
 
-/// Search finds code by the words inside its names and puts exact names first; older databases
-/// are migrated in place.
+/// Search finds code by the words inside its names, puts exact names first, and ranks what the
+/// graph relies on and what happened recently higher; older databases are migrated in place.
 struct KnowledgeSearchTests {
     @Test func namesSplitIntoTheirWords() {
         #expect(KnowledgeWords.subwords("minimumSupportedClientVersion") == ["minimum", "supported", "client", "version"])
@@ -36,6 +36,29 @@ struct KnowledgeSearchTests {
         #expect(try await store.search("invoice exporter").first?.name == "InvoiceExporter")
         #expect(try await store.search("invoiceexporter").first?.name == "InvoiceExporter")
         #expect(try await store.search("invoice_exporter").first?.name == "InvoiceExporter")
+    }
+
+    @Test func whatTheGraphReliesOnRanksHigher() async throws {
+        let store = try KnowledgeStore(url: nil)
+        let lonely = symbol("parseInvoiceLine", in: "A.swift"), central = symbol("parseInvoiceRow", in: "B.swift")
+        let callers = (1...6).map { symbol("caller\($0)", in: "C.swift") }
+        try await store.upsert([lonely, central] + callers)
+        try await store.upsert(callers.map { KnowledgeEdge(src: $0.id, dst: central.id, kind: "calls", source: "code") }
+            + [KnowledgeEdge(src: "file:/r/A.swift", dst: lonely.id, kind: "defines", source: "code")])
+        try await store.updateWeights()
+        #expect(try await store.search("parse invoice").map(\.name).prefix(2) == ["parseInvoiceRow", "parseInvoiceLine"])
+    }
+
+    @Test func recentTicketsRankAboveOldOnes() async throws {
+        let store = try KnowledgeStore(url: nil)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = KnowledgeNode(id: "ticket:KAN-1", kind: "ticket", name: "Refund total is off by a cent", signature: "Refund total rounding.",
+                                updated: now.addingTimeInterval(-200 * 86_400))
+        var recent = old
+        recent.id = "ticket:KAN-2"
+        recent.updated = now.addingTimeInterval(-86_400)
+        try await store.upsert([old, recent])
+        #expect(try await store.search("refund total", now: now).map(\.id) == ["ticket:KAN-2", "ticket:KAN-1"])
     }
 
     @Test func anOlderDatabaseIsMigratedInPlace() async throws {

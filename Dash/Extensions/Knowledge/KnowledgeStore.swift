@@ -83,7 +83,7 @@ actor KnowledgeStore {
             CREATE TABLE IF NOT EXISTS nodes(
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified TEXT, repo TEXT, path TEXT,
                 line INTEGER, end_line INTEGER, language TEXT, signature TEXT, summary TEXT, url TEXT, hash TEXT,
-                source TEXT, updated REAL, summarized REAL, words TEXT NOT NULL DEFAULT '');
+                source TEXT, updated REAL, summarized REAL, words TEXT NOT NULL DEFAULT '', weight REAL NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS nodes_kind ON nodes(kind);
             CREATE INDEX IF NOT EXISTS nodes_file ON nodes(repo, path);
             CREATE INDEX IF NOT EXISTS nodes_name ON nodes(name);

@@ -45,7 +45,7 @@ extension KnowledgeStore {
     /// The search index's layout: bump it to rebuild the index on the next launch.
     static let searchIndexVersion = "2"
 
-    /// Adds `words` to an older database and (re)builds the full-text index over
+    /// Adds `words` and `weight` to an older database and (re)builds the full-text index over
     /// name, qualified name, signature, summary and words, kept in step by triggers.
     static func prepareSearch(_ db: OpaquePointer?) throws {
         var columns = Set<String>()
@@ -55,6 +55,7 @@ extension KnowledgeStore {
         }
         sqlite3_finalize(statement)
         if !columns.contains("words") { try exec(db, "ALTER TABLE nodes ADD COLUMN words TEXT NOT NULL DEFAULT ''") }
+        if !columns.contains("weight") { try exec(db, "ALTER TABLE nodes ADD COLUMN weight REAL NOT NULL DEFAULT 0") }
         try exec(db, "CREATE INDEX IF NOT EXISTS nodes_name_nocase ON nodes(name COLLATE NOCASE)")
 
         var version: String?
@@ -119,18 +120,35 @@ extension KnowledgeStore {
         }
     }
 
+    /// Edge kinds every node of its type has (a symbol is defined in a file): not a sign that
+    /// anything relies on it.
+    static let structuralEdges = ["contains", "defines", "member_of", "step"]
+
+    /// How central each node is: the edges reaching it, structural ones aside. Search ranks
+    /// what much of the graph points at higher. Run after a refresh.
+    func updateWeights() throws {
+        let kinds = Self.structuralEdges.map { "'\($0)'" }.joined(separator: ",")
+        try transaction {
+            try exec("UPDATE nodes SET weight = (SELECT count(*) FROM edges e WHERE e.dst = nodes.id AND e.kind NOT IN (\(kinds)))")
+        }
+    }
+
+    /// Kinds whose relevance fades: what happened recently matters more.
+    static let dated: Set<String> = ["ticket", "pr", "note", "meeting", "observation", "doc"]
+
     /// Full-text search over names, their parts, qualified names, signatures and summaries, best
     /// first. A name equal to the query (ignoring case, or written without its spaces:
-    /// "invoice exporter" is InvoiceExporter) comes first. A camelCase or snake_case word of the
-    /// query also matches its parts.
-    func search(_ query: String, kinds: [String] = [], limit: Int = 30) throws -> [KnowledgeNode] {
+    /// "invoice exporter" is InvoiceExporter) comes first; then matches ranked by text relevance,
+    /// how central the node is, how recent (for tickets, PRs, notes…), and whether its name starts
+    /// with a word of the query. A camelCase or snake_case word of the query also matches its parts.
+    func search(_ query: String, kinds: [String] = [], limit: Int = 30, now: Date = .now) throws -> [KnowledgeNode] {
         let terms = query.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
         guard !terms.isEmpty else { return [] }
         let kindFilter = kinds.isEmpty ? "" : " AND n.kind IN (\(kinds.map { "'\($0.replacingOccurrences(of: "'", with: ""))'" }.joined(separator: ",")))"
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let squashed = terms.joined().replacingOccurrences(of: "_", with: "")
         let exact = try nodes("""
-            SELECT * FROM nodes n WHERE (n.name = ?1 COLLATE NOCASE OR n.name = ?2 COLLATE NOCASE)\(kindFilter) LIMIT ?3
+            SELECT * FROM nodes n WHERE (n.name = ?1 COLLATE NOCASE OR n.name = ?2 COLLATE NOCASE)\(kindFilter) ORDER BY n.weight DESC LIMIT ?3
             """, [trimmed, squashed, limit])
 
         let expression = terms.map { term -> String in
@@ -139,11 +157,24 @@ extension KnowledgeStore {
             guard parts.count > 1 else { return whole }
             return "(\(whole) OR (\(parts.map { "\"\($0)\"*" }.joined(separator: " "))))"
         }.joined(separator: " ")
-        let matches = try nodes("""
-            SELECT n.* FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
+        let statement = try prepare("""
+            SELECT n.*, bm25(nodes_fts, 10.0, 5.0, 2.0, 1.0, 6.0) FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
             WHERE nodes_fts MATCH ?1\(kindFilter) ORDER BY bm25(nodes_fts, 10.0, 5.0, 2.0, 1.0, 6.0) LIMIT ?2
-            """, [expression, limit])
+            """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, [expression, max(limit * 4, 40)])
+        let lowered = terms.map { $0.lowercased() }
+        var scored: [(node: KnowledgeNode, score: Double)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let node = readNode(statement, offset: 0)
+            let weight = sqlite3_column_double(statement, 17)
+            let relevance = -sqlite3_column_double(statement, 18)
+            var score = relevance * (1 + 0.15 * log(1 + max(weight, 0)))
+            if Self.dated.contains(node.kind) { score *= 1 + 0.3 * exp(-max(now.timeIntervalSince(node.updated), 0) / (30 * 86_400)) }
+            if lowered.contains(where: { node.name.lowercased().hasPrefix($0) }) { score *= 1.2 }
+            scored.append((node, score))
+        }
         var seen = Set<String>()
-        return (exact + matches).filter { seen.insert($0.id).inserted }.prefix(limit).map { $0 }
+        return (exact + scored.sorted { $0.score > $1.score }.map(\.node)).filter { seen.insert($0.id).inserted }.prefix(limit).map { $0 }
     }
 }
