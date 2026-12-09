@@ -3,7 +3,8 @@ import Foundation
 import Testing
 @testable import Dash
 
-/// Tickets, PRs, notes, meetings and docs connect to the code they name.
+/// Tickets, PRs, notes, meetings and docs connect to the code they name; the same person seen
+/// by git and by a meeting is one person.
 struct KnowledgeLinkingTests {
     @Test func codeNamesAndPathsAreRecognised() {
         #expect(MentionIndex.isDistinctive("InvoiceExporter") && MentionIndex.isDistinctive("parse_invoice") && MentionIndex.isDistinctive("renewSubscription"))
@@ -67,5 +68,24 @@ struct KnowledgeLinkingTests {
         // Ingesting again replaces the links rather than adding to them.
         try await KnowledgeLinker.ingest([plain], source: "atlassian", into: store, mentions: mentions)
         #expect(try await store.neighbors("file:/r/internal/billing/invoices.go", kinds: ["mentions"]).isEmpty)
+    }
+
+    @Test func theSamePersonFromGitAndAMeetingIsOne() async throws {
+        let store = try KnowledgeStore(url: nil)
+        try await store.upsert([KnowledgeNode(id: "person:ada@acme.test", kind: "person", name: "Ada Lovelace", source: "git"),
+                                KnowledgeNode(id: "person:grace@acme.test", kind: "person", name: "Grace Hopper", source: "git")])
+        let meeting = KnowledgeEntity(id: "meeting:1", kind: "meeting", title: "Billing sync",
+                                      links: [KnowledgeLink(to: "person:Adá  lovelace", kind: "attended_by"), KnowledgeLink(to: "person:ada", kind: "attended_by")])
+        try await KnowledgeLinker.ingest([meeting], source: "zoom", into: store)
+        try await KnowledgeLinker.linkPeople(in: store)
+
+        let same = try await store.neighbors("person:Adá  lovelace", kinds: ["same_as"])
+        #expect(same.map(\.node.id) == ["person:ada@acme.test"] && same.first?.incoming == false)
+        #expect(try await store.neighbors("person:ada", kinds: ["same_as"]).isEmpty)
+        #expect(try await store.neighbors("person:grace@acme.test", kinds: ["same_as"]).isEmpty)
+        #expect(KnowledgeLinker.normalizedName("Adá  LOVELACE-Byron") == "ada lovelace byron")
+        // Again: the links are replaced, not doubled.
+        try await KnowledgeLinker.linkPeople(in: store)
+        #expect(try await store.edgeCounts()["same_as"] == 1)
     }
 }

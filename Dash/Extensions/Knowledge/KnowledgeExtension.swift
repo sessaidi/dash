@@ -193,6 +193,7 @@ final class KnowledgeExtension: DashExtension {
         if let notes = host.ext(NotesExtension.self) {
             try? await KnowledgeLinker.ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault", into: store, mentions: mentions)
         }
+        try? await KnowledgeLinker.linkPeople(in: store)
     }
 
     /// Where clones live (the Agents plugin's code folder, ~/Codes by default).
