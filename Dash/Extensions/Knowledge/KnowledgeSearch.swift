@@ -125,12 +125,23 @@ extension KnowledgeStore {
     static let structuralEdges = ["contains", "defines", "member_of", "step"]
 
     /// How central each node is: the edges reaching it, structural ones aside. Search ranks
-    /// what much of the graph points at higher. Run after a refresh.
-    func updateWeights() throws {
+    /// what much of the graph points at higher. Run after a refresh that changed something; only
+    /// the nodes whose count moved are written. Returns how many were.
+    @discardableResult
+    func updateWeights() throws -> Int {
         let kinds = Self.structuralEdges.map { "'\($0)'" }.joined(separator: ",")
+        let before = try int("SELECT total_changes()")
         try transaction {
-            try exec("UPDATE nodes SET weight = (SELECT count(*) FROM edges e WHERE e.dst = nodes.id AND e.kind NOT IN (\(kinds)))")
+            try exec("""
+                UPDATE nodes SET weight = c.w
+                FROM (SELECT dst, count(*) AS w FROM edges WHERE kind NOT IN (\(kinds)) GROUP BY dst) AS c
+                WHERE nodes.id = c.dst AND nodes.weight != c.w;
+                UPDATE nodes SET weight = 0
+                WHERE weight != 0 AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.dst = nodes.id AND e.kind NOT IN (\(kinds)));
+                """)
+            try setMeta("weights", "1")
         }
+        return Int(try int("SELECT total_changes()") - before) - 1
     }
 
     /// Kinds whose relevance fades: what happened recently matters more.

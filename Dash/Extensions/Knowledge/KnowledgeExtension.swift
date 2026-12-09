@@ -123,7 +123,7 @@ final class KnowledgeExtension: DashExtension {
         defer { isWorking = false; status = "" }
         await relocateMovedRepositories()
         await followWatchedRepositories()
-        var historyRead = false
+        var historyRead = false, codeChanged = false
         for path in repositories {
             status = "Indexing \((path as NSString).lastPathComponent)…"
             do {
@@ -133,6 +133,7 @@ final class KnowledgeExtension: DashExtension {
                 }
                 let report = try await Self.index(path, store: store, history: readHistory && Self.remote(at: path) == nil)
                 historyRead = historyRead || report.history
+                codeChanged = codeChanged || report.parsed > 0 || report.removed > 0
             } catch {
                 lastError = "\((path as NSString).lastPathComponent): \(error.localizedDescription)"
             }
@@ -142,10 +143,16 @@ final class KnowledgeExtension: DashExtension {
         status = "Linking tickets, PRs, docs and notes…"
         let ingested = await ingestEntities()
         if ingested || historyRead { try? await KnowledgeLinker.linkPeople(in: store) }
-        try? await store.updateWeights()
-        status = "Reading tickets, docs and notes for meaning…"
-        try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
-        try? await store.reclaim()
+        // What follows only matters when something changed (or was never done).
+        let changed = codeChanged || historyRead || ingested
+        let weighed = (try? await store.meta("weights")) != nil, embedded = (try? await store.meta("embed-entities")) != nil
+        if changed || !weighed { try? await store.updateWeights() }
+        if ingested || !embedded {
+            status = "Reading tickets, docs and notes for meaning…"
+            try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
+            try? await store.setMeta("embed-entities", "1")
+        }
+        if changed { try? await store.reclaim() }
         counts = (try? await store.counts()) ?? [:]
         lastRefresh = .now
         revision += 1
@@ -159,9 +166,14 @@ final class KnowledgeExtension: DashExtension {
             let report = try await indexer.index()
             // Modules, flows and vectors follow the code: recomputed when files changed (or never were).
             let analyzed = try await store.meta("analysis-v1:" + indexer.repoID) != nil
+            // Concepts and docs are embedded since v2: once for a graph made before.
+            let embedded = try await store.meta("embed-v2:" + indexer.repoID) != nil
             if report.parsed > 0 || report.removed > 0 || !analyzed {
                 try await KnowledgeAnalysis.analyze(repo: indexer.repoID, root: path, store: store)
+            } else if !embedded {
+                try await KnowledgeAnalysis.embed(repo: indexer.repoID, store: store)
             }
+            if !embedded { try await store.setMeta("embed-v2:" + indexer.repoID, "1") }
             return report
         }.value
     }

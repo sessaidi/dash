@@ -129,3 +129,17 @@ extension KnowledgeRefreshTests {
         #expect(await knowledge.ingestEntities())
     }
 }
+
+extension KnowledgeRefreshTests {
+    @Test func weightsAreWrittenOnlyWhereTheyMoved() async throws {
+        let store = try KnowledgeStore(url: nil)
+        let callee = KnowledgeNode(id: "sym:/r/a.go#Sum", kind: "symbol", name: "Sum"), caller = KnowledgeNode(id: "sym:/r/b.go#Total", kind: "symbol", name: "Total")
+        try await store.upsert([callee, caller])
+        try await store.upsert([KnowledgeEdge(src: caller.id, dst: callee.id, kind: "calls", source: "code")])
+        #expect(try await store.updateWeights() == 1)
+        #expect(try await store.updateWeights() == 0)
+        try await store.removeEdges(source: "code")
+        #expect(try await store.updateWeights() == 1)
+        #expect(try await store.strings("SELECT weight FROM nodes WHERE id = 'sym:/r/a.go#Sum'", []) == ["0.0"])
+    }
+}
