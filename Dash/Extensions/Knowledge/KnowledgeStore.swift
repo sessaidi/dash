@@ -83,7 +83,7 @@ actor KnowledgeStore {
             CREATE TABLE IF NOT EXISTS nodes(
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified TEXT, repo TEXT, path TEXT,
                 line INTEGER, end_line INTEGER, language TEXT, signature TEXT, summary TEXT, url TEXT, hash TEXT,
-                source TEXT, updated REAL, summarized REAL);
+                source TEXT, updated REAL, summarized REAL, words TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS nodes_kind ON nodes(kind);
             CREATE INDEX IF NOT EXISTS nodes_file ON nodes(repo, path);
             CREATE INDEX IF NOT EXISTS nodes_name ON nodes(name);
@@ -93,22 +93,6 @@ actor KnowledgeStore {
                 PRIMARY KEY(src, kind, dst)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst, kind);
             CREATE INDEX IF NOT EXISTS edges_source ON edges(source);
-            CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-                name, qualified, signature, summary, content='nodes', content_rowid='rowid', tokenize='unicode61');
-            CREATE TRIGGER IF NOT EXISTS nodes_ai AFTER INSERT ON nodes BEGIN
-                INSERT INTO nodes_fts(rowid, name, qualified, signature, summary)
-                VALUES (new.rowid, new.name, new.qualified, new.signature, new.summary);
-            END;
-            CREATE TRIGGER IF NOT EXISTS nodes_ad AFTER DELETE ON nodes BEGIN
-                INSERT INTO nodes_fts(nodes_fts, rowid, name, qualified, signature, summary)
-                VALUES ('delete', old.rowid, old.name, old.qualified, old.signature, old.summary);
-            END;
-            CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE ON nodes BEGIN
-                INSERT INTO nodes_fts(nodes_fts, rowid, name, qualified, signature, summary)
-                VALUES ('delete', old.rowid, old.name, old.qualified, old.signature, old.summary);
-                INSERT INTO nodes_fts(rowid, name, qualified, signature, summary)
-                VALUES (new.rowid, new.name, new.qualified, new.signature, new.summary);
-            END;
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS symbol_calls(src TEXT NOT NULL, name TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY(src, name)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS symbol_calls_name ON symbol_calls(repo, name);
@@ -117,6 +101,7 @@ actor KnowledgeStore {
             CREATE INDEX IF NOT EXISTS refs_file ON refs(file);
             CREATE INDEX IF NOT EXISTS refs_repo ON refs(repo);
             """)
+        try Self.prepareSearch(handle)
     }
 
     deinit { sqlite3_close_v2(db) }
@@ -139,21 +124,21 @@ actor KnowledgeStore {
     /// Inserts or updates nodes. An empty `summary` keeps the one already stored.
     func upsert(_ nodes: [KnowledgeNode]) throws {
         let statement = try prepare("""
-            INSERT INTO nodes(id, kind, name, qualified, repo, path, line, end_line, language, signature, summary, url, hash, source, updated, summarized)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            INSERT INTO nodes(id, kind, name, qualified, repo, path, line, end_line, language, signature, summary, url, hash, source, updated, summarized, words)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, qualified = excluded.qualified,
                 repo = excluded.repo, path = excluded.path, line = excluded.line, end_line = excluded.end_line,
                 language = excluded.language, signature = excluded.signature,
                 summary = CASE WHEN excluded.summary = '' THEN nodes.summary ELSE excluded.summary END,
                 url = excluded.url, hash = excluded.hash, source = excluded.source, updated = excluded.updated,
-                summarized = COALESCE(excluded.summarized, nodes.summarized)
+                summarized = COALESCE(excluded.summarized, nodes.summarized), words = excluded.words
             """)
         defer { sqlite3_finalize(statement) }
         for node in nodes {
             sqlite3_reset(statement)
             bind(statement, [node.id, node.kind, node.name, node.qualified, node.repo, node.path, node.line, node.endLine, node.language,
                              node.signature, node.summary, node.url, node.hash, node.source, node.updated.timeIntervalSince1970,
-                             node.summarized?.timeIntervalSince1970])
+                             node.summarized?.timeIntervalSince1970, KnowledgeWords.words(of: node)])
             guard sqlite3_step(statement) == SQLITE_DONE else { throw error("upsert node \(node.id)") }
         }
     }
@@ -232,14 +217,15 @@ actor KnowledgeStore {
     /// ticket seen in a commit message, which Jira may describe better).
     func ensure(_ nodes: [KnowledgeNode]) throws {
         let statement = try prepare("""
-            INSERT OR IGNORE INTO nodes(id, kind, name, qualified, repo, path, line, end_line, language, signature, summary, url, hash, source, updated, summarized)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL)
+            INSERT OR IGNORE INTO nodes(id, kind, name, qualified, repo, path, line, end_line, language, signature, summary, url, hash, source, updated, summarized, words)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, NULL, ?16)
             """)
         defer { sqlite3_finalize(statement) }
         for node in nodes {
             sqlite3_reset(statement)
             bind(statement, [node.id, node.kind, node.name, node.qualified, node.repo, node.path, node.line, node.endLine, node.language,
-                             node.signature, node.summary, node.url, node.hash, node.source, node.updated.timeIntervalSince1970])
+                             node.signature, node.summary, node.url, node.hash, node.source, node.updated.timeIntervalSince1970,
+                             KnowledgeWords.words(of: node)])
             guard sqlite3_step(statement) == SQLITE_DONE else { throw error("ensure node \(node.id)") }
         }
     }
@@ -390,21 +376,6 @@ actor KnowledgeStore {
         bind(statement, [repo])
         while sqlite3_step(statement) == SQLITE_ROW { result[text(statement, 0), default: []].append(text(statement, 1)) }
         return result
-    }
-
-    /// Full-text search over names, qualified names, signatures and summaries, best first.
-    /// Exact name matches rank above everything else.
-    func search(_ query: String, kinds: [String] = [], limit: Int = 30) throws -> [KnowledgeNode] {
-        let terms = query.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map { "\"\($0)\"*" }
-        guard !terms.isEmpty else { return [] }
-        let kindFilter = kinds.isEmpty ? "" : " AND n.kind IN (\(kinds.map { "'\($0.replacingOccurrences(of: "'", with: ""))'" }.joined(separator: ",")))"
-        let exact = try nodes("SELECT * FROM nodes n WHERE n.name = ?1\(kindFilter) LIMIT ?2", [query, limit])
-        let matches = try nodes("""
-            SELECT n.* FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
-            WHERE nodes_fts MATCH ?1\(kindFilter) ORDER BY bm25(nodes_fts, 10.0, 5.0, 2.0, 1.0) LIMIT ?2
-            """, [terms.joined(separator: " "), limit])
-        var seen = Set<String>()
-        return (exact + matches).filter { seen.insert($0.id).inserted }.prefix(limit).map { $0 }
     }
 
     /// Edges in and out of a node, with the nodes at the other end.
@@ -620,7 +591,7 @@ actor KnowledgeStore {
 
     func exec(_ sql: String) throws { try Self.exec(db, sql) }
 
-    private static func exec(_ db: OpaquePointer?, _ sql: String) throws {
+    static func exec(_ db: OpaquePointer?, _ sql: String) throws {
         var message: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(db, sql, nil, nil, &message) == SQLITE_OK else {
             let text = message.map { String(cString: $0) } ?? "unknown error"
