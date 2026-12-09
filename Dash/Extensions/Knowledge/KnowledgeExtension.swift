@@ -76,8 +76,11 @@ final class KnowledgeExtension: DashExtension {
         memoryPressure?.cancel()
         memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.vectorCache = (-1, []) }
         Task {
-            // An older database is brought up to date first, off the main thread.
+            // An older database is brought up to date first, off the main thread (the first time
+            // after an update it may be rewritten, which takes a while on a large graph).
+            status = "Updating the knowledge database…"
             do { try await store?.prepare() } catch { lastError = error.localizedDescription }
+            status = ""
             // The graph is the source of truth: a repository it indexed stays listed even if the
             // preference lost it (only removing a repository drops it from both).
             await restoreRepositories()
@@ -138,6 +141,7 @@ final class KnowledgeExtension: DashExtension {
         try? await store.updateWeights()
         status = "Reading tickets, docs and notes for meaning…"
         try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
+        try? await store.reclaim()
         counts = (try? await store.counts()) ?? [:]
         lastRefresh = .now
         revision += 1

@@ -65,6 +65,29 @@ struct KnowledgeLayoutTests {
         #expect(try await store.strings("SELECT type FROM sqlite_master WHERE name = 'symbol_calls'", []) == ["view"])
     }
 
+    @Test func freedSpaceGoesBackToTheDisk() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "knowledge-vacuum-\(UUID().uuidString).sqlite")
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
+        func size() -> Int { ["", "-wal"].reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: url.path + $1)[.size] as? Int) ?? 0) } }
+        // A database made before incremental auto-vacuum.
+        do {
+            let store = try KnowledgeStore(url: url)
+            try await store.exec("PRAGMA auto_vacuum = NONE; VACUUM;")
+            try await store.upsert((0..<3000).map { KnowledgeNode(id: "sym:/r/f\($0).go#F", kind: "symbol", name: "F\($0)", signature: String(repeating: "x", count: 400)) })
+        }
+        let store = try KnowledgeStore(url: url)
+        #expect(try await store.strings("PRAGMA auto_vacuum", []) == ["0"])
+        try await store.prepare()
+        #expect(try await store.strings("PRAGMA auto_vacuum", []) == ["2"])
+        try await store.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        let full = size()
+        try await store.exec("DELETE FROM nodes")
+        try await store.reclaim()
+        try await store.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        #expect(try await store.strings("PRAGMA freelist_count", []) == ["0"])
+        #expect(size() < full / 2, "\(size()) of \(full)")
+    }
+
     @Test func anOlderFullSourceIndexBecomesPartial() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "knowledge-layout-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }

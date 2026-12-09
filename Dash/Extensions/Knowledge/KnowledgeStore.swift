@@ -78,6 +78,7 @@ actor KnowledgeStore {
         }
         db = handle
         try Self.exec(handle, """
+            PRAGMA auto_vacuum = INCREMENTAL;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             CREATE TABLE IF NOT EXISTS nodes(
@@ -112,6 +113,7 @@ actor KnowledgeStore {
     /// before anything else: calls made after it wait for it on the actor.
     func prepare() throws {
         try Self.migrate(db)
+        try Self.compact(db)
     }
 
     private static func migrate(_ db: OpaquePointer?) throws {

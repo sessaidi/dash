@@ -46,6 +46,25 @@ extension KnowledgeStore {
         }
     }
 
+    /// An older database (made without incremental auto-vacuum) is rewritten once: it gives back
+    /// what the migrations freed and from then on frees pages as they empty (`reclaim`).
+    static func compact(_ db: OpaquePointer?) throws {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "PRAGMA auto_vacuum", -1, &statement, nil) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW else { return }
+        let mode = sqlite3_column_int(statement, 0)
+        sqlite3_finalize(statement)
+        statement = nil
+        // 2 is INCREMENTAL.
+        guard mode != 2 else { return }
+        try exec(db, "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
+    }
+
+    /// Gives the pages emptied since the last time back to the disk (after a refresh).
+    func reclaim() throws {
+        try exec("PRAGMA incremental_vacuum")
+    }
+
     /// The statement that created a table or index, nil when there's none.
     static func schemaSQL(_ db: OpaquePointer?, _ name: String) -> String? {
         var statement: OpaquePointer?
