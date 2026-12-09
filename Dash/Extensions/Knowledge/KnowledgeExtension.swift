@@ -184,13 +184,14 @@ final class KnowledgeExtension: DashExtension {
 
     func ingestEntities() async {
         guard let host, let store else { return }
+        let mentions = try? await MentionIndex.load(from: store)
         for item in host.extensions where item.id != id && host.isEnabled(item) {
             let entities = item.knowledge
-            do { try await KnowledgeLinker.ingest(entities, source: Self.entitySource(item.id), into: store) }
+            do { try await KnowledgeLinker.ingest(entities, source: Self.entitySource(item.id), into: store, mentions: mentions) }
             catch { lastError = "\(item.name): \(error.localizedDescription)" }
         }
         if let notes = host.ext(NotesExtension.self) {
-            try? await KnowledgeLinker.ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault", into: store)
+            try? await KnowledgeLinker.ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault", into: store, mentions: mentions)
         }
     }
 

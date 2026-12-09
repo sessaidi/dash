@@ -15,8 +15,10 @@ enum KnowledgeLinker {
         }.filter { seen.insert($0).inserted }
     }
 
-    /// Replaces everything `source` (an extension id) handed in before with `entities`.
-    static func ingest(_ entities: [KnowledgeEntity], source: String, into store: KnowledgeStore) async throws {
+    /// Replaces everything `source` (an extension id) handed in before with `entities`. With
+    /// `mentions`, what each entity's text names of the code (symbols, files, endpoints, tables…)
+    /// becomes `mentions` edges weighted by how sure the match is.
+    static func ingest(_ entities: [KnowledgeEntity], source: String, into store: KnowledgeStore, mentions: MentionIndex? = nil) async throws {
         var nodes: [KnowledgeNode] = []
         var edges: [KnowledgeEdge] = []
         var placeholders: [KnowledgeNode] = []
@@ -34,6 +36,11 @@ enum KnowledgeLinker {
             for ticket in ticketKeys(in: entity.title + "\n" + entity.text) where "ticket:" + ticket != entity.id {
                 edges.append(KnowledgeEdge(src: entity.id, dst: "ticket:" + ticket, kind: "mentions", source: source))
                 placeholders.append(placeholder("ticket:" + ticket))
+            }
+            if let mentions, entity.kind != "person" {
+                for mention in mentions.mentions(in: entity.title + "\n" + entity.text) {
+                    edges.append(KnowledgeEdge(src: entity.id, dst: mention.id, kind: "mentions", weight: mention.weight, source: source))
+                }
             }
         }
         // Placeholders first, so an entity handed in now replaces a placeholder for the same id.
