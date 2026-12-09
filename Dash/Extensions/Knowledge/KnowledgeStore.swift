@@ -92,7 +92,7 @@ actor KnowledgeStore {
                 src TEXT NOT NULL, dst TEXT NOT NULL, kind TEXT NOT NULL, weight REAL, source TEXT,
                 PRIMARY KEY(src, kind, dst)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst, kind);
-            CREATE INDEX IF NOT EXISTS edges_source ON edges(source);
+            CREATE INDEX IF NOT EXISTS edges_source ON edges(source) WHERE source NOT IN ('code', 'git');
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS symbol_calls(src TEXT NOT NULL, name TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY(src, name)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS symbol_calls_name ON symbol_calls(repo, name);
@@ -115,6 +115,7 @@ actor KnowledgeStore {
     private static func migrate(_ db: OpaquePointer?) throws {
         try prepareSearch(db)
         try prepareVectors(db)
+        try prepareLayout(db)
     }
 
     private static func isEmpty(_ db: OpaquePointer?) -> Bool {
@@ -183,7 +184,7 @@ actor KnowledgeStore {
         let file = "file:" + String(repo.dropFirst(5)) + "/" + path
         let old = try strings("SELECT id FROM nodes WHERE repo = ?1 AND path = ?2 AND kind IN ('file', 'symbol', 'decision', 'ci_job', 'doc')", [repo, path])
         let kept = Set(nodes.map(\.id))
-        try run("DELETE FROM edges WHERE source = ?1", [file])
+        try run("DELETE FROM edges WHERE source = ?1 AND \(Self.filedSource)", [file])
         try run("DELETE FROM refs WHERE file = ?1", [file])
         for id in old {
             try run("DELETE FROM edges WHERE src = ?1 AND source = 'code'", [id])
@@ -268,17 +269,19 @@ actor KnowledgeStore {
         try run("DELETE FROM vectors WHERE repo = ?1", [repo])
         // Edges extractors filed under the repository's files ("file:<root>/…"), between shared nodes too.
         let files = "file:" + String(repo.dropFirst(5)) + "/"
-        try run("DELETE FROM edges WHERE source >= ?1 AND source < ?2", [files, String(files.dropLast()) + "0"])
+        try run("DELETE FROM edges WHERE source >= ?1 AND source < ?2 AND \(Self.filedSource)", [files, String(files.dropLast()) + "0"])
         try run("DELETE FROM refs WHERE repo = ?1", [repo])
     }
 
     /// Drops the edges one writer made (e.g. "git" before re-reading history, an extension's
     /// id before re-ingesting its entities).
     func removeEdges(source: String, repo: String? = nil) throws {
+        // The source index only has the edges extractors and extensions file (code and git aside).
+        let indexed = Self.unindexedSources.contains(source) ? "" : " AND \(Self.filedSource)"
         if let repo {
-            try run("DELETE FROM edges WHERE source = ?1 AND (src IN (SELECT id FROM nodes WHERE repo = ?2) OR dst IN (SELECT id FROM nodes WHERE repo = ?2))", [source, repo])
+            try run("DELETE FROM edges WHERE source = ?1\(indexed) AND (src IN (SELECT id FROM nodes WHERE repo = ?2) OR dst IN (SELECT id FROM nodes WHERE repo = ?2))", [source, repo])
         } else {
-            try run("DELETE FROM edges WHERE source = ?1", [source])
+            try run("DELETE FROM edges WHERE source = ?1\(indexed)", [source])
         }
     }
 
