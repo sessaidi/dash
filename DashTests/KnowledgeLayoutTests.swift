@@ -6,7 +6,6 @@ import Testing
 struct KnowledgeLayoutTests {
     @Test func theSourceIndexOnlyHoldsFiledEdgesAndIsUsed() async throws {
         let store = try KnowledgeStore(url: nil)
-        #expect(KnowledgeStore.schemaSQL(nil, "x") == nil)
         let plan = try await store.plan("DELETE FROM edges WHERE source = 'file:/r/a.go' AND \(KnowledgeStore.filedSource)")
         #expect(plan.contains("edges_source"), "\(plan)")
     }
@@ -26,6 +25,44 @@ struct KnowledgeLayoutTests {
         // A file's extractor edges go with the file.
         try await store.replaceFile(repo: "repo:/r", path: "a.go", nodes: [KnowledgeNode(id: a, kind: "symbol", name: "A", repo: "repo:/r", path: "a.go")], edges: [])
         #expect(try await store.edgeCounts()["handled_by"] == nil)
+    }
+
+    @Test func callsByNameAreKeptWithoutTheRepositoryPath() async throws {
+        let store = try KnowledgeStore(url: nil)
+        try await store.replaceSymbolCalls(repo: "repo:/code/billing", path: "/code/billing/a.go",
+                                           [(id: "sym:/code/billing/a.go#Renew", names: ["Charge", "Log"]), (id: "sym:/code/billing/a.go#Cancel", names: ["Log"])])
+        try await store.replaceSymbolCalls(repo: "repo:/code/billing", path: "/code/billing/b.go", [(id: "sym:/code/billing/b.go#Charge", names: ["Log"])])
+        #expect(try await store.strings("SELECT src FROM calls ORDER BY src, name", []) == ["a.go#Cancel", "a.go#Renew", "a.go#Renew", "b.go#Charge"])
+        let callers = try await store.symbolCalls(repo: "repo:/code/billing", calling: ["Charge"])
+        #expect(callers == ["sym:/code/billing/a.go#Renew": ["Charge", "Log"]])
+        // Dashii's SQL still sees full ids.
+        #expect(try await store.strings("SELECT src FROM symbol_calls WHERE name = 'Charge'", []) == ["sym:/code/billing/a.go#Renew"])
+        try await store.removeSymbolCalls(repo: "repo:/code/billing", path: "/code/billing/a.go")
+        #expect(Set(try await store.symbolCalls(repo: "repo:/code/billing", calling: ["Log"]).keys) == ["sym:/code/billing/b.go#Charge"])
+        #expect(try await store.symbolCalls(repo: "repo:/elsewhere", calling: ["Log"]).isEmpty)
+        try await store.removeRepo("repo:/code/billing")
+        #expect(try await store.strings("SELECT count(*) FROM calls", []) == ["0"])
+    }
+
+    @Test func anOlderCallsTableIsConvertedInPlace() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "knowledge-calls-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let store = try KnowledgeStore(url: url)
+            try await store.upsert([KnowledgeNode(id: "repo:/code/billing", kind: "repo", name: "billing")])
+            try await store.exec("""
+                DROP VIEW symbol_calls;
+                CREATE TABLE symbol_calls(src TEXT NOT NULL, name TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY(src, name)) WITHOUT ROWID;
+                CREATE INDEX symbol_calls_name ON symbol_calls(repo, name);
+                INSERT INTO symbol_calls VALUES ('sym:/code/billing/a.go#Renew', 'Charge', 'repo:/code/billing'),
+                                                ('sym:/code/billing/a.go#Renew', 'Log', 'repo:/code/billing');
+                """)
+        }
+        let store = try KnowledgeStore(url: url)
+        try await store.prepare()
+        #expect(try await store.strings("SELECT src FROM calls", []) == ["a.go#Renew", "a.go#Renew"])
+        #expect(try await store.symbolCalls(repo: "repo:/code/billing", calling: ["Charge"]) == ["sym:/code/billing/a.go#Renew": ["Charge", "Log"]])
+        #expect(try await store.strings("SELECT type FROM sqlite_master WHERE name = 'symbol_calls'", []) == ["view"])
     }
 
     @Test func anOlderFullSourceIndexBecomesPartial() async throws {

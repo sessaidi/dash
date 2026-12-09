@@ -94,8 +94,10 @@ actor KnowledgeStore {
             CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst, kind);
             CREATE INDEX IF NOT EXISTS edges_source ON edges(source) WHERE source NOT IN ('code', 'git');
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-            CREATE TABLE IF NOT EXISTS symbol_calls(src TEXT NOT NULL, name TEXT NOT NULL, repo TEXT NOT NULL, PRIMARY KEY(src, name)) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS symbol_calls_name ON symbol_calls(repo, name);
+            CREATE TABLE IF NOT EXISTS repo_keys(id INTEGER PRIMARY KEY, repo TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS calls(repo INTEGER NOT NULL, src TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(repo, src, name)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS calls_name ON calls(repo, name);
+            \(Self.symbolCallsView);
             CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, repo TEXT, hash TEXT, vector BLOB);
             CREATE TABLE IF NOT EXISTS refs(file TEXT NOT NULL, repo TEXT NOT NULL, src TEXT NOT NULL, kind TEXT NOT NULL, names TEXT NOT NULL, line INTEGER);
             CREATE INDEX IF NOT EXISTS refs_file ON refs(file);
@@ -265,7 +267,8 @@ actor KnowledgeStore {
     func removeRepo(_ repo: String) throws {
         try run("DELETE FROM edges WHERE src IN (SELECT id FROM nodes WHERE repo = ?1) OR dst IN (SELECT id FROM nodes WHERE repo = ?1)", [repo])
         try run("DELETE FROM nodes WHERE repo = ?1 OR id = ?1", [repo])
-        try run("DELETE FROM symbol_calls WHERE repo = ?1", [repo])
+        try run("DELETE FROM calls WHERE repo IN (SELECT id FROM repo_keys WHERE repo = ?1)", [repo])
+        try run("DELETE FROM repo_keys WHERE repo = ?1", [repo])
         try run("DELETE FROM vectors WHERE repo = ?1", [repo])
         // Edges extractors filed under the repository's files ("file:<root>/…"), between shared nodes too.
         let files = "file:" + String(repo.dropFirst(5)) + "/"
@@ -345,32 +348,54 @@ actor KnowledgeStore {
     func replaceSymbolCalls(repo: String, path: String, _ calls: [(id: String, names: [String])]) throws {
         try transaction {
             try removeSymbolCalls(repo: repo, path: path)
-            let statement = try prepare("INSERT OR IGNORE INTO symbol_calls(src, name, repo) VALUES (?1, ?2, ?3)")
+            let key = try repoKey(repo, create: true) ?? 0
+            let statement = try prepare("INSERT OR IGNORE INTO calls(repo, src, name) VALUES (?1, ?2, ?3)")
             defer { sqlite3_finalize(statement) }
             for (id, names) in calls {
                 for name in names {
                     sqlite3_reset(statement)
-                    bind(statement, [id, name, repo])
-                    guard sqlite3_step(statement) == SQLITE_DONE else { throw error("symbol_calls") }
+                    bind(statement, [Int(key), Self.relativeSymbol(id, repo: repo), name])
+                    guard sqlite3_step(statement) == SQLITE_DONE else { throw error("calls") }
                 }
             }
         }
     }
 
     func removeSymbolCalls(repo: String, path: String) throws {
-        try run("DELETE FROM symbol_calls WHERE repo = ?1 AND src >= ?2 AND src < ?3", [repo, "sym:" + path + "#", "sym:" + path + "$"])
+        guard let key = try repoKey(repo, create: false) else { return }
+        let file = Self.relativeSymbol("sym:" + path, repo: repo)
+        try run("DELETE FROM calls WHERE repo = ?1 AND src >= ?2 AND src < ?3", [Int(key), file + "#", file + "$"])
     }
 
     /// Symbols that call any of `names`, with everything they call.
     func symbolCalls(repo: String, calling names: Set<String>) throws -> [String: [String]] {
+        guard let key = try repoKey(repo, create: false) else { return [:] }
         var callers = Set<String>()
         for chunk in Array(names).chunked(400) {
             let marks = chunk.indices.map { "?\($0 + 2)" }.joined(separator: ",")
-            callers.formUnion(try strings("SELECT DISTINCT src FROM symbol_calls WHERE repo = ?1 AND name IN (\(marks))", [repo] + chunk))
+            callers.formUnion(try strings("SELECT DISTINCT src FROM calls WHERE repo = ?1 AND name IN (\(marks))", [Int(key)] + chunk))
         }
         var result: [String: [String]] = [:]
-        for id in callers { result[id] = try strings("SELECT name FROM symbol_calls WHERE src = ?1", [id]) }
+        for src in callers {
+            result[Self.fullSymbol(src, repo: repo)] = try strings("SELECT name FROM calls WHERE repo = ?1 AND src = ?2", [Int(key), src])
+        }
         return result
+    }
+
+    /// The small number standing for a repository in `calls` (made the first time with `create`).
+    func repoKey(_ repo: String, create: Bool) throws -> Int64? {
+        if create { try run("INSERT OR IGNORE INTO repo_keys(repo) VALUES (?1)", [repo]) }
+        return try strings("SELECT id FROM repo_keys WHERE repo = ?1", [repo]).first.flatMap { Int64($0) }
+    }
+
+    /// "sym:<root>/path#Name" → "path#Name": `calls` doesn't repeat the repository's path.
+    static func relativeSymbol(_ id: String, repo: String) -> String {
+        let prefix = "sym:" + repo.dropFirst(5) + "/"
+        return id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : id
+    }
+
+    static func fullSymbol(_ src: String, repo: String) -> String {
+        src.hasPrefix("sym:") ? src : "sym:" + repo.dropFirst(5) + "/" + src
     }
 
     /// file id → the files and directories it imports, for a repository.

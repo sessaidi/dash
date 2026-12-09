@@ -10,13 +10,39 @@ extension KnowledgeStore {
     /// The condition a query by source adds so the partial index applies.
     static let filedSource = "source NOT IN ('code', 'git')"
 
-    /// Brings an older database's indexes to the current layout.
+    /// What a symbol calls, as it was stored before `calls` (Dashii's SQL reads it by that name):
+    /// full ids, the repository's id spelled out.
+    static let symbolCallsView = """
+        CREATE VIEW IF NOT EXISTS symbol_calls(src, name, repo) AS
+            SELECT 'sym:' || substr(k.repo, 6) || '/' || c.src, c.name, k.repo FROM calls c JOIN repo_keys k ON k.id = c.repo
+        """
+
+    /// Brings an older database's tables and indexes to the current layout.
     static func prepareLayout(_ db: OpaquePointer?) throws {
         if let sql = schemaSQL(db, "edges_source"), !sql.contains("WHERE") {
             try exec(db, """
                 DROP INDEX edges_source;
                 CREATE INDEX edges_source ON edges(source) WHERE \(filedSource);
                 """)
+        }
+        // Calls by name used to repeat the repository's path in every row, twice with the index.
+        if let sql = schemaSQL(db, "symbol_calls"), sql.hasPrefix("CREATE TABLE") {
+            try exec(db, "BEGIN IMMEDIATE")
+            do {
+                try exec(db, """
+                    INSERT OR IGNORE INTO repo_keys(repo) SELECT DISTINCT repo FROM symbol_calls;
+                    INSERT OR IGNORE INTO calls(repo, src, name)
+                        SELECT k.id, CASE WHEN substr(c.src, 1, length(c.repo)) = 'sym:' || substr(c.repo, 6) || '/'
+                                          THEN substr(c.src, length(c.repo) + 1) ELSE c.src END, c.name
+                        FROM symbol_calls c JOIN repo_keys k ON k.repo = c.repo;
+                    DROP TABLE symbol_calls;
+                    \(symbolCallsView);
+                    COMMIT;
+                    """)
+            } catch {
+                try? exec(db, "ROLLBACK")
+                throw error
+            }
         }
     }
 
