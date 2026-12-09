@@ -136,6 +136,8 @@ final class KnowledgeExtension: DashExtension {
         status = "Linking tickets, PRs, docs and notes…"
         await ingestEntities()
         try? await store.updateWeights()
+        status = "Reading tickets, docs and notes for meaning…"
+        try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
         counts = (try? await store.counts()) ?? [:]
         lastRefresh = .now
         revision += 1

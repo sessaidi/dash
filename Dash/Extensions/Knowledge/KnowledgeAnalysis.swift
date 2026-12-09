@@ -522,8 +522,29 @@ extension KnowledgeAnalysis {
         try await store.setMeta("analysis-v1:" + repo, ISO8601DateFormatter().string(from: .now))
     }
 
-    /// Vectors for files, directories, types and top-level functions whose text changed.
+    /// Vectors for a repository's files, directories, types and top-level functions, modules,
+    /// concepts and docs whose text changed.
     static func embed(repo: String, store: KnowledgeStore) async throws {
+        try await embed(kinds: ["directory", "file", "symbol", "cluster", "concept", "doc"], repo: repo, store: store)
+    }
+
+    /// Kinds found by meaning outside any repository: what extensions hand in and notes.
+    static let entityKinds = ["ticket", "pr", "doc", "note", "meeting"]
+
+    /// Vectors for tickets, PRs, docs, notes and meetings (not in a repository) whose text changed.
+    static func embedEntities(store: KnowledgeStore) async throws {
+        try await embed(kinds: entityKinds, repo: "", store: store)
+    }
+
+    /// What a node's vector is made of: its name's words, path and summary, and the start of its
+    /// signature (longer for entities, whose text is their body).
+    static func embeddingText(_ node: KnowledgeNode) -> String {
+        let body = String(node.signature.prefix(entityKinds.contains(node.kind) ? 500 : 200))
+        return [words(node.qualified.isEmpty ? node.name : node.qualified), words(node.path), node.summary, body]
+            .filter { !$0.isEmpty }.joined(separator: ". ")
+    }
+
+    private static func embed(kinds: [String], repo: String, store: KnowledgeStore) async throws {
         guard NLEmbedding.sentenceEmbedding(for: .english) != nil else { return }
         let known = try await store.vectorHashes(repo: repo)
         // Pages of 500 nodes per kind (up to 30,000 per kind, as before): each page is embedded and
@@ -531,7 +552,7 @@ extension KnowledgeAnalysis {
         let page = 500, cap = 30_000
         var ids = Set<String>()
         var fresh: [(id: String, hash: String, vector: [Float])] = []
-        for kind in ["directory", "file", "symbol", "cluster"] {
+        for kind in kinds {
             var offset = 0
             while offset < cap {
                 let nodes = try await store.nodes(kind: kind, repo: repo, offset: offset, limit: min(page, cap - offset))
@@ -539,8 +560,7 @@ extension KnowledgeAnalysis {
                     if kind == "symbol", !["type", "class", "struct", "protocol", "interface", "enum", "function", "trait"].contains(node.language) { continue }
                     ids.insert(node.id)
                     let item: (hash: String, vector: [Float])? = autoreleasepool {
-                        let text = [words(node.qualified.isEmpty ? node.name : node.qualified), words(node.path), node.summary, String(node.signature.prefix(200))]
-                            .filter { !$0.isEmpty }.joined(separator: ". ")
+                        let text = embeddingText(node)
                         let hash = stableHash(text)
                         guard known[node.id] != hash, let vector = embedText(text) else { return nil }
                         return (hash, vector)
