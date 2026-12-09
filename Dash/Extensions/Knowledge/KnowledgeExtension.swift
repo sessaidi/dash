@@ -123,6 +123,7 @@ final class KnowledgeExtension: DashExtension {
         defer { isWorking = false; status = "" }
         await relocateMovedRepositories()
         await followWatchedRepositories()
+        var historyRead = false
         for path in repositories {
             status = "Indexing \((path as NSString).lastPathComponent)…"
             do {
@@ -130,7 +131,8 @@ final class KnowledgeExtension: DashExtension {
                     status = "Fetching \(remote.slug)…"
                     if let host, try await remote.sync(host: host) == .unchanged, lastRefresh != nil { continue }
                 }
-                _ = try await Self.index(path, store: store, history: readHistory && Self.remote(at: path) == nil)
+                let report = try await Self.index(path, store: store, history: readHistory && Self.remote(at: path) == nil)
+                historyRead = historyRead || report.history
             } catch {
                 lastError = "\((path as NSString).lastPathComponent): \(error.localizedDescription)"
             }
@@ -138,7 +140,8 @@ final class KnowledgeExtension: DashExtension {
         }
         await fetchDocs()
         status = "Linking tickets, PRs, docs and notes…"
-        await ingestEntities()
+        let ingested = await ingestEntities()
+        if ingested || historyRead { try? await KnowledgeLinker.linkPeople(in: store) }
         try? await store.updateWeights()
         status = "Reading tickets, docs and notes for meaning…"
         try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
@@ -191,18 +194,30 @@ final class KnowledgeExtension: DashExtension {
         }
     }
 
-    func ingestEntities() async {
-        guard let host, let store else { return }
-        let mentions = try? await MentionIndex.load(from: store)
+    /// Re-reads what extensions and notes know. A source whose entities, and the code they're
+    /// linked to, are what they were at the last ingest is left alone. True when anything was written.
+    @discardableResult
+    func ingestEntities() async -> Bool {
+        guard let host, let store else { return false }
+        let codeRevision = (try? await store.meta("code-revision")) ?? ""
+        var mentions: MentionIndex?
+        var wrote = false
+        func ingest(_ entities: [KnowledgeEntity], source: String) async throws {
+            let fingerprint = KnowledgeLinker.fingerprint(entities, codeRevision: codeRevision)
+            guard try await store.meta("ingest:" + source) != fingerprint else { return }
+            if mentions == nil { mentions = try? await MentionIndex.load(from: store) }
+            try await KnowledgeLinker.ingest(entities, source: source, into: store, mentions: mentions)
+            try await store.setMeta("ingest:" + source, fingerprint)
+            wrote = true
+        }
         for item in host.extensions where item.id != id && host.isEnabled(item) {
-            let entities = item.knowledge
-            do { try await KnowledgeLinker.ingest(entities, source: Self.entitySource(item.id), into: store, mentions: mentions) }
+            do { try await ingest(item.knowledge, source: Self.entitySource(item.id)) }
             catch { lastError = "\(item.name): \(error.localizedDescription)" }
         }
         if let notes = host.ext(NotesExtension.self) {
-            try? await KnowledgeLinker.ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault", into: store, mentions: mentions)
+            try? await ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault")
         }
-        try? await KnowledgeLinker.linkPeople(in: store)
+        return wrote
     }
 
     /// Where clones live (the Agents plugin's code folder, ~/Codes by default).

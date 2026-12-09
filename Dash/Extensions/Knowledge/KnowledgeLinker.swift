@@ -51,6 +51,24 @@ enum KnowledgeLinker {
         try await store.prune(source: source, keep: Set(nodes.map(\.id)))
     }
 
+    /// What `ingest` would write for these entities, as a hash (FNV-1a over every field and link,
+    /// and the code's revision, which the mentions depend on): the same fingerprint as last time
+    /// means there's nothing to write.
+    static func fingerprint(_ entities: [KnowledgeEntity], codeRevision: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        func add(_ text: String) {
+            for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+            hash = (hash ^ 0x1f) &* 0x100000001b3
+        }
+        add(codeRevision)
+        for entity in entities {
+            for field in [entity.id, entity.kind, entity.title, entity.text, entity.url?.absoluteString ?? "",
+                          entity.updated.map { String($0.timeIntervalSince1970) } ?? ""] { add(field) }
+            for link in entity.links { add(link.to); add(link.kind) }
+        }
+        return String(hash, radix: 36)
+    }
+
     /// "repo:owner/name" and "repofile:owner/name:path" become the local clone's nodes (nil
     /// when that repository isn't indexed); other ids pass through.
     static func resolve(_ id: String, store: KnowledgeStore) async throws -> String? {

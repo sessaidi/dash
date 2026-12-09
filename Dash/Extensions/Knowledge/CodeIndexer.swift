@@ -222,6 +222,8 @@ struct CodeIndexer: Sendable {
 
         // What extractors found that needs the whole repository: handlers, run folders, …
         report.extractTime = timings.values.reduce(.zero, +)
+        // Mentions in tickets and notes are matched against the code: they're read again after it changes.
+        if report.parsed > 0 || report.removed > 0 { try await store.setMeta("code-revision", UUID().uuidString) }
         if report.parsed > 0 || report.removed > 0 || !extractStored {
             report.linkTime = try await ContinuousClock().measure {
                 try await ExtractionLinks.link(repo: repoID, store: store, sharedKinds: extractors.flatMap(\.sharedKinds))

@@ -1,4 +1,7 @@
+import DashKit
+import DashKitTesting
 import Foundation
+import SwiftUI
 import Testing
 @testable import Dash
 
@@ -87,5 +90,42 @@ extension KnowledgeRefreshTests {
         try "package refunds\n\nfunc Refund() {}\n".write(to: root.appending(path: "refunds/refund.go"), atomically: true, encoding: .utf8)
         _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
         #expect(try await store.nodes(kind: "directory", repo: "repo:" + root.path).map(\.path).sorted() == ["billing", "refunds"])
+    }
+}
+
+/// Tickets handed to the knowledge graph, changed by the test.
+@MainActor
+private final class TicketSource: DashExtension {
+    let id = "tickets"
+    let name = "Tickets"
+    let systemImage = "ticket"
+    var knowledge: [KnowledgeEntity] = []
+    func settingsView() -> AnyView { AnyView(EmptyView()) }
+    func start(host: any ExtensionContext) {}
+}
+
+extension KnowledgeRefreshTests {
+    @MainActor
+    @Test func knowledgeIsIngestedAgainOnlyWhenItChanged() async throws {
+        let knowledge = KnowledgeExtension(defaults: UserDefaults(suiteName: "ingest-\(UUID())")!, url: nil)
+        let tickets = TicketSource()
+        tickets.knowledge = [KnowledgeEntity(id: "ticket:KAN-123", kind: "ticket", title: "Refund total is off", text: "Off by a cent.")]
+        let host = try TestHost([knowledge, tickets])
+        defer { _ = host }
+        knowledge.start(host: host)
+        knowledge.stop()
+        let store = try #require(knowledge.store)
+        #expect(await knowledge.ingestEntities())
+        #expect(try await store.node("ticket:KAN-123")?.name == "Refund total is off")
+        #expect(!(await knowledge.ingestEntities()))
+
+        tickets.knowledge = [KnowledgeEntity(id: "ticket:KAN-123", kind: "ticket", title: "Refund total is off by a cent", text: "Off by a cent.")]
+        #expect(await knowledge.ingestEntities())
+        #expect(try await store.node("ticket:KAN-123")?.name == "Refund total is off by a cent")
+        #expect(!(await knowledge.ingestEntities()))
+
+        // New code may be what a ticket mentions: read again.
+        try await store.setMeta("code-revision", "after a change")
+        #expect(await knowledge.ingestEntities())
     }
 }
