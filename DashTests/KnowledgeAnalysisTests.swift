@@ -54,6 +54,61 @@ struct KnowledgeAnalysisTests {
         #expect(weights["sym:/r/x/y.go#Unique"] == 0.6)
     }
 
+    /// The grouped resolver gives exactly what comparing every candidate gave (the algorithm
+    /// before `CallIndex`, kept here as the reference), on a random repository with common names.
+    @Test func groupedCallResolutionMatchesTheReference() {
+        func reference(from id: String, names: [String], index: [String: [String]], imports: [String: Set<String>], root: String) -> Set<String> {
+            let path = CodeIndexer.path(ofSymbol: id, root: root)
+            let directory = (path as NSString).deletingLastPathComponent
+            let imported = imports["file:" + root + "/" + path] ?? []
+            var edges = Set<String>()
+            for name in Set(names) {
+                let candidates = (index[name] ?? []).filter { $0 != id }
+                guard !candidates.isEmpty else { continue }
+                func inFile(_ candidate: String) -> String { CodeIndexer.path(ofSymbol: candidate, root: root) }
+                let sameFile = candidates.filter { inFile($0) == path }
+                let viaImport = candidates.filter { candidate in
+                    let file = inFile(candidate)
+                    return imported.contains("file:" + root + "/" + file) || imported.contains("dir:" + root + "/" + (file as NSString).deletingLastPathComponent)
+                }
+                let sameDirectory = candidates.filter { (inFile($0) as NSString).deletingLastPathComponent == directory }
+                let (targets, confidence): ([String], Double) =
+                    !sameFile.isEmpty ? (sameFile, 0.95)
+                    : !viaImport.isEmpty && viaImport.count <= 3 ? (viaImport, 0.85)
+                    : !sameDirectory.isEmpty && sameDirectory.count <= 3 ? (sameDirectory, 0.7)
+                    : candidates.count == 1 ? (candidates, 0.6)
+                    : candidates.count <= 3 ? (candidates, 0.3)
+                    : ([], 0)
+                for target in targets { edges.insert("\(target)|\(targets.count == 1 ? confidence : confidence / Double(targets.count))") }
+            }
+            return edges
+        }
+        var seed: UInt64 = 2026
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let root = "/r"
+        let names = ["New", "Get", "Run", "Save", "Load", "parse", "Unique"]
+        let files = (0..<60).map { "pkg\($0 % 7)/sub\($0 % 3)/f\($0).go" }
+        var index: [String: [String]] = [:]
+        for file in files {
+            for name in names where next(3) == 0 || name == "New" { index[name, default: []].append("sym:\(root)/\(file)#\(name)") }
+        }
+        index["Unique"] = ["sym:\(root)/\(files[5])#Unique"]
+        var imports: [String: Set<String>] = [:]
+        for file in files {
+            imports["file:\(root)/\(file)"] = Set((0..<next(4)).map { _ in next(2) == 0 ? "file:\(root)/\(files[next(files.count)])" : "dir:\(root)/pkg\(next(7))/sub\(next(3))" })
+        }
+        let grouped = CallIndex(index, root: root)
+        for file in files {
+            let caller = "sym:\(root)/\(file)#Caller"
+            let called = (0..<4).map { _ in names[next(names.count)] }
+            let edges = Set(CodeIndexer.resolveCalls(from: caller, names: called, index: grouped, imports: imports, root: root).map { "\($0.dst)|\($0.weight)" })
+            #expect(edges == reference(from: caller, names: called, index: index, imports: imports, root: root), "\(file) \(called)")
+        }
+    }
+
     /// A small Go repository in git, indexed for real.
     func makeRepo() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appending(path: "dash-analysis-\(UUID().uuidString)")

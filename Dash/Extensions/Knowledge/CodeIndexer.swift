@@ -166,15 +166,15 @@ struct CodeIndexer: Sendable {
                 try await store.replaceSymbolCalls(repo: repoID, path: root.path + "/" + file.path, file.symbols.map { ($0.id, $0.calls) })
                 touchedNames.formUnion(file.symbols.map(\.name))
             }
-            let index = try await store.symbolIndex(repo: repoID)
+            let index = CallIndex(try await store.symbolIndex(repo: repoID), root: root.path)
             let imports = try await store.importTargets(repo: repoID)
             // Resolved and written in slices, so the call edges of the whole repository are never
             // held at once.
             var resolved = Set<String>()
             func writeCalls(_ callers: [(id: String, names: [String])]) async throws {
-                var edges: [KnowledgeEdge] = []
-                for (id, names) in callers {
-                    edges += Self.resolveCalls(from: id, names: names, index: index, imports: imports, root: root.path)
+                // Thousands of callers make many short-lived strings: drained per slice.
+                let edges = autoreleasepool {
+                    callers.flatMap { Self.resolveCalls(from: $0.id, names: $0.names, index: index, imports: imports, root: root.path) }
                 }
                 try await store.replaceCallEdges(from: Set(callers.map(\.id)), edges)
             }
@@ -264,32 +264,49 @@ struct CodeIndexer: Sendable {
     /// package the caller imports, 0.7 same directory (≤3 candidates), 0.6 the only one in the
     /// repository, 0.3 split between up to three; more candidates make no edge.
     static func resolveCalls(from id: String, names: [String], index: [String: [String]], imports: [String: Set<String>], root: String) -> [KnowledgeEdge] {
+        resolveCalls(from: id, names: names, index: CallIndex(index, root: root), imports: imports, root: root)
+    }
+
+    /// The same with the names already grouped (`CallIndex`): the caller's file, imports and
+    /// folder are looked up rather than every symbol of the name compared.
+    static func resolveCalls(from id: String, names: [String], index: CallIndex, imports: [String: Set<String>], root: String) -> [KnowledgeEdge] {
         let path = Self.path(ofSymbol: id, root: root)
-        let directory = (path as NSString).deletingLastPathComponent
+        let directory = Self.directory(of: path)
         let imported = imports["file:" + root + "/" + path] ?? []
+        let filePrefix = "file:" + root + "/", directoryPrefix = "dir:" + root + "/"
         var edges: [KnowledgeEdge] = []
         for name in Set(names) {
-            let candidates = (index[name] ?? []).filter { $0 != id }
-            guard !candidates.isEmpty else { continue }
-            func inFile(_ candidate: String) -> String { Self.path(ofSymbol: candidate, root: root) }
-            let sameFile = candidates.filter { inFile($0) == path }
-            let viaImport = candidates.filter { candidate in
-                let file = inFile(candidate)
-                return imported.contains("file:" + root + "/" + file) || imported.contains("dir:" + root + "/" + (file as NSString).deletingLastPathComponent)
+            guard let symbols = index.names[name] else { continue }
+            func others(_ ids: [String]?) -> [String] { (ids ?? []).filter { $0 != id } }
+            let count = symbols.ids.count - (symbols.ids.contains(id) ? 1 : 0)
+            guard count > 0 else { continue }
+            let sameFile = others(symbols.byFile[path])
+            var viaImport = Set<String>()
+            for target in imported {
+                if target.hasPrefix(filePrefix) {
+                    viaImport.formUnion(others(symbols.byFile[String(target.dropFirst(filePrefix.count))]))
+                } else if target.hasPrefix(directoryPrefix) {
+                    viaImport.formUnion(others(symbols.byDirectory[String(target.dropFirst(directoryPrefix.count))]))
+                }
             }
-            let sameDirectory = candidates.filter { (inFile($0) as NSString).deletingLastPathComponent == directory }
+            let sameDirectory = others(symbols.byDirectory[directory])
             let (targets, confidence): ([String], Double) =
                 !sameFile.isEmpty ? (sameFile, 0.95)
-                : !viaImport.isEmpty && viaImport.count <= 3 ? (viaImport, 0.85)
+                : !viaImport.isEmpty && viaImport.count <= 3 ? (Array(viaImport), 0.85)
                 : !sameDirectory.isEmpty && sameDirectory.count <= 3 ? (sameDirectory, 0.7)
-                : candidates.count == 1 ? (candidates, 0.6)
-                : candidates.count <= 3 ? (candidates, 0.3)
+                : count == 1 ? (others(symbols.ids), 0.6)
+                : count <= 3 ? (others(symbols.ids), 0.3)
                 : ([], 0)
             for target in targets {
                 edges.append(KnowledgeEdge(src: id, dst: target, kind: "calls", weight: targets.count == 1 ? confidence : confidence / Double(targets.count), source: "code"))
             }
         }
         return edges
+    }
+
+    /// "a/b/c.go" → "a/b"; "c.go" → "".
+    static func directory(of path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
     }
 
     /// Environment variables the file reads or sets, and, for a decision record, a `decision`
@@ -560,4 +577,32 @@ struct CodeIndexer: Sendable {
         process.waitUntilExit()
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
+}
+
+/// Each name's symbols grouped by file and by folder, built once per pass: resolving a call looks
+/// up the caller's own file, its imports and its folder instead of comparing every symbol of the
+/// name (a common name has hundreds in a large repository).
+struct CallIndex: Sendable {
+    struct Symbols: Sendable {
+        var ids: [String] = []
+        var byFile: [String: [String]] = [:]
+        var byDirectory: [String: [String]] = [:]
+    }
+
+    var names: [String: Symbols] = [:]
+
+    init(_ index: [String: [String]], root: String) {
+        for (name, ids) in index {
+            var symbols = Symbols(ids: ids)
+            for id in ids {
+                let file = CodeIndexer.path(ofSymbol: id, root: root)
+                symbols.byFile[file, default: []].append(id)
+                symbols.byDirectory[CodeIndexer.directory(of: file), default: []].append(id)
+            }
+            names[name] = symbols
+        }
+    }
+
+    /// Every symbol of the name.
+    subscript(name: String) -> [String]? { names[name]?.ids }
 }
