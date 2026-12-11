@@ -77,7 +77,33 @@ from owners | count by owner
 The Knowledge page shows the same relations, grouped: Exposes, Called by, Calls, Reads & writes,
 Runs as, Owned by, Documented in, Tests.
 
+## Search and links
+
+Search matches the words inside code names (`minimumSupportedClientVersion` is found by
+"client version", and `invoiceExporter` by "invoice exporter"), puts an exact name first, and
+ranks what much of the graph points at, and recent tickets, PRs, notes and meetings, higher. It
+also matches by meaning with on-device vectors, kept at 8 bits.
+
+Tickets, PRs, notes, meetings and docs are linked to the code they name: distinctive symbol
+names, file paths, endpoint paths (`GET /v1/invoices/42` is `GET /v1/invoices/{}`), and table,
+topic and service names written as code. The same person seen by git and by a meeting (same full
+name) is linked as one. A repository whose clone moves keeps everything known about it.
+
 ## Cost
 
-On four real repositories of different sizes, a first index with every extractor took about
-1.2× as long as without them. Re-indexing an unchanged repository takes well under two seconds.
+A refresh does only what changed: files whose modification time and size are unchanged aren't
+read, history is read again for a new commit or a new day, and what extensions hand in is
+ingested again when it changed. Measured on four real repositories (5,100 files, 47,000 nodes,
+220,000 edges; Release build, medians of several runs):
+
+| | Time | Memory added |
+|---|---|---|
+| Refresh, nothing changed | 0.34 s | 8 MB |
+| Refresh, 1 file changed | 2.2 s | 30 MB |
+| Refresh, 20 files changed | 3.7 s | 55 MB |
+| Search | 1.5 ms (95 % under 8 ms) | — |
+| Search by meaning | 53 ms first, then 14 ms | 8 MB |
+| First index of a 3,400-file repository | 2 min 46 s | 94 MB |
+
+`scripts/knowledge-bench.sh` measures these on your own graph. It works on a snapshot of the
+knowledge database (safe while Dash runs) and only reads the repositories.
