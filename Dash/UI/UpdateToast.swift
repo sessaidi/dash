@@ -66,7 +66,7 @@ struct UpdateToast: View {
                 .buttonStyle(.borderedProminent)
             }
             Button(release.notes.isEmpty ? "Details…" : "What's New…") {
-                host.settingsTab = "updates"
+                host.settingsPage = .updates
                 NSApp.activate()
                 openSettings()
             }

@@ -181,9 +181,9 @@ struct ChatPanel: View {
     private var missingKeyBanner: some View {
         HStack {
             Image(systemName: "terminal").foregroundStyle(.orange)
-            Text("Set up Dashii's engine (Settings › AI) to chat.").font(.callout)
+            Text("Set up Dashii’s engine in Settings › Dashii to chat.").font(.callout)
             Spacer()
-            SettingsLink { Text("Settings…") }
+            Button("Settings…") { host.openManager("claude") }
         }
         .padding(10)
         .background(.orange.opacity(0.1))

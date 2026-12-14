@@ -77,14 +77,11 @@ final class ExtensionHost: ExtensionContext {
         layoutEditing = true
         widgetGalleryVisible = true
     }
-    /// The Settings tab on screen, and the extension to open in it (set by `openManager`).
-    var settingsTab = "claude"
-    /// Segments inside the Claude tab ("setup", "usage") and the Plugins tab
-    /// ("integrations", "features", "installed").
-    var claudeSection = "setup"
-    /// Settings › Automation segment: "rules", "commands" or "hooks".
+    /// One selection shared by the sidebar, menu commands, widget links and Dashii.
+    var settingsPage: SettingsDestination = .general {
+        didSet { managerSelection = nil }
+    }
     var automationSection = "rules"
-    var pluginsSection = "integrations"
     var managerSelection: String?
     /// Opens the Settings window (installed by the root view, which owns `openSettings`).
     @ObservationIgnored var openManagerWindow: (() -> Void)?
@@ -214,7 +211,7 @@ final class ExtensionHost: ExtensionContext {
         extensions.filter { isEnabled($0) && unmetRequirements(of: $0).isEmpty }.flatMap(\.tools).filter(\.isForDashii)
     }
 
-    /// Plugins arrive turned off: the user turns each one on (Settings › Plugins) before it runs,
+    /// Plugins arrive turned off: the user turns each one on in Settings before it runs,
     /// syncs or offers tools. The first time this runs, what's already installed is taken as known,
     /// so nothing the user uses gets switched off.
     func disableNewPlugins(_ items: [any DashExtension]) {
@@ -233,7 +230,7 @@ final class ExtensionHost: ExtensionContext {
         DashDefaults.shared.set(disabled.sorted(), forKey: "dash.disabledExtensions")
         DashDefaults.shared.set(known.sorted(), forKey: key)
         activity.emit("plugin.installed_off", source: "dashboard", title: "Installed \(new.map(\.name).joined(separator: ", ")), turned off",
-                      detail: "Turn it on in Settings › Plugins when you want to use it.", importance: .notable)
+                      detail: "Turn it on in Settings › Integrations or Features when you want to use it.", importance: .notable)
     }
 
     func isEnabled(_ item: any DashExtension) -> Bool {
@@ -257,24 +254,27 @@ final class ExtensionHost: ExtensionContext {
                       title: "\(item.name) was turned \(enabled ? "on" : "off")", importance: .notable)
     }
 
-    /// Opens Settings on the tab for `extensionID` (Integrations or Features) with it selected.
+    /// Open a built-in page directly, or the requested extension's detail in its own list.
     func openManager(_ extensionID: String? = nil) {
-        if extensionID == "marketplace" {
-            settingsTab = "marketplace"
-            managerSelection = nil
-        } else if extensionID == "claude" {
-            settingsTab = "claude"
-            claudeSection = "setup"
-            managerSelection = nil
-        } else if let extensionID, let item = extensions.first(where: { $0.id == extensionID }) {
-            settingsTab = "plugins"
-            pluginsSection = item.layer == .integration ? "integrations" : "features"
-            managerSelection = extensionID
-        } else {
-            settingsTab = "plugins"
-            pluginsSection = "integrations"
+        switch extensionID {
+        case "claude": settingsPage = .dashii
+        case "marketplace": settingsPage = .marketplace
+        case "home": settingsPage = .home
+        case "notes": settingsPage = .notes
+        case "knowledge": settingsPage = .knowledge
+        default:
+            if let item = extensions.first(where: { $0.id == extensionID }) {
+                showExtension(item)
+            } else {
+                settingsPage = .integrations
+            }
         }
         openManagerWindow?()
+    }
+
+    func showExtension(_ item: any DashExtension) {
+        settingsPage = item.layer == .integration ? .integrations : .features
+        managerSelection = item.id
     }
 
     /// Adds extensions without loading the Extensions folder (tests).

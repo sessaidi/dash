@@ -9,7 +9,7 @@ final class BasicsExtension: DashExtension {
     let id = "basics"
     let name = "Basics"
     let systemImage = "square.grid.2x2"
-    let metadata = ExtensionMetadata(version: "1.0.0", summary: "Notes and Claude usage.", category: .productivity, homepage: "https://github.com/sessaidi/dash")
+    let metadata = ExtensionMetadata(version: "1.0.0", summary: "Notes and Dashii usage.", category: .productivity, homepage: "https://github.com/sessaidi/dash")
     var widgets: [WidgetType] {
         [WidgetType(NoteWidget.self), WidgetType(DataWidget.self), WidgetType(ClaudeUsageWidget.self), WidgetType(WorkspaceAnalyticsWidget.self), WidgetType(ActivityHeatmapWidget.self)]
     }

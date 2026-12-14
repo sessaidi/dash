@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The top of the Home page: a greeting, recent notes and Claude usage, suggested tasks from
 /// plugins and activity, and Claude's daily brief. The ask bar floats at the bottom of the page
-/// (`HomeAskBar`). Configured in Settings › Plugins › Features › Home.
+/// (`HomeAskBar`). Configured in Settings › Home.
 struct HomeHeader: View {
     @Environment(ExtensionHost.self) private var host
     @Environment(ChatSession.self) private var chat
@@ -199,8 +199,7 @@ private struct UsageCard: View {
 
     var body: some View {
         HomeCard(icon: "gauge.with.dots.needle.33percent", title: "Dashii usage", action: {
-            host.settingsTab = "claude"
-            host.claudeSection = "usage"
+            host.settingsPage = .usage
             host.openManagerWindow?()
         }) {
             if let meter = usage.limits?.meters.first {

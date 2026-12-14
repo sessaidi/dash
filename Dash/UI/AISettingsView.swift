@@ -2,6 +2,39 @@ import DashKit
 import DashKitUI
 import SwiftUI
 
+/// The compact model and effort controls in Settings use the same choices as the extension's
+/// AI tab. Editing one field must keep the task's enabled flag and custom prompts.
+struct TaskDefaultsRow: View {
+    let owner: String
+    let task: AITask
+    @Environment(ExtensionHost.self) private var host
+
+    var body: some View {
+        let settings = host.aiSettings(.extension(owner), tasks: [task])
+        SettingsRow(task.title, host.extensions.first { $0.id == owner }?.name ?? owner) {
+            Picker("Model", selection: choice(\.model, fallback: settings.model(task.id))) {
+                ForEach(task.models) { model in
+                    Text(model.displayName + (model == task.defaultModel ? " (default)" : "")).tag(model)
+                }
+            }.labelsHidden().frame(width: 158)
+            if let effort = settings.effort(task.id) ?? task.efforts.first {
+                Picker("Effort", selection: choice(\.effort, fallback: effort)) {
+                    ForEach(task.efforts) { Text($0.displayName).tag($0) }
+                }.labelsHidden().frame(width: 110)
+            }
+        }
+    }
+
+    private func choice<Value>(_ key: WritableKeyPath<AITaskChoice, Value?>, fallback: Value) -> Binding<Value> {
+        let scope = AIScope.extension(owner)
+        return Binding(get: { fallback }, set: { value in
+            var choice = host.aiChoices(scope)[task.id] ?? AITaskChoice()
+            choice[keyPath: key] = value
+            host.setAIChoice(choice, task: task.id, scope: scope)
+        })
+    }
+}
+
 /// The AI tab of a widget or an extension: for each task it declares, the model (from the
 /// ones the task allows), the effort, an on/off switch when the task has one, and its prompt
 /// templates with insertable `{{variables}}`.

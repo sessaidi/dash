@@ -124,6 +124,8 @@ struct DashApp: App {
                 .environment(host.settings)
                 .modelContainer(host.container)
         }
+        .defaultSize(width: 1000, height: 750)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -134,7 +136,7 @@ private struct CheckForUpdatesButton: View {
 
     var body: some View {
         Button("Check for Updates…") {
-            host.settingsTab = "updates"
+            host.settingsPage = .updates
             NSApp.activate()
             openSettings()
             Task { await Updater.shared.check() }

@@ -6,7 +6,7 @@ import SwiftData
 import SwiftUI
 
 /// A question the user answered "Always Allow": the same request (same key, e.g. the same tool for
-/// Dashii) no longer asks. Listed and revocable in Settings › Dashii.
+/// Dashii) no longer asks. Listed and revocable in Settings › Access.
 @Model
 final class PermissionGrant {
     @Attribute(.unique) var key: String
@@ -149,7 +149,7 @@ struct PermissionSheet: View {
         HStack {
             if request.remember != nil {
                 Button("Always Allow") { center.resolve(true, always: true) }
-                    .help("Don't ask again for this. Revoke it in Settings › Dashii.")
+                    .help("Don't ask again for this. Revoke it in Settings › Access.")
             }
             Spacer()
             Button(request.denyLabel) { center.resolve(false) }

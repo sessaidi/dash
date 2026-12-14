@@ -278,22 +278,25 @@ enum AppTools {
 
     private static func open(host: ExtensionHost) -> DashiiTool {
         DashiiTool(name: "open_screen", description: """
-            Open a screen for the user: settings (claude, usage, automation, rules, commands, hooks, skills, agents, persona, plugins, marketplace, debug), \
+            Open a screen for the user: settings (general, dashii, appearance, home, persona, integrations, features, marketplace, automation, rules, commands, hooks, actions, skills, agents, access, usage, knowledge, notes, privacy, updates, advanced, debug), \
             an extension's settings by id (e.g. jira-board), or the widget gallery (gallery).
             """, properties: ["screen": JSONSchema.string("What to open.")], required: ["screen"]) { input in
             let screen = (input["screen"]?.string ?? "").lowercased()
             switch screen {
             case "gallery", "widget gallery", "widgets": host.openWidgetGallery()
-            case "claude", "settings": host.openManager("claude")
-            case "usage": host.settingsTab = "claude"; host.claudeSection = "usage"; host.openManagerWindow?()
-            case "automation", "rules", "commands", "hooks", "agents", "skills":
-                host.settingsTab = "automation"
+            case "claude": host.openManager("claude")
+            case "settings": host.settingsPage = .general; host.openManagerWindow?()
+            case "automation", "rules", "commands", "hooks", "actions", "skills":
+                host.settingsPage = .automation
                 host.automationSection = screen == "automation" ? "rules" : screen
                 host.openManagerWindow?()
-            case "persona", "debug": host.settingsTab = screen; host.openManagerWindow?()
             case "plugins": host.openManager(nil)
-            case "marketplace": host.openManager("marketplace")
             default:
+                if let page = SettingsDestination(rawValue: screen) {
+                    host.settingsPage = page
+                    host.openManagerWindow?()
+                    return "opened"
+                }
                 guard let item = host.extensions.first(where: { $0.id == screen || $0.name.lowercased() == screen }) else {
                     throw ToolError("Nothing called “\(screen)” to open.")
                 }

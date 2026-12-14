@@ -272,31 +272,46 @@ final class NotesExtension: DashExtension {
 
 private struct NotesSettings: View {
     let notes: NotesExtension
+    @State private var exporting = false
+    @State private var templates = false
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Vault") {
-                    Text(notes.store.vault.path(percentEncoded: false)).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                }
-                HStack {
-                    Button("Choose Folder…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = true
-                        panel.canChooseFiles = false
-                        panel.canCreateDirectories = true
-                        panel.prompt = "Use as Vault"
-                        if panel.runModal() == .OK, let url = panel.url { notes.setVault(url) }
-                    }
-                    Button("Show in Finder") { NSWorkspace.shared.open(notes.store.vault) }
-                    Spacer()
+        SettingsPage("Notes", "Where notes are kept: plain Markdown files you can open anywhere.") {
+            SettingsGroup("Storage", footer: "Plain Markdown files, so a sync plugin (git) or any editor can use them. Link notes with [[Title]].") {
+                SettingsRow("Stored in", (notes.store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath) {
                     Text("\(notes.store.notes.count) notes").foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("Vault")
-            } footer: {
-                Text("Plain Markdown files, so a sync plugin (git) or any editor can use them. Link notes with [[Title]].")
+                SettingsRow("Vault", "The folder Dash reads and writes notes in.") {
+                    HStack(spacing: 8) {
+                        Button("Show in Finder") { NSWorkspace.shared.open(notes.store.vault) }
+                        Button("Choose Folder…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseDirectories = true
+                            panel.canChooseFiles = false
+                            panel.canCreateDirectories = true
+                            panel.prompt = "Use as Vault"
+                            if panel.runModal() == .OK, let url = panel.url { notes.setVault(url) }
+                        }
+                    }
+                }
+                SettingsRow("Export as PDF", "Choose individual notes or export your entire vault.") {
+                    Button("Export…") { exporting = true }.disabled(notes.store.notes.isEmpty)
+                }
             }
+            SettingsGroup("Dashii and notes", spark: true) {
+                TaskDefaultsRow(owner: notes.id, task: NotesExtension.assistTask)
+                SettingsRow("Prompt templates", "Customise summaries, writing suggestions and action items.") {
+                    Button("Manage…") { templates = true }
+                }
+            }
+        }
+        .sheet(isPresented: $exporting) { NoteExportSheet(store: notes.store, current: nil) }
+        .sheet(isPresented: $templates) {
+            VStack {
+                AISettingsView(scope: .extension(notes.id), tasks: notes.aiTasks)
+                Button("Done") { templates = false }.keyboardShortcut(.defaultAction).padding()
+            }
+            .frame(width: 640, height: 580)
         }
     }
 }

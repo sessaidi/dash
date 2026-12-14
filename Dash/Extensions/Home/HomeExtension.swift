@@ -164,22 +164,35 @@ private struct HomeSettings: View {
     @Bindable var home: HomeExtension
 
     var body: some View {
-        Form {
-            Section {
-                TextField("Name", text: $home.userName, prompt: Text("How Dashii greets you"))
-                TextField("Role", text: $home.role, prompt: Text("e.g. backend engineer on the payments team"))
-                TextField("Focus", text: $home.focus, prompt: Text("e.g. the checkout migration, on-call this week"), axis: .vertical)
-                    .lineLimit(1...3)
-            } header: {
-                Text("About you")
-            } footer: {
-                Text("Used in the greeting, the daily brief, and Dashii's instructions in every conversation.")
+        SettingsPage("Home", "The page Dash opens on: what it shows, and what Dashii prepares for it.") {
+            SettingsGroup("About you", footer: "Used in the greeting, the daily brief, and Dashii's instructions in every conversation.") {
+                SettingsRow("Name") {
+                    TextField("Name", text: $home.userName, prompt: Text("How Dashii greets you"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 280)
+                }
+                SettingsRow("Role") {
+                    TextField("Role", text: $home.role, prompt: Text("e.g. backend engineer on the payments team"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 280)
+                }
+                SettingsRow("Focus") {
+                    TextField("Focus", text: $home.focus, prompt: Text("e.g. the checkout migration, on-call this week"), axis: .vertical)
+                        .lineLimit(1...3)
+                        .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 280)
+                }
             }
-            Section("Home page") {
-                Toggle("Suggestions from your plugins and activity", isOn: $home.showsSuggestions)
-                Toggle("Daily brief from Dashii", isOn: $home.showsBrief)
-                Toggle("Write the brief automatically each morning", isOn: $home.autoBrief)
-                    .disabled(!home.showsBrief)
+            SettingsGroup("Opening") {
+                SettingsRow("Show suggestions", "Short prompts under the ask bar, from your plugins and activity.") {
+                    Toggle("Suggestions from your plugins and activity", isOn: $home.showsSuggestions).labelsHidden()
+                }
+            }
+            SettingsGroup("Today's brief", spark: true) {
+                SettingsRow("Daily brief from Dashii", "Proposes the day's work from your role, your focus and your dashboard.") {
+                    Toggle("Daily brief from Dashii", isOn: $home.showsBrief).labelsHidden()
+                }
+                SettingsRow("Write it automatically each morning", "Once a day, the first time Home is shown.") {
+                    Toggle("Write the brief automatically each morning", isOn: $home.autoBrief).labelsHidden()
+                }
+                .disabled(!home.showsBrief)
             }
         }
     }

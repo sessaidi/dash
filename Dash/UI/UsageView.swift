@@ -4,13 +4,22 @@ import DashKitUI
 import SwiftData
 import SwiftUI
 
-/// Settings › Usage: what Dash's Claude requests consumed, from the calls kept in the store.
-/// Costs are the engine's estimates at API prices; on a subscription they count toward the
-/// plan's limits instead of a bill.
+/// Settings › Usage: the plan's limits, and what Dash's Dashii requests consumed, from the calls
+/// kept in the store. Costs are the engine's estimates at API prices; on a subscription they
+/// count toward the plan's limits instead of a bill.
 struct UsageView: View {
     @Environment(AppSettings.self) private var settings
     @Query(sort: \ClaudeCall.date, order: .reverse) private var allCalls: [ClaudeCall]
     @State private var days = 7
+    @State private var split = Split.source
+
+    /// What the cost chart's bars are split by.
+    enum Split: String, CaseIterable {
+        case source = "By source"
+        case model = "By model"
+    }
+
+    private var usage: ClaudeUsage { .shared }
 
     private var calls: [ClaudeCall] {
         let start = Calendar.current.startOfDay(for: Date.now.addingTimeInterval(-Double(days - 1) * 86_400))
@@ -20,45 +29,106 @@ struct UsageView: View {
     var body: some View {
         let calls = calls
         let totals = ClaudeUsage.Totals(calls)
-        Form {
-            PlanLimitsSection(executable: settings.claudeExecutable)
-            Section {
+        SettingsPage("Usage", "How much of your plan's limits is used, and what Dashii's requests cost.") {
+            SettingsGroup("Plan limits", spark: true, footer: "Checking your limits doesn’t use any of your plan.", accessory: {
+                HStack {
+                    if let plan = usage.auth?.subscriptionType {
+                        Text("\(plan.capitalized) plan").font(.callout).foregroundStyle(.secondary)
+                    }
+                    if usage.isReadingLimits, usage.limits != nil { ProgressView().controlSize(.small) }
+                    Button("Refresh Limits") { Task { await usage.refreshLimits(executable: settings.claudeExecutable) } }
+                        .disabled(usage.isReadingLimits)
+                }
+            }) {
+                if let meters = usage.limits?.meters, !meters.isEmpty {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(meters.enumerated()), id: \.element.title) { index, meter in
+                            if index > 0 { Divider().padding(.horizontal, 14) }
+                            PlanMeterRow(meter: meter).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } else if usage.isReadingLimits {
+                    HStack { ProgressView().controlSize(.small); Text("Reading /usage…").foregroundStyle(.secondary) }
+                } else if let error = usage.limitsError {
+                    Text(error).foregroundStyle(.secondary).font(.callout)
+                } else {
+                    Text("No limits reported yet.").foregroundStyle(.secondary)
+                }
+            }
+            .task {
+                guard !DashDefaults.isTesting else { return }
+                if usage.refreshedAt == nil { await usage.refresh(executable: settings.claudeExecutable) }
+                if usage.limits == nil { await usage.refreshLimits(executable: settings.claudeExecutable) }
+            }
+
+            SettingsGroup("Spend", spark: true,
+                          footer: "Dash records requests from chat, agents and plugin tasks. These estimates use API prices. On a subscription they count toward your plan’s limits instead of a bill.", accessory: {
                 Picker("Period", selection: $days) {
                     Text("Today").tag(1)
                     Text("7 days").tag(7)
                     Text("30 days").tag(30)
                     Text("90 days").tag(90)
                 }
-                .pickerStyle(.segmented)
-                HStack(spacing: 24) {
-                    MetricView(totals.costUSD.formatted(.currency(code: "USD")), label: "Estimated cost")
-                    MetricView(totals.calls.formatted(), label: "Requests")
-                    MetricView(tokens(totals.inputTokens + totals.outputTokens), label: "Tokens")
-                    MetricView(totals.calls == 0 ? "—" : (totals.costUSD / Double(totals.calls)).formatted(.currency(code: "USD")),
-                               label: "Per request")
-                    MetricView(totals.errors.formatted(), label: "Failed", tone: totals.errors > 0 ? .warning : .neutral)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }) {
+                HStack(spacing: 0) {
+                    Metric(title: "Estimated cost", value: totals.costUSD.formatted(.currency(code: "USD")))
+                    Divider().padding(.horizontal, 14)
+                    Metric(title: "Requests", value: totals.calls.formatted())
+                    Divider().padding(.horizontal, 14)
+                    Metric(title: "Tokens", value: tokens(totals.inputTokens + totals.outputTokens))
+                    Divider().padding(.horizontal, 14)
+                    Metric(title: "Per request", value: totals.calls == 0 ? "—" : (totals.costUSD / Double(totals.calls)).formatted(.currency(code: "USD")))
+                    Divider().padding(.horizontal, 14)
+                    Metric(title: "Failed", value: totals.errors.formatted(), tone: totals.errors > 0 ? .warning : .neutral)
                 }
-            } header: {
-                Text("Dash's requests")
-            } footer: {
-                Text("Every Dashii request Dash makes (chat, PR reviews, plugin tasks), kept in Dash's database. Costs are the engine's estimates at API prices; on a Dashii subscription they count toward your plan's limits rather than a bill. Agents run their own Dashii sessions and aren't included.")
+                if calls.isEmpty {
+                    Text("No Dashii requests in this period.").foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(split == .source ? "Estimated cost per day, by source" : "Estimated cost per day, by model")
+                                .font(.callout.weight(.semibold))
+                            Spacer()
+                            Picker("Split", selection: $split) {
+                                ForEach(Split.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                        Chart(daily(calls), id: \.id) { point in
+                            BarMark(x: .value("Day", point.day, unit: .day), y: .value("Cost", point.cost))
+                                .foregroundStyle(by: .value(split == .source ? "Source" : "Model", point.group))
+                        }
+                        .chartYAxis { AxisMarks { value in
+                            AxisGridLine()
+                            AxisValueLabel { if let cost = value.as(Double.self) { Text(cost.formatted(.currency(code: "USD"))) } }
+                        } }
+                        .frame(height: 200)
+                    }
+                }
             }
 
-            if calls.isEmpty {
-                Section { Text("No Dashii requests in this period.").foregroundStyle(.secondary) }
-            } else {
-                Section("Cost per day, by model") {
-                    Chart(daily(calls), id: \.id) { point in
-                        BarMark(x: .value("Day", point.day, unit: .day), y: .value("Cost", point.cost))
-                            .foregroundStyle(by: .value("Model", point.model))
+            if let report = usage.report {
+                ForEach(report.windows, id: \.label) { window in
+                    SettingsGroup("Engine usage · \(window.label)", footer: "Approximate shares for sessions on this Mac.") {
+                        if let requests = window.requests { SettingsRow("Requests") { Text(requests.formatted()) } }
+                        if let sessions = window.sessions { SettingsRow("Sessions") { Text(sessions.formatted()) } }
+                        ForEach(window.tips, id: \.text) { tip in
+                            SettingsRow(tip.text) { Text("\(tip.percent)%") }
+                        }
+                        ForEach(window.top.keys.sorted(), id: \.self) { category in
+                            SettingsRow("Top \(category)") {
+                                Text(window.top[category]?.map { "\($0.text) \($0.percent)%" }.joined(separator: ", ") ?? "")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .chartYAxis { AxisMarks { value in
-                        AxisGridLine()
-                        AxisValueLabel { if let cost = value.as(Double.self) { Text(cost.formatted(.currency(code: "USD"))) } }
-                    } }
-                    .frame(height: 200)
                 }
-                Section("Tokens per day") {
+            }
+            if !calls.isEmpty {
+                SettingsGroup("Tokens per day") {
                     Chart(dailyTokens(calls), id: \.id) { point in
                         LineMark(x: .value("Day", point.day, unit: .day), y: .value("Tokens", point.tokens))
                             .foregroundStyle(by: .value("Kind", point.kind))
@@ -68,7 +138,7 @@ struct UsageView: View {
                 }
                 breakdown("By source", groups: Dictionary(grouping: calls, by: \.sourceLabel))
                 breakdown("By model", groups: Dictionary(grouping: calls) { DashiiModel(rawValue: $0.model)?.displayName ?? $0.model })
-                Section("Recent requests") {
+                SettingsGroup("Recent requests") {
                     ForEach(calls.prefix(25)) { call in
                         HStack(alignment: .firstTextBaseline) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -88,13 +158,12 @@ struct UsageView: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func breakdown(_ title: String, groups: [String: [ClaudeCall]]) -> some View {
         let rows = groups.map { (name: $0.key, totals: ClaudeUsage.Totals($0.value)) }.sorted { $0.totals.costUSD > $1.totals.costUSD }
         let total = max(rows.reduce(0) { $0 + $1.totals.costUSD }, 0.000_001)
-        return Section(title) {
+        return SettingsGroup(title) {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow {
                     Text(""); Text("Requests"); Text("Tokens in / out"); Text("Cost"); Text("Share")
@@ -116,10 +185,30 @@ struct UsageView: View {
 
     private func tokens(_ count: Int) -> String { count.formatted(.number.notation(.compactName)) }
 
+    /// A labelled number in the spend card's row of totals.
+    private struct Metric: View {
+        let title: String
+        let value: String
+        var tone: Tone = .neutral
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value)
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(tone == .neutral ? Color.primary : tone.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private struct DailyCost: Identifiable {
-        var id: String { "\(day.timeIntervalSince1970)-\(model)" }
+        var id: String { "\(day.timeIntervalSince1970)-\(group)" }
         let day: Date
-        let model: String
+        /// A source ("Chat", "Pull Requests", "Widget") or a model, per the chart's split.
+        let group: String
         let cost: Double
     }
 
@@ -132,9 +221,17 @@ struct UsageView: View {
 
     private func daily(_ calls: [ClaudeCall]) -> [DailyCost] {
         let calendar = Calendar.current
-        let grouped = Dictionary(grouping: calls) { DayModel(day: calendar.startOfDay(for: $0.date), model: DashiiModel(rawValue: $0.model)?.displayName ?? $0.model) }
-        return grouped.map { DailyCost(day: $0.key.day, model: $0.key.model, cost: $0.value.reduce(0) { $0 + $1.costUSD }) }
+        let grouped = Dictionary(grouping: calls) { call in
+            DayGroup(day: calendar.startOfDay(for: call.date), group: split == .source ? Self.source(of: call) : DashiiModel(rawValue: call.model)?.displayName ?? call.model)
+        }
+        return grouped.map { DailyCost(day: $0.key.day, group: $0.key.group, cost: $0.value.reduce(0) { $0 + $1.costUSD }) }
             .sorted { $0.day < $1.day }
+    }
+
+    /// Who made the call, without the task ("Pull Requests" for "extension.pull-requests/review"),
+    /// so the chart keeps a handful of series.
+    private static func source(of call: ClaudeCall) -> String {
+        ClaudeCall.label(String(call.source.split(separator: "/", maxSplits: 1).first ?? Substring(call.source)))
     }
 
     private func dailyTokens(_ calls: [ClaudeCall]) -> [DailyTokens] {
@@ -147,8 +244,8 @@ struct UsageView: View {
         .sorted { $0.day < $1.day }
     }
 
-    private struct DayModel: Hashable {
+    private struct DayGroup: Hashable {
         let day: Date
-        let model: String
+        let group: String
     }
 }

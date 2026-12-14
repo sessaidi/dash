@@ -313,57 +313,60 @@ struct KnowledgeSettings: View {
     @Bindable var knowledge: KnowledgeExtension
 
     var body: some View {
-        Form {
-            Section {
+        SettingsPage("Knowledge", "The map of your code, services and decisions that Dashii and agents search before they answer.") {
+            SettingsGroup("Repositories", footer: "Indexed on this Mac: Swift, Go, TypeScript/JavaScript, Python, Rust, Kotlin and Java. Nothing leaves it except what Dashii reads below.") {
                 if knowledge.repositories.isEmpty { Text("No repositories yet.").foregroundStyle(.secondary) }
                 ForEach(knowledge.repositories, id: \.self) { path in
-                    HStack {
-                        if let remote = KnowledgeExtension.remote(at: path) {
-                            Label(remote.slug, systemImage: "cloud")
-                            Text(remote.provider == .github ? "GitHub, no checkout" : "GitLab, no checkout").font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Label((path as NSString).lastPathComponent, systemImage: "shippingbox")
-                            Text((path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        Button("Remove", systemImage: "minus.circle") { knowledge.removeRepository(path) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    repositoryRow(path)
+                }
+                HStack {
+                    Button("Add Repository…", systemImage: "plus") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.allowsMultipleSelection = true
+                        panel.prompt = "Index"
+                        if panel.runModal() == .OK { panel.urls.forEach(knowledge.addRepository) }
+                    }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                    if !knowledge.repositories.isEmpty {
+                        Text("\(knowledge.repositories.count) indexed").foregroundStyle(.secondary)
                     }
                 }
-                Button("Add Repository…", systemImage: "plus") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseDirectories = true
-                    panel.canChooseFiles = false
-                    panel.allowsMultipleSelection = true
-                    panel.prompt = "Index"
-                    if panel.runModal() == .OK { panel.urls.forEach(knowledge.addRepository) }
-                }
-                Stepper("Re-index changed files every \(knowledge.refreshMinutes) min", value: $knowledge.refreshMinutes, in: 5...240, step: 5)
-                Toggle("Read git history (authors, files changed together, tickets in commits)", isOn: $knowledge.readHistory)
-                Toggle(isOn: $knowledge.followWatched) {
-                    Text("Index the repositories GitHub and GitLab watch")
-                    Text("The ones picked in those integrations' settings: a local checkout if you have one, else read through the integration without cloning.")
-                }
-            } header: {
-                Text("Repositories")
-            } footer: {
-                Text("Indexed on this Mac: Swift, Go, TypeScript/JavaScript, Python, Rust, Kotlin and Java. Nothing leaves it except what Dashii reads below.")
             }
-            Section {
-                Toggle("Let Dashii study the code in the background", isOn: $knowledge.understand)
-                Stepper("\(knowledge.understandBudget) directories per pass", value: $knowledge.understandBudget, in: 1...30)
-                    .disabled(!knowledge.understand)
-                Stepper("A pass every \(knowledge.understandHours) h", value: $knowledge.understandHours, in: 1...48)
-                    .disabled(!knowledge.understand)
-            } header: {
-                Text("Understanding")
-            } footer: {
-                Text("Dashii reads one directory at a time (declarations, imports, README) and notes what it's for, changed and larger directories first. Model and effort: the AI tab.")
+            SettingsGroup("Indexing") {
+                SettingsRow("Re-index changed files") {
+                    Stepper(value: $knowledge.refreshMinutes, in: 5...240, step: 5) { Text("Every \(knowledge.refreshMinutes) min") }
+                }
+                SettingsRow("Read git history", "Authors, files changed together, tickets in commits.") {
+                    Toggle("Read git history", isOn: $knowledge.readHistory).labelsHidden()
+                }
+                SettingsRow("Index the repositories GitHub and GitLab watch",
+                            "The ones picked in those integrations' settings: a local checkout if you have one, else read through the integration without cloning.") {
+                    Toggle("Index the repositories GitHub and GitLab watch", isOn: $knowledge.followWatched).labelsHidden()
+                }
             }
-            Section {
+            SettingsGroup("Understanding", spark: true,
+                          footer: "Dashii reads one directory at a time (declarations, imports, README) and notes what it's for, changed and larger directories first.") {
+                TaskDefaultsRow(owner: knowledge.id, task: KnowledgeExtension.understandTask)
+                SettingsRow("Let Dashii study the code in the background") {
+                    Toggle("Let Dashii study the code in the background", isOn: $knowledge.understand).labelsHidden()
+                }
+                SettingsRow("Directories per pass") {
+                    Stepper(value: $knowledge.understandBudget, in: 1...30) { Text("\(knowledge.understandBudget)") }
+                }
+                .disabled(!knowledge.understand)
+                SettingsRow("A pass every") {
+                    Stepper(value: $knowledge.understandHours, in: 1...48) { Text("\(knowledge.understandHours) h") }
+                }
+                .disabled(!knowledge.understand)
+            }
+            SettingsGroup("Index") {
                 if !knowledge.counts.isEmpty {
-                    Text(knowledge.counts.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                    SettingsRow("In the graph", knowledge.counts.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: " · ")) {
+                        EmptyView()
+                    }
                 }
                 HStack {
                     if let error = knowledge.lastError {
@@ -380,7 +383,30 @@ struct KnowledgeSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
+    }
+
+    /// A repository: its initial in a badge, its name and where it's read from, and a way to remove it.
+    private func repositoryRow(_ path: String) -> some View {
+        let remote = KnowledgeExtension.remote(at: path)
+        let name = remote?.slug ?? (path as NSString).lastPathComponent
+        let initial = (name as NSString).lastPathComponent.prefix(1).uppercased()
+        return HStack(spacing: 10) {
+            Text(initial)
+                .font(.caption.weight(.semibold))
+                .frame(width: 24, height: 24)
+                .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).lineLimit(1).truncationMode(.middle)
+                if let remote {
+                    Text(remote.provider == .github ? "GitHub, no checkout" : "GitLab, no checkout").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text((path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button("Remove", systemImage: "minus.circle") { knowledge.removeRepository(path) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+        }
     }
 }
 

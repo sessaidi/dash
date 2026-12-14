@@ -118,7 +118,7 @@ private struct Overview: View {
                 Section("Used by") {
                     if users.isEmpty { Text("No feature uses this integration yet.").foregroundStyle(.secondary) }
                     ForEach(users, id: \.id) { feature in
-                        Button { host.managerSelection = feature.id } label: {
+                        Button { host.showExtension(feature) } label: {
                             ItemRow(feature.name, subtitle: feature.requires.contains(item.id) ? "requires it" : "uses it when connected",
                                     leading: { Image(systemName: feature.systemImage).frame(width: 20) },
                                     trailing: { Image(systemName: "chevron.right").foregroundStyle(.tertiary) })
@@ -187,7 +187,7 @@ private struct Overview: View {
                     // An integration or a feature: either can be required.
                     let installed = host.extensions.first { $0.id == id }
                     let integration = host.integration(id)
-                    Button { host.managerSelection = id } label: {
+                    Button { if let installed { host.showExtension(installed) } } label: {
                         ItemRow(installed?.name ?? id,
                                 leading: { Image(systemName: installed?.systemImage ?? "questionmark.square").frame(width: 20) },
                                 trailing: {

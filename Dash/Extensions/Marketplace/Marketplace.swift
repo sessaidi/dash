@@ -487,15 +487,236 @@ final class MarketplaceFeature: DashExtension {
     }
 }
 
+/// Settings › Marketplace: what the sources offer, as updates, plugins not installed yet and
+/// installed ones, with search and kind filters, then the sources themselves. A plugin listed
+/// by several sources is one row (the source it was installed from, else the newest version);
+/// the other sources' copies are offered from its context menu.
 private struct MarketplaceView: View {
     @Bindable var marketplace: MarketplaceFeature
+    @Environment(ExtensionHost.self) private var host
     @State private var error: String?
+    /// The plugin id being installed, or "all" while Update All runs.
     @State private var working: String?
     @State private var adding: AddRegistrySheet.Kind?
     /// A plugin whose requirements are missing, waiting for the user's decision before installing.
     @State private var needs: PendingInstall?
     /// The entry whose page is open.
     @State private var details: PendingInstall?
+    @State private var removal: RegistryIndex.Entry?
+    @State private var search = ""
+    @State private var filter = Filter.all
+    @State private var newSource = ""
+
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "All", integrations = "Integrations", features = "Features", installed = "Installed", updates = "Updates"
+        var id: String { rawValue }
+    }
+
+    private enum Style { case update, available, installed }
+
+    /// The rows each group shows (search applied, kind filter not yet) and the chips' counts.
+    private struct Groups {
+        var updates: [PendingInstall] = []
+        var available: [PendingInstall] = []
+        var installed: [PendingInstall] = []
+        var counts: [Filter: Int] = [:]
+    }
+
+    var body: some View {
+        let all = listings
+        let grouped = groups(all)
+        SettingsPage("Marketplace", "Integrations and features you can add to Dash from your sources. Each download is checked against its source before it installs, and new plugins arrive turned off.") {
+            VStack(alignment: .leading, spacing: 10) {
+                searchField
+                chips(grouped.counts)
+            }
+            if marketplace.needsRelaunch {
+                SettingsGroup("Relaunch") {
+                    SettingsRow("A loaded plugin was updated or removed", "Relaunch Dash to finish.") {
+                        Button("Relaunch Now") { marketplace.relaunch() }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            if let error {
+                SettingsGroup("Couldn't finish") {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(error).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Dismiss", systemImage: "xmark") { self.error = nil }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+            }
+            plugins(grouped, all: all)
+            sources
+        }
+        .sheet(item: $adding) { kind in AddRegistrySheet(kind: kind) { marketplace.add($0) } }
+        .sheet(item: $needs) { pending in DependenciesSheet(marketplace: marketplace, entry: pending.entry, registry: pending.registry) }
+        .sheet(item: $details) { pending in
+            PluginDetailSheet(marketplace: marketplace, entry: pending.entry, registry: pending.registry, onRemove: {
+                details = nil
+                removal = pending.entry
+            }) {
+                details = nil
+                install(pending)
+            }
+        }
+        .confirmationDialog("Remove \(removal?.name ?? "this plugin")?", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { entry in
+            Button("Remove", role: .destructive) { remove(entry) }
+        } message: { _ in
+            Text("Its tools, widgets and background work will stop. Relaunch Dash to finish removing the plugin.")
+        }
+    }
+
+    // MARK: Data
+
+    /// Every source's entries, sources in the order they're listed.
+    private var listings: [PendingInstall] {
+        let order = marketplace.registries.map(\.label)
+        func rank(_ label: String) -> Int { order.firstIndex(of: label) ?? order.count }
+        return marketplace.catalogs.keys.sorted { (rank($0), $0) < (rank($1), $1) }
+            .flatMap { label in marketplace.catalogs[label]?.index.extensions.map { PendingInstall(entry: $0, registry: label) } ?? [] }
+    }
+
+    private static func isNewer(_ version: String, than other: String) -> Bool {
+        version.compare(other, options: .numeric) == .orderedDescending
+    }
+
+    private func isPresent(_ entry: RegistryIndex.Entry) -> Bool {
+        entry.builtIn == true || marketplace.isPresent(entry.id)
+    }
+
+    private func matches(_ listing: PendingInstall) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return true }
+        let entry = listing.entry
+        let label = marketplace.catalogs[listing.registry]?.index.label(of: entry) ?? ""
+        return [entry.name, entry.id, entry.description ?? "", entry.author?.name ?? "", label].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    /// One listing per plugin: the source it was installed from when that source lists it,
+    /// otherwise the newest version (the first source on a tie).
+    private func unique(_ listings: [PendingInstall]) -> [PendingInstall] {
+        var chosen: [String: PendingInstall] = [:]
+        var order: [String] = []
+        for listing in listings {
+            let id = listing.entry.id
+            guard let current = chosen[id] else {
+                chosen[id] = listing
+                order.append(id)
+                continue
+            }
+            let source = marketplace.installed(id)?.registry
+            if current.registry == source { continue }
+            if listing.registry == source || Self.isNewer(listing.entry.version, than: current.entry.version) { chosen[id] = listing }
+        }
+        return order.compactMap { chosen[$0] }
+    }
+
+    /// Updating must not silently switch registries when two publish the same plugin id.
+    private func hasUpdate(_ listing: PendingInstall) -> Bool {
+        let entry = listing.entry
+        guard entry.builtIn != true, entry.plugin != nil, let installed = marketplace.installed(entry.id),
+              installed.registry == listing.registry else { return false }
+        return Self.isNewer(entry.version, than: installed.version)
+    }
+
+    private func groups(_ all: [PendingInstall]) -> Groups {
+        let plugins = unique(all.filter(matches))
+        var groups = Groups()
+        groups.installed = plugins.filter { isPresent($0.entry) }
+        groups.available = plugins.filter { !isPresent($0.entry) }
+        groups.updates = groups.installed.filter(hasUpdate)
+        groups.counts = [
+            .all: plugins.count,
+            .integrations: plugins.filter { $0.entry.kind == .integration }.count,
+            .features: plugins.filter { $0.entry.kind != .integration }.count,
+            .installed: groups.installed.count,
+            .updates: groups.updates.count,
+        ]
+        return groups
+    }
+
+    /// A group's rows under the selected chip; empty when the chip hides that group.
+    private func shown(_ items: [PendingInstall], under filters: Set<Filter>) -> [PendingInstall] {
+        guard filters.contains(filter) else { return [] }
+        switch filter {
+        case .integrations: return items.filter { $0.entry.kind == .integration }
+        case .features: return items.filter { $0.entry.kind != .integration }
+        default: return items
+        }
+    }
+
+    /// Other sources' copies of a plugin, each installable from the row's context menu.
+    private func alternatives(to listing: PendingInstall, in all: [PendingInstall]) -> [PendingInstall] {
+        all.filter { $0.entry.id == listing.entry.id && $0.registry != listing.registry && $0.entry.plugin != nil && $0.entry.builtIn != true }
+    }
+
+    /// The loaded integrations and features a plugin added (integrations first).
+    private func extensions(of entry: RegistryIndex.Entry) -> [any DashExtension] {
+        // Only act on what the running bundle actually provided, not a newer catalog's claims.
+        if ExtensionHost.builtInIDs.contains(entry.id) {
+            return host.extensions.filter { $0.id == entry.id }
+        }
+        guard let record = host.plugins.first(where: { $0.id == entry.id }), case .loaded(let ids) = record.state else { return [] }
+        let items = host.extensions.filter { ids.contains($0.id) }
+        return items.filter { $0.layer == .integration } + items.filter { $0.layer != .integration }
+    }
+
+    private func name(of id: String) -> String {
+        host.extensions.first { $0.id == id }?.name
+            ?? marketplace.catalogs.values.lazy.compactMap { $0.index.extensions.first { $0.id == id }?.name }.first
+            ?? id
+    }
+
+    /// "by Dash · requires Atlassian", plus the source when there are several.
+    private func meta(_ listing: PendingInstall) -> String {
+        var parts: [String] = []
+        if let author = listing.entry.author?.name, !author.isEmpty { parts.append("by \(author)") }
+        let requires = (listing.entry.requires ?? []).map(name(of:))
+        if !requires.isEmpty { parts.append("requires \(ListFormatter.localizedString(byJoining: requires))") }
+        if marketplace.catalogs.count > 1 { parts.append("from \((listing.registry as NSString).abbreviatingWithTildeInPath)") }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: Actions
+
+    private func install(_ listing: PendingInstall) {
+        working = listing.entry.id
+        error = nil
+        Task {
+            do {
+                // Missing requirements: ask first, install nothing yet.
+                if !marketplace.missingDependencies(of: listing.entry).isEmpty {
+                    needs = listing
+                } else {
+                    try await marketplace.install(listing.entry, from: listing.registry)
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            working = nil
+        }
+    }
+
+    /// Installs each update in turn; one that fails (a new requirement, a bad download) doesn't stop the others.
+    private func updateAll(_ updates: [PendingInstall]) {
+        working = "all"
+        error = nil
+        Task {
+            var problems: [String] = []
+            for listing in updates {
+                do { try await marketplace.install(listing.entry, from: listing.registry) } catch { problems.append(error.localizedDescription) }
+            }
+            error = problems.isEmpty ? nil : problems.joined(separator: "\n")
+            working = nil
+        }
+    }
+
+    private func remove(_ entry: RegistryIndex.Entry) {
+        do { try marketplace.uninstall(entry.id) } catch { self.error = error.localizedDescription }
+    }
 
     private func chooseFolder() {
         let panel = NSOpenPanel()
@@ -506,160 +727,324 @@ private struct MarketplaceView: View {
         if panel.runModal() == .OK, let url = panel.url { marketplace.add(.local(url)) }
     }
 
-    var body: some View {
-        Form {
-            Section {
-                ForEach(marketplace.registries, id: \.self) { registry in
-                    HStack {
-                        Image(systemName: registry.systemImage).foregroundStyle(.tint).frame(width: 18)
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 6) {
-                                Text(registry.label).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                                if registry.line == MarketplaceFeature.defaultRegistry { Badge("Default", tone: .info) }
-                            }
-                            if let error = marketplace.errors[registry.label] {
-                                Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
-                            } else if let catalog = marketplace.catalogs[registry.label] {
-                                Text("\(registry.kind) · \(catalog.index.extensions.count) plugins").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Text(registry.kind).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Button("Remove", systemImage: "minus.circle") { marketplace.remove(registry) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    }
-                }
-                HStack {
-                    Menu("Add Registry", systemImage: "plus") {
-                        Button("GitHub Repository…", systemImage: "chevron.left.forwardslash.chevron.right") { adding = .github }
-                        Button("GitLab Project…", systemImage: "chevron.left.forwardslash.chevron.right") { adding = .gitlab }
-                        Button("Local Folder…", systemImage: "folder") { chooseFolder() }
-                        Button("registry.json URL…", systemImage: "link") { adding = .url }
-                        if !marketplace.registries.contains(where: { $0.line == MarketplaceFeature.defaultRegistry }) {
-                            Divider()
-                            Button("Dash Default Registry") { marketplace.add(.github(repo: MarketplaceFeature.defaultRegistry, ref: "HEAD")) }
-                        }
-                    }
-                    .fixedSize()
-                    if marketplace.isLoading { ProgressView().controlSize(.small) }
-                    Spacer()
-                    Button("Refresh") { Task { await marketplace.refresh() } }
-                }
-            } header: {
-                Text("Registries")
-            } footer: {
-                Text("A registry is a repository or folder with a registry.json and plugin zips. Private GitHub or GitLab ones use your GitHub or GitLab integration.")
+    private var typedSource: MarketplaceFeature.Registry? { MarketplaceFeature.Registry.parse(newSource) }
+
+    private func addTypedSource() {
+        guard let registry = typedSource else { return }
+        marketplace.add(registry)
+        newSource = ""
+    }
+
+    // MARK: Search and filters
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search plugins", text: $search).textFieldStyle(.plain)
+            if !search.isEmpty {
+                Button("Clear", systemImage: "xmark.circle.fill") { search = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
             }
-            if marketplace.needsRelaunch {
-                Section {
-                    HStack {
-                        Label("A loaded plugin was updated or removed. Relaunch Dash to finish.", systemImage: "arrow.clockwise.circle")
-                        Spacer()
-                        Button("Relaunch Now") { marketplace.relaunch() }.buttonStyle(.borderedProminent)
-                    }
-                }
-            }
-            ForEach(marketplace.errors.sorted(by: { $0.key < $1.key }), id: \.key) { label, message in
-                Text("\(label): \(message)").foregroundStyle(.red).font(.callout)
-            }
-            ForEach(marketplace.catalogs.keys.sorted(), id: \.self) { label in
-                if let catalog = marketplace.catalogs[label] {
-                    Section {
-                        ForEach(catalog.index.extensions) { entry in row(entry, label: label) }
-                    } header: {
-                        HStack(spacing: 6) {
-                            Text("\(catalog.index.name) · \(label) @ \(catalog.commit.prefix(7))")
-                            if let source = catalog.index.label { Badge(source, tone: MarketplaceFeature.tone(ofLabel: source)) }
-                        }
-                    }
-                }
-            }
-            if let error { Text(error).foregroundStyle(.red) }
         }
-        .sheet(item: $adding) { kind in AddRegistrySheet(kind: kind) { marketplace.add($0) } }
-        .sheet(item: $needs) { pending in DependenciesSheet(marketplace: marketplace, entry: pending.entry, registry: pending.registry) }
-        .sheet(item: $details) { pending in
-            PluginDetailSheet(marketplace: marketplace, entry: pending.entry, registry: pending.registry) {
-                details = nil
-                if !marketplace.missingDependencies(of: pending.entry).isEmpty { needs = pending } else {
-                    Task { try? await marketplace.install(pending.entry, from: pending.registry) }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.background, in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+    }
+
+    private func chips(_ counts: [Filter: Int]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(Filter.allCases.filter { $0 != .updates || counts[.updates, default: 0] > 0 || filter == .updates }) { item in
+                let selected = filter == item
+                Button { filter = item } label: {
+                    HStack(spacing: 4) {
+                        Text(item.rawValue)
+                        Text("\(counts[item, default: 0])").monospacedDigit().foregroundStyle(selected ? Color.accentColor : .secondary)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .capsule)
+                    .overlay(Capsule().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.3)))
+                    .contentShape(.capsule)
                 }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: Plugins
+
+    @ViewBuilder
+    private func plugins(_ groups: Groups, all: [PendingInstall]) -> some View {
+        let updates = shown(groups.updates, under: [.all, .integrations, .features, .installed, .updates])
+        let available = shown(groups.available, under: [.all, .integrations, .features])
+        let installed = shown(groups.installed, under: [.all, .integrations, .features, .installed])
+        if marketplace.catalogs.isEmpty {
+            SettingsGroup("Plugins") {
+                if marketplace.isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Reading your sources…").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("No plugins to show. Add a source below, or check its error.").foregroundStyle(.secondary)
+                }
+            }
+        } else if updates.isEmpty && available.isEmpty && installed.isEmpty {
+            SettingsGroup("Plugins") {
+                Text(emptyMessage).foregroundStyle(.secondary)
+            }
+        }
+        if !updates.isEmpty {
+            SettingsGroup("Updates", accessory: {
+                Text("\(updates.count) available").font(.callout).foregroundStyle(.secondary)
+                if updates.count > 1 { Button("Update All") { updateAll(updates) }.disabled(working != nil) }
+            }) {
+                ForEach(updates) { row($0, .update, all: all) }
+            }
+        }
+        if !available.isEmpty {
+            SettingsGroup("Available") {
+                ForEach(available) { row($0, .available, all: all) }
+            }
+        }
+        if !installed.isEmpty {
+            SettingsGroup("Installed", footer: "New plugins arrive turned off: turn them on here, then connect or set them up in Integrations and Features. Right-click one to remove it.") {
+                ForEach(installed) { row($0, .installed, all: all) }
             }
         }
     }
 
-    private func iconButton(_ title: String, _ symbol: String, tint: Color = .secondary, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(tint).frame(width: 28, height: 28).contentShape(.rect)
+    private var emptyMessage: String {
+        if !search.trimmingCharacters(in: .whitespaces).isEmpty { return "No plugins match “\(search)”." }
+        switch filter {
+        case .updates: return "Everything installed is up to date."
+        case .installed: return "Nothing from your sources is installed yet."
+        default: return "Your sources don't list any \(filter == .all ? "plugins" : filter.rawValue.lowercased())."
         }
-        .buttonStyle(.borderless)
-        .help(title)
-        .accessibilityLabel(title)
     }
 
-    private func row(_ entry: RegistryIndex.Entry, label: String) -> some View {
-        let installed = marketplace.installed(entry.id)
-        return HStack(alignment: .top) {
-            Image(systemName: entry.icon ?? "puzzlepiece.extension").frame(width: 22)
+    private func row(_ listing: PendingInstall, _ style: Style, all: [PendingInstall]) -> some View {
+        let entry = listing.entry
+        let record = marketplace.installed(entry.id)
+        let label = marketplace.catalogs[listing.registry]?.index.label(of: entry)
+        let version = switch style {
+        case .update: "\(record?.version ?? "?") → \(entry.version)"
+        case .installed: record?.version ?? entry.version
+        case .available: entry.version
+        }
+        return HStack(spacing: 10) {
+            PluginTile(id: entry.id, name: entry.name)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(entry.name).bold()
-                    Text(entry.version).font(.caption).foregroundStyle(.secondary)
-                    if let source = marketplace.catalogs[label]?.index.label(of: entry) {
-                        Badge(source, tone: MarketplaceFeature.tone(ofLabel: source))
-                    }
+                    Text(entry.name).fontWeight(.semibold).lineLimit(1)
+                    Text(version).font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                     // Every entry is a plugin; what matters is whether it connects an account or builds on one.
-                    MarketplaceFeature.kindBadge(entry.kind)
+                    Badge(entry.kind == .integration ? "Integration" : "Feature", tone: entry.kind == .integration ? .info : .warning)
+                    if let label { Badge(label, tone: MarketplaceFeature.tone(ofLabel: label)) }
+                    if style == .update { Badge("Update", tone: .warning) }
+                    if entry.builtIn == true { Badge("Built in") }
                 }
-                if let description = entry.description { Text(description).font(.caption).foregroundStyle(.secondary) }
-                if let author = entry.author { Text("by \(author.name)").font(.caption2).foregroundStyle(.secondary) }
-                if let requires = entry.requires, !requires.isEmpty {
-                    Text("Requires \(requires.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary)
+                if let description = entry.description, !description.isEmpty {
+                    Text(description).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 }
+                let line = meta(listing)
+                if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
-            .onTapGesture { details = PendingInstall(entry: entry, registry: label) }
-            .help("Show details")
-            Spacer()
-            // Three fixed slots (details, install or update, remove) so the icons line up row to row.
-            HStack(spacing: 4) {
-                iconButton("Details", "info.circle") { details = PendingInstall(entry: entry, registry: label) }
-                if entry.builtIn == true {
-                    Image(systemName: "checkmark.seal").foregroundStyle(.secondary).frame(width: 28, height: 28).help("Built into Dash")
-                } else if working == entry.id {
-                    ProgressView().controlSize(.small).frame(width: 28, height: 28)
-                } else if installed?.version != entry.version {
-                    iconButton(installed == nil ? "Install" : "Update to \(entry.version)",
-                               installed == nil ? "arrow.down.circle" : "arrow.triangle.2.circlepath.circle", tint: .accentColor) {
-                        working = entry.id
-                        error = nil
-                        Task {
-                            do {
-                                // Missing requirements: ask first, install nothing yet.
-                                if !marketplace.missingDependencies(of: entry).isEmpty {
-                                    needs = PendingInstall(entry: entry, registry: label)
-                                } else {
-                                    try await marketplace.install(entry, from: label)
-                                }
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                            working = nil
-                        }
-                    }
+            .onTapGesture { details = listing }
+            trailing(listing, style)
+            Button("Show details for \(entry.name)", systemImage: "chevron.right") { details = listing }
+                .buttonStyle(.plain).labelStyle(.iconOnly).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .contextMenu {
+            Button("Details…") { details = listing }
+            ForEach(alternatives(to: listing, in: all), id: \.registry) { other in
+                Button("Install \(other.entry.version) from \((other.registry as NSString).abbreviatingWithTildeInPath)") { install(other) }
+            }
+            if record != nil, entry.builtIn != true {
+                Divider()
+                Button("Remove…", role: .destructive) { removal = entry }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trailing(_ listing: PendingInstall, _ style: Style) -> some View {
+        let entry = listing.entry
+        if working == entry.id || (working == "all" && style == .update) {
+            ProgressView().controlSize(.small)
+        } else {
+            switch style {
+            case .update:
+                Button("Update") { install(listing) }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).disabled(working != nil)
+            case .available:
+                if entry.plugin != nil {
+                    Button("Install") { install(listing) }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small).disabled(working != nil)
                 } else {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).frame(width: 28, height: 28).help("Installed, up to date")
+                    Text("No download").font(.caption).foregroundStyle(.secondary)
                 }
-                if installed != nil, entry.builtIn != true {
-                    iconButton("Remove", "trash", tint: .red) {
-                        do { try marketplace.uninstall(entry.id) } catch { self.error = error.localizedDescription }
-                    }
-                } else {
-                    Color.clear.frame(width: 28, height: 28)
+            case .installed:
+                installedControls(entry)
+            }
+        }
+    }
+
+    /// An installed plugin's state (its integration's connection, or what a feature still needs)
+    /// and a switch turning everything it added on or off.
+    @ViewBuilder
+    private func installedControls(_ entry: RegistryIndex.Entry) -> some View {
+        let items = extensions(of: entry)
+        if items.isEmpty {
+            Text(notLoadedReason(entry)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        } else {
+            let on = items.allSatisfy { host.isEnabled($0) }
+            if on, let state = status(of: items) {
+                HStack(spacing: 4) {
+                    StatusDot(state.tone)
+                    Text(state.title).lineLimit(1).truncationMode(.tail)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 160, alignment: .trailing)
+                .help(state.title)
+            }
+            if !items.contains(where: { $0.id == "marketplace" }) {
+                Toggle("Turned on", isOn: Binding(get: { on }, set: { value in
+                    for item in value ? items : Array(items.reversed()) { host.setEnabled(item, value) }
+                }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .help(on ? "Turn off" : "Turn on")
+            }
+        }
+    }
+
+    private func status(of items: [any DashExtension]) -> (tone: Tone, title: String)? {
+        if let integration = items.lazy.compactMap({ $0 as? any Integration }).first(where: { $0.layer == .integration }) {
+            return (integration.connectionState.tone, integration.connectionState.title)
+        }
+        let missing = items.flatMap { host.unmetRequirements(of: $0) }
+        return missing.isEmpty ? nil : (.warning, "Needs \(ListFormatter.localizedString(byJoining: missing.map(name(of:))))")
+    }
+
+    private func notLoadedReason(_ entry: RegistryIndex.Entry) -> String {
+        switch host.plugins.first(where: { $0.id == entry.id })?.state {
+        case .needsApproval: "Waiting for approval"
+        case .failed: "Couldn't load"
+        default: "Loads after a relaunch"
+        }
+    }
+
+    // MARK: Sources
+
+    private var sources: some View {
+        SettingsGroup("Sources", footer: "Private GitHub or GitLab sources use your GitHub or GitLab integration. Every download is checked against its source's SHA-256 before it installs.") {
+            ForEach(marketplace.registries, id: \.self) { sourceRow($0) }
+            addSource
+            SettingsRow("Check sources", "Reads every source's plugin list again.") {
+                HStack(spacing: 8) {
+                    if marketplace.isLoading { ProgressView().controlSize(.small) }
+                    Button("Refresh") { Task { await marketplace.refresh() } }.disabled(marketplace.isLoading)
                 }
             }
         }
+    }
+
+    private func sourceRow(_ registry: MarketplaceFeature.Registry) -> some View {
+        let catalog = marketplace.catalogs[registry.label]
+        let commit = catalog.map { $0.commit }.flatMap { $0.count == 40 ? " @ \($0.prefix(7))" : nil } ?? ""
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(catalog?.index.name ?? registry.kind).fontWeight(.medium)
+                    if registry.line == MarketplaceFeature.defaultRegistry { Badge("Default", tone: .info) }
+                    if let source = catalog?.index.label { Badge(source, tone: MarketplaceFeature.tone(ofLabel: source)) }
+                }
+                if let error = marketplace.errors[registry.label] {
+                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                } else if let catalog {
+                    Text("\(registry.kind) · \(catalog.index.extensions.count) plugins").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(registry.kind).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 12)
+            Text((registry.line as NSString).abbreviatingWithTildeInPath + commit)
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Button("Remove", systemImage: "minus.circle") { marketplace.remove(registry) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove this source")
+        }
+    }
+
+    private var addSource: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Add a source")
+            HStack(spacing: 6) {
+                TextField("Source", text: $newSource, prompt: Text("owner/name, a GitHub or GitLab URL, or a folder"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .onSubmit(addTypedSource)
+                Button("Add", action: addTypedSource).disabled(typedSource == nil)
+                Menu {
+                    Button("GitHub Repository…", systemImage: "chevron.left.forwardslash.chevron.right") { adding = .github }
+                    Button("GitLab Project…", systemImage: "chevron.left.forwardslash.chevron.right") { adding = .gitlab }
+                    Button("Local Folder…", systemImage: "folder") { chooseFolder() }
+                    Button("registry.json URL…", systemImage: "link") { adding = .url }
+                    if !marketplace.registries.contains(where: { $0.line == MarketplaceFeature.defaultRegistry }) {
+                        Divider()
+                        Button("Dash Default Registry") { marketplace.add(.github(repo: MarketplaceFeature.defaultRegistry, ref: "HEAD")) }
+                    }
+                } label: {
+                    Label("More Ways to Add", systemImage: "ellipsis.circle")
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More ways to add a source")
+            }
+            if let typed = typedSource {
+                Text("Reads \(AddRegistrySheet.indexLocation(typed))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            } else {
+                Text("A GitHub or GitLab repository, a registry.json URL, or a local folder with a registry.json and plugin zips.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// A plugin's initials on a tile whose colour follows its id, so a plugin always looks the same.
+struct PluginTile: View {
+    let id: String
+    let name: String
+    private static let palette: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .green, .teal, .cyan, .brown]
+
+    var body: some View {
+        let seed = id.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+        Text(Self.initials(name))
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(Self.palette[seed % Self.palette.count].gradient, in: .rect(cornerRadius: 7))
+            .accessibilityHidden(true)
+    }
+
+    /// "Pull Requests" → PR, "GitHub" → GH, "Slack" → Sl.
+    static func initials(_ name: String) -> String {
+        let words = name.split { !$0.isLetter && !$0.isNumber }
+        if words.count >= 2 { return words.prefix(2).compactMap(\.first).map { String($0).uppercased() }.joined() }
+        guard let word = words.first else { return "?" }
+        let capitals = word.filter(\.isUppercase)
+        return capitals.count >= 2 ? String(capitals.prefix(2)) : String(word.prefix(2)).capitalized
     }
 }
 
@@ -847,7 +1232,7 @@ struct DependenciesSheet: View {
                 }
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            Text("Integrations need connecting once installed: Settings › Plugins.").font(.caption).foregroundStyle(.secondary)
+            Text("Integrations need connecting once installed: Settings › Integrations.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(working != nil)
@@ -889,6 +1274,7 @@ struct PluginDetailSheet: View {
     let marketplace: MarketplaceFeature
     let entry: RegistryIndex.Entry
     let registry: String
+    let onRemove: () -> Void
     let onInstall: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(ExtensionHost.self) private var host
@@ -920,8 +1306,11 @@ struct PluginDetailSheet: View {
                     if let installed {
                         Text("Installed \(installed.version)").font(.caption).foregroundStyle(.green)
                     }
-                    if installed?.version != entry.version, entry.plugin != nil {
+                    if installed?.version != entry.version, entry.plugin != nil, entry.builtIn != true {
                         Button(installed == nil ? "Install" : "Update to \(entry.version)", action: onInstall).buttonStyle(.borderedProminent)
+                    }
+                    if installed != nil, entry.builtIn != true {
+                        Button("Remove…", role: .destructive, action: onRemove)
                     }
                     Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
