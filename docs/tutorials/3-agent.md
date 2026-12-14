@@ -45,8 +45,7 @@ agent "Acme watcher" delete
 
 You can call it by its name, as above, or by the id `agent create` returns. It's read-only by
 default and can use every tool of the extensions you list in `integrations` (integrations or
-features). Its model, effort, schedule and on/off switch are in **Settings › Automation ›
-Agents**.
+features). Its model, effort, schedule and on/off switch are in **Settings › Agents**.
 
 > **Checkpoint.** Create it, then `agent "Acme watcher" run`. The mock server prints
 > `GET /tickets`, and the report lists ACME-15 if you made it urgent in Tutorial 1 (unassigned
@@ -107,7 +106,7 @@ var agents: [AgentDefinition] { [AcmeAgents.triage] }
 Dash refers to it as `<extension id>.<agent id>`, here `acme-board.triage`.
 
 > **Checkpoint.** Run `scripts/try-plugin.sh AcmeBoard` and relaunch Dash. Acme Board's **AI**
-> tab (in **Settings › Plugins**) lists **Ticket triage**, turned off: plugin agents start off.
+> tab (in **Settings › Features**) lists **Ticket triage**, turned off: plugin agents start off.
 > Turn it on, then run `agent acme-board.triage run` in Dashii. The report ranks the open urgent
 > and high tickets (ACME-12, ACME-9, and any you made urgent). Resize Acme Tickets to Large: the
 > triage column shows the report's summary.

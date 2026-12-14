@@ -213,7 +213,7 @@ Conventions (the GitHub plugin is the reference: `plugins/GitHub/Sources/Fetch`)
 - **Expiry**: query-shaped answers (search, logs, metrics, filtered lists) don't stay forever.
   Drop old ones when the kind is stored again (GitHub keeps them a day).
 - **Limits and logging**: Dash runs each fetcher at most a few times a minute per fetcher
-  (Settings › Dashii, default 6). Every fetch appears in the Debug window's Activity pane as
+  (Settings › Advanced, default 6). Every fetch appears in the Debug window's Activity pane as
   `data.fetched`, `data.fetch_failed` or `data.fetch_limited`; its requests appear in Network.
 
 The `Ingestor` package (`Packages/Ingestor`) follows these conventions for you: describe each
@@ -430,13 +430,13 @@ newest API you use.
 4. Anyone can add the repository as a registry in Settings › Marketplace (`owner/name`,
    `owner/name@branch`, or a local folder).
 
-Bump the version for every release; the Marketplace offers an update when the registry's
-version differs from the installed one.
+Bump the version for every release. The Marketplace offers updates from the registry the
+plugin was installed from. Right-click the plugin to see versions from other sources.
 
 **Labels.** A registry says who publishes it with a top-level `"label"` in `registry.json`
 (`"Community"` for the public registry, a company name for a private one); `build-index.py`
 keeps it. A plugin can override it with `"label"` in its `plugin.json`. The Marketplace and
-Settings › Plugins show it as a badge on each plugin, so you can tell community plugins from
+the Integrations and Features pages in Settings show it as a badge, so you can tell community plugins from
 work-only ones at a glance. Plugins copied into the Plugins folder by hand show as "Local".
 
 ## Contracts of the first-party integrations

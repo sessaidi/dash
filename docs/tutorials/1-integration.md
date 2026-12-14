@@ -35,7 +35,7 @@ All commands run from the registry's folder. Two scripts do the building:
 | `TEST=1 scripts/build-plugins.sh Acme` | to publish: builds the zip and updates `registry.json` |
 
 The first time a plugin is installed, Dash asks before loading it, and it arrives turned off:
-turn it on in **Settings › Plugins**. After that, **relaunch Dash** to switch to a new build
+turn it on in **Settings › Integrations**. After that, **relaunch Dash** to switch to a new build
 (loaded code can't be swapped while Dash runs). Xcode sometimes prints
 `error: the following command failed with exit code 0 but produced no further output`; that line
 is harmless. A real failure stops the script.
@@ -95,7 +95,7 @@ Sections 2 to 6 walk through what the scaffold wrote, so you know what each part
 Sections 7 to 9 are marked **You add**: they turn the scaffold into Acme.
 
 > **Checkpoint.** Run `TEST=1 scripts/try-plugin.sh Acme`. Dash asks to load **Acme**: click
-> **Load Plugin**, then turn it on in **Settings › Plugins**. Open its page there: the status
+> **Load Plugin**, then turn it on in **Settings › Integrations**. Open its page there: the status
 > says it isn't configured. That's right, it has no token yet.
 
 ## 2. The entry point
@@ -330,7 +330,7 @@ And a field in `AcmeSettings`, below the token's section:
 ```
 
 > **Checkpoint.** Start the mock server, run `scripts/try-plugin.sh Acme` and relaunch Dash. On
-> Acme's page in **Settings › Plugins**, set **Server** to `http://localhost:8787` (Return),
+> Acme's page in **Settings › Integrations**, set **Server** to `http://localhost:8787` (Return),
 > then paste any token and save. The status turns green, **Signed in as Ada**, and the server
 > prints `GET /me with a token -> 200`. Now save the token `wrong`: the status turns red with
 > the server's error. Save a good token again before going on.

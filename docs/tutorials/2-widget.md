@@ -63,7 +63,7 @@ by a smaller model, DashQL statements and tests. You'll replace its sample data 
 tickets, then build the widget again as `Tickets`.
 
 > **Checkpoint.** Run `scripts/try-plugin.sh AcmeBoard`, load it, and turn **AcmeBoard** on in
-> **Settings › Plugins**. Then **Add Widget**: the gallery has an *AcmeBoard* widget showing
+> **Settings › Features**. Then **Add Widget**: the gallery has an *AcmeBoard* widget showing
 > "First item" and "Second item".
 
 ## 2. The feature keeps the data
@@ -505,7 +505,7 @@ The preview at the end reads the family from the environment, because the galler
 like a real card.
 
 > **Checkpoint.** Run `scripts/try-plugin.sh AcmeBoard` and relaunch Dash. Acme Board's page in
-> **Settings › Plugins** shows the preview with a size picker: check Small, Medium, Large and
+> **Settings › Features** shows the preview with a size picker: check Small, Medium, Large and
 > Wide. Then **Add Widget → Acme Tickets** and resize it through the four sizes. Each step
 > should change the layout, not just stretch it. Stop the mock server: within a couple of
 > minutes the widget keeps its tickets and shows a "stale" badge. Start it again: the badge goes
