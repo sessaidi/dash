@@ -84,6 +84,10 @@ final class ChatSession {
     var isPanelVisible = true
     /// Tool results that arrived before Claude Code's message naming the call, by tool name.
     @ObservationIgnored private var earlyResults: [String: [(String, Bool)]] = [:]
+    /// Where this turn's entries start: only its tool calls wait for results.
+    @ObservationIgnored var toolTurnStart = 0
+    /// Tool calls a running MCP call has taken, so a second call to the same tool takes the next one.
+    @ObservationIgnored private var claimedToolUses: Set<String> = []
     /// Text put in the composer for the user to finish (a started request); the panel takes it.
     var pendingDraft: String?
     /// The conversation on screen, saved after every turn.
@@ -407,6 +411,8 @@ final class ChatSession {
         }
         let previousActivityID = lastActivityID
         let turnStart = transcript.count
+        toolTurnStart = turnStart
+        claimedToolUses = []
         let memory = host.ext(KnowledgeExtension.self)?.memory
         let view = ViewContext.summary(host: host)
         var prompt = (fresh("view", view) ? "<current-view>\(view)</current-view>" : "<current-view unchanged=\"true\"/>") + "\n\n\(text)"
@@ -563,23 +569,35 @@ final class ChatSession {
 
     /// An MCP tools/call from Claude Code: same approval rules as the API backend.
     private func callDashTool(_ name: String, arguments: JSONValue) async -> MCPToolResult {
-        let pending = pendingToolUseID(for: name)
+        let pending = claimToolUse(name, arguments: arguments)
         let call = ToolCall(id: pending ?? UUID().uuidString, name: name, input: arguments)
         let (content, isError) = await execute(call, tools: tools)
         // Claude Code can run the tool before its message naming it arrives: keep the result for
         // that entry, so its spinner stops when it shows up.
-        if let id = pendingToolUseID(for: name) ?? pending {
+        if let id = pending ?? claimToolUse(name, arguments: arguments) {
             setToolResult(id, content: content, isError: isError)
+            claimedToolUses.remove(id)
         } else {
             earlyResults[name, default: []].append((content, isError))
         }
         return MCPToolResult(ResultBudget.fit(content), isError: isError)
     }
 
-    private func pendingToolUseID(for name: String) -> String? {
-        transcript.last { entry in
-            if case .tool(let toolName, _, nil, _) = entry.kind { return toolName == name }
+    /// The call of this tool, in this turn, still waiting for its result and not taken by
+    /// another running call: the one with these arguments, else the first (calls of one message
+    /// run in order). Takes it, so two calls to one tool each get their own entry.
+    func claimToolUse(_ name: String, arguments: JSONValue) -> String? {
+        let waiting = transcript[min(toolTurnStart, transcript.count)...].filter { entry in
+            guard let id = entry.toolUseID, !claimedToolUses.contains(id), case .tool(let toolName, _, nil, _) = entry.kind else { return false }
+            return toolName == name
+        }
+        let input = arguments.jsonString(pretty: true)
+        let match = waiting.first { entry in
+            if case .tool(_, let shown, _, _) = entry.kind { return shown == input }
             return false
-        }?.toolUseID
+        } ?? waiting.first
+        guard let id = match?.toolUseID else { return nil }
+        claimedToolUses.insert(id)
+        return id
     }
 }

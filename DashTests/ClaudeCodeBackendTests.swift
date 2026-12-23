@@ -42,6 +42,23 @@ struct ClaudeCodeBackendTests {
         #expect(chat.trace.last?.model == host.settings.model)
     }
 
+    /// Two calls to one tool in one message: each result goes to its own call, in order.
+    @Test func toolResultsMatchTheirCallsInOrder() throws {
+        let chat = ChatSession(host: try host())
+        func call(_ id: String, _ input: JSONValue, result: String? = nil) -> ChatEntry {
+            ChatEntry(id: id, kind: .tool(name: "notes_read", input: input.jsonString(pretty: true), result: result, isError: false), toolUseID: id)
+        }
+        // An earlier turn's call that never got its result isn't this turn's.
+        chat.transcript = [call("old", ["title": "A"])]
+        chat.toolTurnStart = 1
+        chat.transcript += [call("first", ["title": "A"]), call("second", ["title": "B"]), call("third", ["title": "C"])]
+        #expect(chat.claimToolUse("notes_read", arguments: ["title": "A"]) == "first")
+        // Unknown arguments take the first call still free.
+        #expect(chat.claimToolUse("notes_read", arguments: ["title": "Z"]) == "second")
+        #expect(chat.claimToolUse("notes_read", arguments: ["title": "C"]) == "third")
+        #expect(chat.claimToolUse("notes_read", arguments: ["title": "C"]) == nil)
+    }
+
     /// Dashii and Dash agents get no shell, and remote-writing commands are denied on top.
     @Test func defaultsDenyShellAndRemoteWrites() throws {
         let options = ClaudeCodeDefaults.options(settings: try host().settings, system: "s")
