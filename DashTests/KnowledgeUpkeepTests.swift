@@ -79,4 +79,29 @@ struct KnowledgeUpkeepTests {
         // Short prefixes are tickets unless the number is the standard's.
         #expect(KnowledgeLinker.ticketKeys(in: "PS-123, ES-42, MD-12 and PEP-1001; PS-256, ES-2015, SSL-3, PEP-8") == ["PS-123", "ES-42", "MD-12", "PEP-1001"])
     }
+
+    @Test func placeholderNamesStayApartAndOnePersonsAddressesMerge() async throws {
+        let store = try KnowledgeStore(url: nil)
+        func person(_ id: String, _ name: String, _ source: String) -> KnowledgeNode {
+            KnowledgeNode(id: "person:" + id, kind: "person", name: name, source: source)
+        }
+        try await store.upsert([
+            person("a@acme.test", "Your Name", "git"), person("b@acme.test", "Your Name", "git"),
+            person("former-1", "Former user", "atlassian"), person("former-2", "Former user", "atlassian"),
+            person("renovate@acme.test", "Renovate Bot", "git"), person("renovate", "Renovate Bot", "github"),
+            // One person committing from a work and a personal address, and in meetings.
+            person("sam.smith@acme.test", "Sam Smith", "git"), person("ssmith@other.test", "Sam Smith", "git"), person("Sam Smith", "Sam Smith", "zoom"),
+            // One person with a work and a GitHub address.
+            person("ada@acme.test", "Ada Lovelace", "git"), person("123+ada@users.noreply.github.com", "Ada Lovelace", "git"),
+            person("Ada Lovelace", "Ada Lovelace", "zoom"),
+        ])
+        try await KnowledgeLinker.linkPeople(in: store)
+
+        let edges = try await store.strings("SELECT src || ' > ' || dst FROM edges WHERE kind = 'same_as' ORDER BY src", [])
+        #expect(edges == ["person:Ada Lovelace > person:123+ada@users.noreply.github.com",
+                          "person:Sam Smith > person:sam.smith@acme.test",
+                          "person:ada@acme.test > person:123+ada@users.noreply.github.com",
+                          "person:ssmith@other.test > person:sam.smith@acme.test"])
+        #expect(KnowledgeLinker.login(of: "Ada+work@Acme.test") == "ada")
+    }
 }
