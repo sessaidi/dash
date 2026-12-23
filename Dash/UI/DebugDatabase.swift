@@ -1,4 +1,4 @@
-import DashKit
+@_spi(DashHost) import DashKit
 import Foundation
 import SQLite3
 import SwiftUI
@@ -148,6 +148,7 @@ final class DebugDatabase: @unchecked Sendable {
 
 /// Debug › Database: pick a database, a table, browse rows (filtered), or run a query.
 struct DatabasePane: View {
+    @Environment(ExtensionHost.self) private var host
     @State private var source = Source.dash
     @State private var database: DebugDatabase?
     @State private var tables: [DebugDatabase.Table] = []
@@ -159,13 +160,18 @@ struct DatabasePane: View {
     @State private var error: String?
     let refresh: Int
 
-    enum Source: String, CaseIterable, Identifiable {
-        case dash = "Dash store", knowledge = "Knowledge graph"
-        var id: String { rawValue }
-        @MainActor var url: URL? {
-            switch self {
-            case .dash: try? ExtensionHost.storeURL()
-            case .knowledge: KnowledgeExtension.defaultURL
+    /// Dash's own files, then every database the extensions declare.
+    struct Source: Hashable, Identifiable {
+        let name: String
+        let url: URL?
+        var id: String { name }
+
+        @MainActor static var dash: Source { Source(name: "Dash store", url: try? ExtensionHost.storeURL()) }
+        @MainActor static func all(_ host: ExtensionHost) -> [Source] {
+            [dash, Source(name: "Knowledge graph", url: KnowledgeExtension.defaultURL)] + host.extensions.flatMap { item in
+                item.databases.compactMap { spec in
+                    host.databases.files.map { Source(name: "\(item.name) · \(spec.name)", url: $0.url(spec, of: item.id)) }
+                }
             }
         }
     }
@@ -173,7 +179,7 @@ struct DatabasePane: View {
     var body: some View {
         HSplitView {
             VStack(alignment: .leading, spacing: 0) {
-                Picker("Database", selection: $source) { ForEach(Source.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Database", selection: $source) { ForEach(Source.all(host)) { Text($0.name).tag($0) } }
                     .labelsHidden().padding(8)
                 List(tables, selection: $table) { item in
                     HStack {

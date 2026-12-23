@@ -1,4 +1,4 @@
-import DashKit
+@_spi(DashHost) import DashKit
 import SwiftData
 import SwiftUI
 
@@ -125,7 +125,7 @@ struct AdvancedSettings: View {
                 if let url = host.container.configurations.first?.url {
                     reveal("Data", url)
                 }
-                if let url = host.ext(KnowledgeExtension.self)?.store?.url { reveal("Search index", url) }
+                if let files = host.databases.files { reveal("Extension databases", files.root) }
                 reveal("Plugins", PluginLoader.userFolder)
             }
         }
@@ -197,8 +197,10 @@ struct PrivacySettings: View {
                 if let url = host.container.configurations.first?.url {
                     storage("Database", "Fetched data, actions, runs and conversations.", url: url)
                 }
-                if let url = host.ext(KnowledgeExtension.self)?.store?.url {
-                    storage("Search index", "Knowledge", url: url)
+                if host.databases.files != nil {
+                    SettingsRow("Extension databases", "Each extension's own data, Knowledge's graph and their copies. See an extension's Storage tab.") {
+                        Text(Int64(host.databases.totalBytes).formatted(.byteCount(style: .file)))
+                    }
                 }
                 SettingsPageLink(.notes, "Markdown files in your notes folder.")
                 SettingsRow("Tokens", "Manage storage for your integrations.") {

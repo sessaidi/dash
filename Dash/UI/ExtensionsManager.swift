@@ -1,5 +1,6 @@
 @_spi(DashHost) import DashKit
 @_spi(DashHost) import DashKitUI
+import SwiftData
 import SwiftUI
 
 extension DashExtension {
@@ -63,7 +64,7 @@ struct ExtensionDetail: View {
             Divider()
             switch tab {
             case .overview: Overview(item: item)
-            case .settings: item.settingsView().formStyle(.grouped)
+            case .settings: item.settingsView().formStyle(.grouped).modelContainer(host.container(for: item))
             case .ai: AISettingsView(scope: .extension(item.id), tasks: item.aiTasks + item.agents.map(\.task).filter { task in !item.aiTasks.contains { $0.id == task.id } })
             case .rules: RulesEditor(only: item.id)
             case .actions: ActionsView(integrations: actionIntegrations)
@@ -251,12 +252,15 @@ private struct StorageView: View {
                     }
                 }
             }
-            Section("Data") {
-                if data.isEmpty { Text("This extension stores no records.").foregroundStyle(.secondary) }
-                ForEach(data, id: \.model) { entry in LabeledContent(entry.model, value: "\(entry.count) records") }
-                if !data.isEmpty {
-                    Button("Delete All Data…", role: .destructive) { confirmData = true }
-                        .disabled(data.allSatisfy { $0.count == 0 })
+            ForEach(item.databases, id: \.name) { DatabaseSection(spec: $0, item: item) }
+            if !data.isEmpty || item.databases.isEmpty {
+                Section(item.databases.isEmpty ? "Data" : "In Dash's own database") {
+                    if data.isEmpty { Text("This extension stores no records.").foregroundStyle(.secondary) }
+                    ForEach(data, id: \.model) { entry in LabeledContent(entry.model, value: "\(entry.count) records") }
+                    if !data.isEmpty {
+                        Button("Delete All Data…", role: .destructive) { confirmData = true }
+                            .disabled(data.allSatisfy { $0.count == 0 })
+                    }
                 }
             }
             Section {

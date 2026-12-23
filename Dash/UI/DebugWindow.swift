@@ -144,6 +144,11 @@ enum Diagnostics {
             "tools": .array(item.tools.map { .string($0.name) }), "widgets": .array(item.widgets.map { .string($0.kind) }),
             "secretsSet": .array(item.secretKeys.filter { item.secrets?.contains($0.key) ?? false }.map { .string($0.key) }),
             "data": .object(Dictionary(uniqueKeysWithValues: host.dataSummary(for: item).map { ($0.model, .number(Double($0.count))) })),
+            "databases": .array(host.databases.status(of: item).map { status in
+                ["name": .string(status.spec.name), "kind": .string(status.spec.kind.rawValue), "version": .number(Double(status.spec.version)),
+                 "bytes": .number(Double(status.bytes)), "error": status.failure.map(JSONValue.string) ?? .null,
+                 "tables": .object(Dictionary(uniqueKeysWithValues: status.tables.map { ($0.table, .number(Double($0.rows))) }))]
+            }),
         ]
         if let integration = item as? any Integration, item.layer == .integration {
             info["state"] = .string(integration.connectionState.title)
