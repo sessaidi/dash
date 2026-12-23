@@ -107,6 +107,11 @@ final class AutomationStore {
         guard let context else { return }
         let name = Self.commandName(name)
         guard !name.isEmpty else { throw ToolError("A command needs a name.") }
+        // A new command, or a renamed one, never takes the name of another: that one would be lost.
+        let old = old.map(Self.commandName)
+        if name != old, savedCommand(name) != nil || commands.contains(where: { $0.name == name }) {
+            throw ToolError("There's already a /\(name) command. Pick another name.")
+        }
         if let old, old != name, let existing = savedCommand(old) { context.delete(existing) }
         if let existing = savedCommand(name) {
             existing.summary = summary
