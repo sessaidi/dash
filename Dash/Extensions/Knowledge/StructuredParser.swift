@@ -93,7 +93,10 @@ enum StructuredParser {
             let body = lines[document.start...document.end]
             let text = body.joined(separator: "\n")
             if let kind = matches(#"(?m)^kind:\s*["']?([\w.-]+)"#, in: text).first?[1], text.range(of: #"(?m)^apiVersion:"#, options: .regularExpression) != nil {
-                let name = matches(#"(?m)^metadata:\s*\n(?:\s+.*\n)*?\s+name:\s*["']?([\w.\-{}$ ]+?)["']?\s*$"#, in: text).first?[1] ?? kind
+                // One line per step and no newline inside a step: `\s` matches newlines too, and a long
+                // block with a templated name backtracked for minutes. `\r` is allowed where a line
+                // ends, for files with Windows line endings.
+                let name = matches(#"(?m)^metadata:[ \t\r]*\n(?:[ \t][^\n]*\n)*?[ \t]+name:[ \t]*["']?([\w.\-{}$ ]+?)["']?[ \t\r]*$"#, in: text + "\n").first?[1] ?? kind
                 let line = document.start + (body.firstIndex { $0.hasPrefix("kind:") }.map { $0 - document.start } ?? 0) + 1
                 // Images it runs, and the config/secrets/services it points at by name.
                 for image in matches(#"(?m)^\s*-?\s*image:\s*["']?([^\s"']+)"#, in: text) { imports.append("image:" + image[1]) }
