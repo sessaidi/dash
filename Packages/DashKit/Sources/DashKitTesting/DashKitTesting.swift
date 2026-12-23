@@ -53,6 +53,7 @@ public final class TestHost: ExtensionContext, @unchecked Sendable {
     /// temporary folder to test what survives a relaunch, or one extension reading another's.
     public var databaseFolder: URL?
     private var databases: [String: ExtensionDatabase] = [:]
+    private var readers: [String: ExtensionDatabase] = [:]
 
     public func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
         let key = "\(owner.id)/\(name)"
@@ -67,7 +68,12 @@ public final class TestHost: ExtensionContext, @unchecked Sendable {
     /// Reads files only, like Dash: set `databaseFolder` first.
     public func reading(_ extensionID: String, _ name: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase? {
         guard let databaseFolder, let spec = extensions.first(where: { $0.id == extensionID })?.databases.first(where: { $0.name == name }) else { return nil }
-        return DatabaseFiles(root: databaseFolder).openToRead(spec, of: extensionID, models: models, versions: versions).map(ExtensionDatabase.init)
+        // One connection per question, like Dash.
+        let key = "\(extensionID)/\(name)|\(versions)|" + models.map { "\(ObjectIdentifier($0))" }.joined(separator: ",")
+        if let reader = readers[key] { return reader }
+        let reader = DatabaseFiles(root: databaseFolder).openToRead(spec, of: extensionID, models: models, versions: versions).map(ExtensionDatabase.init)
+        readers[key] = reader
+        return reader
     }
 
     /// `models`: the SwiftData models the extensions under test persist.
