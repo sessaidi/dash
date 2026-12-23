@@ -223,4 +223,43 @@ struct KnowledgeInfraExtractorFixesTests {
         let refs = DatabaseExtractor().extract(try extractionInput(root, "app/users.py")).refs
         #expect(refs.flatMap(\.names).sorted() == ["accounts", "invoices"])
     }
+
+    // MARK: Flags and config keys
+
+    @Test func tellsCommandLineFlagsFromFeatureFlagsAndConfig() throws {
+        let root = try makeFixtureRepo([
+            "cmd/root.go": """
+                package cmd
+
+                import (
+                \t"os"
+
+                \t"github.com/spf13/cobra"
+                \t"github.com/spf13/viper"
+                )
+
+                func Run(cmd *cobra.Command, v *viper.Viper) {
+                \tcmd.MarkFlagRequired("output")
+                \tcmd.MarkPersistentFlagRequired("region")
+                \tviper.BindPFlag("port", cmd.Flags().Lookup("port"))
+                \tname, _ := cmd.Flags().GetString("namespace")
+                \tflags := cmd.PersistentFlags()
+                \tkind, _ := flags.GetString("kind")
+                \thome := os.Getenv("HOME")
+                \tspan.SetAttributes(attribute.StringValue("http"))
+                \tport := viper.GetInt("server.port")
+                \thost := v.Get("server.host")
+                \tif isFeatureEnabled("new-checkout") && client.BooleanValue(ctx, "dark-mode", false, user) {}
+                }
+                """,
+            "web/theme.ts": "export function theme(gb) {\n  return gb.getFeatureValue('theme', 'light')\n}\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        func found(_ extractor: any CodeExtractor, _ path: String) throws -> Set<String> {
+            Set(extractor.extract(try extractionInput(root, path)).edges.map(\.dst))
+        }
+        #expect(try found(FeatureFlagExtractor(), "cmd/root.go") == ["flag:new-checkout", "flag:dark-mode"])
+        #expect(try found(FeatureFlagExtractor(), "web/theme.ts") == ["flag:theme"])
+        #expect(try found(ConfigKeyExtractor(), "cmd/root.go") == ["config:server.port", "config:server.host"])
+    }
 }
