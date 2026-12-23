@@ -77,7 +77,7 @@ struct NoteCollectionsTests {
         let again = store.collectionFile(collection)
         #expect(again.current == .board && again.views["board"]?.filter.rules.first?.value == "Done" && again.definitions == definitions)
         let json = try String(contentsOf: store.viewFileURL(collection), encoding: .utf8)
-        #expect(json.contains(#""collection" : "meetings""#) && !json.contains(#""id""#))
+        #expect(json.contains(#""collection" : "folder:Meetings""#) && !json.contains(#""id""#))
         // The view file is hidden: it's not a note.
         store.reload()
         #expect(store.notes.count == 5)

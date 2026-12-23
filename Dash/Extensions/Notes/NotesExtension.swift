@@ -46,6 +46,11 @@ final class NotesExtension: DashExtension {
     func start(host: any ExtensionContext) {
         self.host = host
         store.reload()
+        // Folder collections were named by slug before they had their own ids: keep the remembered one.
+        if !store.collections.contains(where: { $0.id == selectedCollection }),
+           let match = store.collections.dropFirst().first(where: { NoteCollection.slug($0.name) == selectedCollection }) {
+            selectedCollection = match.id
+        }
     }
 
     func setVault(_ url: URL) {

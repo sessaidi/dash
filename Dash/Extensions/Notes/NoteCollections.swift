@@ -9,15 +9,26 @@ struct NoteCollection: Identifiable, Hashable {
 
     static let all = NoteCollection(id: "all-notes", name: "All notes", folder: "")
 
+    /// A top-level folder's collection. The id keeps the folder's name as it is: slugs were
+    /// lossy, so "All Notes" met All notes and "1:1s" met "1-1s".
     static func folder(_ name: String) -> NoteCollection {
-        NoteCollection(id: slug(name), name: name, folder: name)
+        NoteCollection(id: "folder:" + name, name: name, folder: name)
     }
 
-    /// "Release notes" → "release-notes": the view file's name.
+    /// "Release notes" → "release-notes": what view files were named before folders had their own ids.
     static func slug(_ name: String) -> String {
         let parts = name.lowercased().split { !$0.isLetter && !$0.isNumber }
         return parts.isEmpty ? "notes" : parts.joined(separator: "-")
     }
+
+    /// The view file's name: "all-notes", or the folder's name percent-encoded so that no two
+    /// folders share a file.
+    var fileName: String {
+        folder.isEmpty ? id : "folder-" + (folder.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? Self.slug(folder))
+    }
+
+    /// The name the view file had before (a slug), still read when there's no file by the new name.
+    var legacyFileName: String { folder.isEmpty ? id : Self.slug(name) }
 
     func contains(_ note: NoteFile) -> Bool {
         folder.isEmpty || note.folder == folder || note.folder.hasPrefix(folder + "/")
@@ -339,12 +350,17 @@ extension NotesStore {
 
     private var viewsFolder: URL { vault.appending(path: ".dash/views", directoryHint: .isDirectory) }
 
-    func viewFileURL(_ collection: NoteCollection) -> URL { viewsFolder.appending(path: collection.id + ".json") }
+    func viewFileURL(_ collection: NoteCollection) -> URL { viewsFolder.appending(path: collection.fileName + ".json") }
 
-    /// The collection's saved views and definitions, or a fresh file when there's none yet.
+    /// The collection's saved views and definitions, or a fresh file when there's none yet. A file
+    /// under the old slug name counts only when it was saved for this very folder.
     func collectionFile(_ collection: NoteCollection) -> NoteCollectionFile {
-        guard let data = try? Data(contentsOf: viewFileURL(collection)),
-              var file = try? JSONDecoder().decode(NoteCollectionFile.self, from: data) else { return NoteCollectionFile(collection: collection) }
+        let candidates = [viewFileURL(collection), viewsFolder.appending(path: collection.legacyFileName + ".json")]
+        guard var file = candidates.lazy.compactMap({ url -> NoteCollectionFile? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(NoteCollectionFile.self, from: data)
+        }).first(where: { $0.folder == collection.folder }) else { return NoteCollectionFile(collection: collection) }
+        file.collection = collection.id
         file.name = collection.name
         file.folder = collection.folder
         return file

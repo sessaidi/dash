@@ -80,4 +80,46 @@ struct NotesFixesTests {
         // No second block.
         #expect(edited.components(separatedBy: "---").count == 3)
     }
+
+    // MARK: Collections (M8)
+
+    @Test func collectionIdsAndViewFilesDontCollide() throws {
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        for folder in ["All Notes", "1:1s", "1-1s"] { try store.create(title: "Note", markdown: "", folder: folder) }
+        let collections = store.collections
+        #expect(Set(collections.map(\.id)).count == 4 && Set(collections.map(\.fileName)).count == 4)
+        #expect(!collections.dropFirst().contains { $0.id == NoteCollection.all.id })
+
+        // Saving the "All Notes" folder's views leaves All notes' file alone.
+        let allNotesFolder = NoteCollection.folder("All Notes")
+        var file = store.collectionFile(allNotesFolder)
+        file.current = .board
+        try store.save(file, for: allNotesFolder)
+        #expect(store.collectionFile(.all).current == .table)
+        #expect(store.collectionFile(allNotesFolder).current == .board)
+        var oneOnOne = store.collectionFile(.folder("1:1s"))
+        oneOnOne.current = .board
+        try store.save(oneOnOne, for: .folder("1:1s"))
+        #expect(store.collectionFile(.folder("1-1s")).current == .table)
+    }
+
+    @Test func viewFilesSavedUnderTheOldSlugAreStillRead() throws {
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        try store.create(title: "Standup", markdown: "", folder: "Meetings")
+        try store.create(title: "Note", markdown: "", folder: "All Notes")
+        let views = store.vault.appending(path: ".dash/views", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: views, withIntermediateDirectories: true)
+        var legacy = NoteCollectionFile(collection: NoteCollection(id: "meetings", name: "Meetings", folder: "Meetings"))
+        legacy.current = .board
+        try NotesStore.viewEncoder.encode(legacy).write(to: views.appending(path: "meetings.json"))
+        #expect(store.collectionFile(.folder("Meetings")).current == .board)
+        // The old All notes file belongs to All notes, not to a folder that slugged the same.
+        var all = NoteCollectionFile(collection: .all)
+        all.current = .board
+        try NotesStore.viewEncoder.encode(all).write(to: views.appending(path: "all-notes.json"))
+        #expect(store.collectionFile(.folder("All Notes")).current == .table)
+        #expect(store.collectionFile(.all).current == .board)
+    }
 }
