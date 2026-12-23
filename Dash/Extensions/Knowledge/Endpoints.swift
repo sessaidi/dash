@@ -324,7 +324,8 @@ enum GoRoutes {
                       texts.count >= 2, let value = file.evaluate(texts[0]), value.hasPrefix("/") else { continue }
                 methods = [["Any", "All"].contains(verb) ? "ANY" : verb.uppercased()]
                 path = value
-                handler = texts[texts.count - 1]
+                // echo's middlewares come after the handler: `e.GET("/x", h.Get, auth)`.
+                handler = framework == "echo" ? texts[1] : texts[texts.count - 1]
             }
             guard var value = path, value.hasPrefix("/") || value.isEmpty, !methods.isEmpty else { continue }
             value = EndpointExtractor.join(prefix(receiver, dot), value)

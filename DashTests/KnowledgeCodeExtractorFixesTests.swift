@@ -139,6 +139,19 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(try routes("web/server.ts", "import express from 'express'\n\nconst app = express()\napp.post('/orders', async (req, res) => {\n\(body)})\n") == ["POST /orders": ""])
     }
 
+    @Test func takesEchoHandlersBeforeTheirMiddlewares() throws {
+        #expect(try routes("api/echo.go", """
+            package api
+
+            import "github.com/labstack/echo/v4"
+
+            func Routes(e *echo.Echo, h *Handlers) {
+            \te.GET("/users/:id", h.GetUser, requireAuth)
+            \te.POST("/users", h.CreateUser, middleware.JWT(secret))
+            }
+            """) == ["GET /users/{}": "h.GetUser", "POST /users": "h.CreateUser"])
+    }
+
     @Test func normalizesPatternsWithBraces() throws {
         #expect(EndpointExtractor.normalize("/users/{id:[0-9a-f-]{36}}/plans") == "/users/{}/plans")
         #expect(EndpointExtractor.normalize("/{$}") == "/" && EndpointExtractor.normalize("/users/{$}") == "/users")
