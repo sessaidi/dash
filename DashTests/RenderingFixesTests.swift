@@ -63,4 +63,11 @@ struct DirectiveFilterTests {
         #expect(texts(document.blocks).contains { $0.contains("@Ask(prompt:") })
         for name in ["Ask", "Embed", "Widget", "Dashii", "Toggle", "Children"] { #expect(!HostMarkdown.components.contains(name)) }
     }
+
+    @Test func windowsFrontMatterIsRead() {
+        let document = NoteDocument("---\r\ntitle: Plan\r\nstatus: done\r\n---\r\n# Hi\r\n")
+        #expect(document.values == ["title": "Plan", "status": "done"])
+        guard case .heading(_, let text)? = document.blocks.first else { Issue.record("no heading"); return }
+        #expect(String(text.characters) == "Hi" && document.bodyLineOffset == 4)
+    }
 }

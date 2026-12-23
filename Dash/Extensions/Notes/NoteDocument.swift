@@ -34,7 +34,8 @@ struct NoteDocument: Equatable {
     }
 
     static func splitFrontmatter(_ source: String) -> (values: [String: String], body: String, offset: Int) {
-        let lines = source.components(separatedBy: "\n")
+        // Windows line endings: `---\r` still opens and closes the block.
+        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
               let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else {
             return ([:], source, 0)
