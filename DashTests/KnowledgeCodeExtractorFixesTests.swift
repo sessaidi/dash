@@ -189,4 +189,11 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(clock.measure { constants = SourceScan.goConstants("package a\n\nconst size = field0 + field1 + field2 + field3 + field4 + field5 + field6 + field7 + 2*n\nconst all = \(sum)\n") } < .milliseconds(200))
         #expect(constants == ["all": sum])
     }
+
+    // MARK: OpenAPI and tests
+
+    @Test func readsServersWrittenAtTheirKeysIndentation() throws {
+        #expect(try routes("api/openapi.yaml", "openapi: 3.0.0\nservers:\n- description: Production\n  url: https://api.acme.test/v1\ntags:\n- name: users\npaths:\n  /users:\n    get:\n      operationId: listUsers\n",
+                           with: OpenAPIExtractor()) == ["GET /v1/users": "listUsers"])
+    }
 }

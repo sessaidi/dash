@@ -69,7 +69,8 @@ struct OpenAPIExtractor: CodeExtractor {
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             let indent = raw.prefix { $0 == " " }.count
             let entry = keyValue(trimmed)
-            if indent == 0 {
+            // A list's items may be written at its key's own indentation (`servers:` then `- url: …`).
+            if indent == 0 && !trimmed.hasPrefix("-") {
                 section = entry?.key ?? ""
                 if section == "basePath" { basePath = entry?.value }
                 pathIndent = nil; methodIndent = nil; path = nil; open = nil
