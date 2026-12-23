@@ -317,4 +317,24 @@ struct KnowledgeInfraExtractorFixesTests {
         let pairs = try await store.repositoryDependencies().map { "\($0.src) \($0.dst)" }
         #expect(Set(pairs) == ["repo:\(app.path) repo:\(library.path)", "repo:\(admin.path) repo:\(app.path)"] && pairs.count == 2)
     }
+
+    // MARK: Makefiles
+
+    @Test func readsSelfDocumentingMakefiles() {
+        let make = StructuredParser.parse("""
+            include common.mk # shared
+            run: build ## Run with ENV=dev
+            \tgo run . # test
+            build: ## Build the binary
+            \tgo build
+            test: ## Run tests then build and lint
+            \tgo test
+            lint: build
+            """, language: "makefile")
+        #expect(make.symbols.map(\.name) == ["run", "build", "test", "lint"])
+        #expect(make.symbols.map(\.calls) == [["build"], [], [], ["build"]])
+        #expect(make.imports == ["common.mk"])
+        // What it's for stays readable.
+        #expect(make.symbols[1].signature == "build: ## Build the binary")
+    }
 }

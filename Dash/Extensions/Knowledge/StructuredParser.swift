@@ -174,9 +174,11 @@ enum StructuredParser {
         var symbols: [ParsedFile.Symbol] = []
         var imports: [String] = []
         for (index, line) in lines.enumerated() {
-            if let include = matches(#"^-?include\s+(.+)$"#, in: line).first?[1] {
+            // A target's "## what it does" isn't prerequisites, and may hold a "=".
+            let code = line.hasPrefix("\t") ? line : withoutMakeComment(line)
+            if let include = matches(#"^-?include\s+(.+)$"#, in: code).first?[1] {
                 imports += include.split(separator: " ").map(String.init)
-            } else if let target = matches(#"^([A-Za-z0-9_.\-/%$(){}]+)\s*:(?!=)\s*([^=]*)$"#, in: line).first, !target[1].hasPrefix(".") {
+            } else if let target = matches(#"^([A-Za-z0-9_.\-/%$(){}]+)\s*:(?!=)\s*([^=]*)$"#, in: code).first, !target[1].hasPrefix(".") {
                 if let last = symbols.indices.last { symbols[last].endLine = index }
                 // Prerequisites are the targets it depends on.
                 let prerequisites = Set(target[2].split(separator: " ").map(String.init).filter { !$0.isEmpty })
@@ -188,6 +190,16 @@ enum StructuredParser {
             }
         }
         return ParsedFile(language: "makefile", symbols: symbols, imports: imports)
+    }
+
+    /// The line up to its comment (`\#` is a literal "#").
+    private static func withoutMakeComment(_ line: String) -> String {
+        var previous: Character?
+        for index in line.indices {
+            if line[index] == "#", previous != "\\" { return String(line[..<index]) }
+            previous = line[index]
+        }
+        return line
     }
 
     private static func markdown(_ lines: [String]) -> ParsedFile {
