@@ -21,10 +21,10 @@ public struct OpenedDatabase: Sendable {
 ///
 ///     <root>/<extension id>/<name>.store     SwiftData
 ///     <root>/<extension id>/<name>.sqlite    SQL
-///     <root>/<extension id>/databases.json   what Dash knows about them (versions)
+///     <root>/<extension id>/databases.json   what Dash knows about them (versions, moves, restores)
 ///     <root>/<extension id>/Backups/         copies of the owned ones
 ///
-/// It opens, updates and copies them; which ones, and when, is the host's business.
+/// It opens, updates, copies and moves them; which ones, and when, is the host's business.
 @_spi(DashHost)
 public struct DatabaseFiles: Sendable {
     /// ~/Library/Application Support/Dash/Data
@@ -290,6 +290,76 @@ public struct DatabaseFiles: Sendable {
         for row in try context.fetch(FetchDescriptor<Model>()) { context.delete(row) }
     }
 
+    // MARK: Moving out of a shared store
+
+    /// Gives a new owned database the rows its models had in a store shared by every extension
+    /// (Dash's, before DashKit 2.8), read from the first of `sources` that has their tables. The
+    /// source isn't changed. The rows are counted on both sides; when they differ, nothing is
+    /// kept and it throws. nil when there's nothing to move.
+    @discardableResult
+    public func adopt(_ spec: DatabaseSpec, of owner: String, from sources: [URL]) throws -> [String: Int]? {
+        try Self.check(owner, spec.name)
+        let url = url(spec, of: owner)
+        guard spec.kind == .owned, !spec.isSQL, !Self.exists(url), !Self.exists(pendingRestore(spec, of: owner)) else { return nil }
+        let entities = DatabaseSpec.entities(spec.models)
+        guard let source = sources.first(where: { !Set(Self.storedEntities($0)).isDisjoint(with: entities) }) else { return nil }
+        let shared = try SQLDatabase(url: source, readOnly: true)
+        let expected = try Self.counts(entities, in: shared)
+        guard expected.values.contains(where: { $0 > 0 }) else { return nil }
+
+        let work = folder(of: owner).appending(path: ".adopting-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: work) }
+        // The whole store is copied, then opened with this extension's models only: SwiftData
+        // drops every other table and keeps these rows as they are, with their links.
+        let clone = work.appending(path: "clone.store")
+        try shared.copy(to: clone)
+        try autoreleasepool {
+            let schema = Schema(spec.models)
+            let container = try ModelContainer(for: schema, configurations: ModelConfiguration(spec.name, schema: schema, url: clone))
+            let context = ModelContext(container)
+            for model in spec.models {
+                let entity = Schema.entityName(for: model), found = Self.count(model, in: context)
+                guard found == expected[entity] else {
+                    throw DatabaseError.invalid("Moving \(entity): \(found ?? 0) of \(expected[entity] ?? 0) rows arrived. Nothing was changed.")
+                }
+            }
+        }
+        // Written again from its live rows, so nothing of the other tables is left in free pages.
+        let clean = work.appending(path: "clean.store")
+        try SQLDatabase(url: clone).run("VACUUM INTO ?", clean.path(percentEncoded: false))
+        guard try Self.counts(entities, in: SQLDatabase(url: clean, readOnly: true)) == expected else {
+            throw DatabaseError.invalid("Moving \(owner)'s rows: the copy doesn't match. Nothing was changed.")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: clean.path(percentEncoded: false))
+        try FileManager.default.moveItem(at: clean, to: url)
+        update(spec.name, of: owner) {
+            $0.version = 0
+            $0.opened = nil
+            $0.adopted = expected
+        }
+        DashLog.notice("Moved \(expected.values.reduce(0, +)) rows of \(owner) into its own database", category: "database")
+        return expected
+    }
+
+    /// Whether the rows a database was given can be dropped from `shared`: it has opened since,
+    /// and they're still the ones that were moved.
+    public func hasSettled(_ spec: DatabaseSpec, of owner: String, from shared: URL) -> Bool {
+        guard let record = record(spec.name, of: owner), let adopted = record.adopted, record.opened != nil,
+              Self.exists(url(spec, of: owner)), let database = try? SQLDatabase(url: shared, readOnly: true),
+              let now = try? Self.counts(DatabaseSpec.entities(spec.models), in: database) else { return false }
+        return now == adopted
+    }
+
+    /// Core Data's table for an entity is "Z" and its name in capitals.
+    static func counts(_ entities: [String], in database: SQLDatabase) throws -> [String: Int] {
+        let tables = Set(try database.tables())
+        return try Dictionary(uniqueKeysWithValues: entities.map { entity in
+            let table = "Z" + entity.uppercased()
+            return (entity, tables.contains(table) ? try database.count(table) : 0)
+        })
+    }
+
     // MARK: SwiftData files
 
     /// The models a SwiftData file has tables for.
@@ -322,6 +392,8 @@ public struct DatabaseFiles: Sendable {
         var opened: Date?
         /// The copy made before a change that hasn't succeeded yet.
         var changing: String?
+        /// The rows it was given from a shared store, by model.
+        var adopted: [String: Int]?
     }
 
     private static let recordsLock = NSLock()

@@ -40,7 +40,12 @@ enum Impossible {
     init(_ title: String) { self.title = title }
 }
 
-/// Opening, updating, backing up and restoring the extensions' databases.
+@Model final class Unrelated {
+    var secret = ""
+    init(_ secret: String) { self.secret = secret }
+}
+
+/// Opening, updating, backing up, restoring and moving the extensions' databases.
 @MainActor
 struct DatabaseFilesTests {
     let root = FileManager.default.temporaryDirectory.appending(path: "dash-data-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -249,5 +254,84 @@ struct DatabaseFilesTests {
         try database.sql?.run("INSERT INTO notes VALUES ('a')")
         #expect(throws: CancellationError.self) { try files.erase(spec, of: "acme", current: database) { _ in throw CancellationError() } }
         #expect(database.counts().map(\.rows) == [1])
+    }
+
+    // MARK: Moving out of the shared store
+
+    /// A store like Dash's: this extension's models beside someone else's.
+    func sharedStore(authors: Int = 20) throws -> URL {
+        let url = root.appending(path: "Dash.store")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try autoreleasepool {
+            let schema = Schema([Author.self, Book.self, Unrelated.self])
+            let context = ModelContext(try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url)))
+            for index in 0..<authors {
+                let author = Author("author \(index)"), book = Book("book \(index)")
+                context.insert(author)
+                context.insert(book)
+                book.author = author
+                context.insert(Unrelated("PRIVATE-\(index)"))
+            }
+            try context.save()
+        }
+        return url
+    }
+
+    @Test func rowsMoveOutOfTheSharedStoreWithTheirLinks() throws {
+        defer { cleanUp() }
+        let shared = try sharedStore(), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        #expect(try files.adopt(spec, of: "acme", from: [shared]) == ["Author": 20, "Book": 20])
+        // Not before it has opened on its own.
+        #expect(!files.hasSettled(spec, of: "acme", from: shared))
+        try withDatabase(spec) { database in
+            let books = try database.context.fetch(FetchDescriptor<Book>())
+            #expect(books.count == 20)
+            #expect(books.allSatisfy { $0.author?.name == $0.title.replacingOccurrences(of: "book", with: "author") })
+        }
+        #expect(files.hasSettled(spec, of: "acme", from: shared))
+        // The other extension's rows didn't come along, not even in unused pages.
+        let bytes = try Data(contentsOf: files.url(spec, of: "acme"))
+        #expect(bytes.range(of: Data("PRIVATE-".utf8)) == nil)
+        #expect(DatabaseFiles.storedEntities(files.url(spec, of: "acme")) == ["Author", "Book"])
+        // The source still has everything.
+        #expect(try SQLDatabase(url: shared, readOnly: true).count("ZUNRELATED") == 20)
+        #expect(try SQLDatabase(url: shared, readOnly: true).count("ZBOOK") == 20)
+        // Once only: later changes aren't overwritten.
+        #expect(try files.adopt(spec, of: "acme", from: [shared]) == nil)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: files.folder(of: "acme").path(percentEncoded: false)).filter { $0.hasPrefix(".") }
+        #expect(leftovers.isEmpty)
+    }
+
+    @Test func rowsAddedToTheSharedStoreSinceAreNotForgotten() throws {
+        defer { cleanUp() }
+        let shared = try sharedStore(), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        try files.adopt(spec, of: "acme", from: [shared])
+        try withDatabase(spec) { _ in }
+        try SQLDatabase(url: shared).run("DELETE FROM ZBOOK WHERE Z_PK = 1")
+        #expect(!files.hasSettled(spec, of: "acme", from: shared))
+    }
+
+    @Test func aBackupStandsInWhenTheSharedStoreLostTheTables() throws {
+        defer { cleanUp() }
+        let backup = try sharedStore(authors: 3), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        let empty = root.appending(path: "none.store")
+        #expect(try files.adopt(spec, of: "acme", from: [empty, backup])?["Book"] == 3)
+    }
+
+    @Test func aMoveWithChangedModelsKeepsTheRows() throws {
+        defer { cleanUp() }
+        let shared = root.appending(path: "Dash.store")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try autoreleasepool {
+            let schema = Schema([Before.Entry.self, Unrelated.self])
+            let context = ModelContext(try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: shared)))
+            context.insert(Before.Entry("one"))
+            try context.save()
+        }
+        #expect(throws: (any Error).self) { try files.adopt(.owned(models: [Impossible.Entry.self]), of: "acme", from: [shared]) }
+        #expect(!DatabaseFiles.exists(files.url(.owned(models: []), of: "acme")))
+        let spec = DatabaseSpec.owned(models: [After.Entry.self])
+        try files.adopt(spec, of: "acme", from: [shared])
+        try withDatabase(spec) { try #expect($0.context.fetch(FetchDescriptor<After.Entry>()).map(\.title) == ["one"]) }
     }
 }
