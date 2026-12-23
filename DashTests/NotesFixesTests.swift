@@ -44,4 +44,29 @@ struct NotesFixesTests {
         #expect(added == source.replacingOccurrences(of: "- b\n---", with: "- b\nowner: ada\n---"))
         #expect(NoteFrontMatter.parse(source).frontMatter.entries.map(\.key) == ["status", "meta", "summary", "tags"])
     }
+
+    @Test func quotedValuesRoundTripWithoutGainingBackslashes() {
+        var source = "Body\n"
+        let value = #"Fix "login": C:\temp"#
+        source = NoteFrontMatter.setting("title", .text(value), in: source)
+        #expect(NoteFrontMatter.parse(source).frontMatter["title"] == .text(value))
+        // Saving what was read, twice, changes nothing.
+        for _ in 0..<2 {
+            let read = NoteFrontMatter.parse(source).frontMatter["title"]
+            source = NoteFrontMatter.setting("title", read, in: source)
+        }
+        #expect(NoteFrontMatter.parse(source).frontMatter["title"] == .text(value))
+        // A value that starts with a quote keeps it.
+        let quoted = NoteFrontMatter.setting("title", .text(#""quoted""#), in: "Body\n")
+        #expect(NoteFrontMatter.parse(quoted).frontMatter["title"] == .text(#""quoted""#))
+
+        // Commas inside quoted list items don't split them.
+        let list = NoteFrontMatter.parse("---\ntags: [a, \"b, c\", 'd, e', \"say \\\"hi\\\"\"]\n---\n").frontMatter
+        #expect(list["tags"] == .list(["a", "b, c", "d, e", #"say "hi""#]))
+        var listSource = NoteFrontMatter.setting("tags", .list(["a", "b, c", #"x "y""#]), in: "Body\n")
+        for _ in 0..<2 {
+            listSource = NoteFrontMatter.setting("tags", NoteFrontMatter.parse(listSource).frontMatter["tags"], in: listSource)
+        }
+        #expect(NoteFrontMatter.parse(listSource).frontMatter["tags"] == .list(["a", "b, c", #"x "y""#]))
+    }
 }

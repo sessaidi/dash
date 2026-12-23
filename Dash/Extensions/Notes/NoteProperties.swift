@@ -137,20 +137,61 @@ struct NoteFrontMatter: Equatable {
         }
     }
 
+    /// A flow list's items. Commas inside a quoted item are part of it.
     private static func items(_ text: String) -> [String] {
-        text.split(separator: ",").map { unquoted($0.trimmingCharacters(in: .whitespaces)) }.filter { !$0.isEmpty }
+        var parts: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        for character in text {
+            if escaped {
+                escaped = false
+            } else if let open = quote {
+                if character == "\\" && open == "\"" { escaped = true } else if character == open { quote = nil }
+            } else if character == "," {
+                parts.append(current)
+                current = ""
+                continue
+            } else if character == "\"" || character == "'", current.trimmingCharacters(in: .whitespaces).isEmpty {
+                quote = character
+            }
+            current.append(character)
+        }
+        parts.append(current)
+        return parts.map { unquoted($0.trimmingCharacters(in: .whitespaces)) }.filter { !$0.isEmpty }
     }
 
+    /// The value inside quotes; a double-quoted one has its `\"` and `\\` escapes undone, so
+    /// what `quoted` wrote reads back the same instead of gaining backslashes on every save.
     private static func unquoted(_ text: String) -> String {
         guard text.count >= 2, let first = text.first, first == text.last, first == "\"" || first == "'" else { return text }
-        return String(text.dropFirst().dropLast())
+        let inner = text.dropFirst().dropLast()
+        guard first == "\"" else { return String(inner) }
+        var result = ""
+        var escaped = false
+        for character in inner {
+            if escaped {
+                if character != "\"" && character != "\\" { result.append("\\") }
+                result.append(character)
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else {
+                result.append(character)
+            }
+        }
+        if escaped { result.append("\\") }
+        return result
     }
 
-    /// Quotes values YAML would read as something else (a colon, a comma in a list, leading symbols).
+    /// Quotes values YAML would read as something else (a colon, a comma in a list, leading
+    /// symbols or quotes).
     private static func quoted(_ text: String) -> String {
         let special = text.contains(":") || text.contains(",") || text.contains("#") || text.hasPrefix("[") || text.hasPrefix("-")
-            || text.hasPrefix("@") || text.hasPrefix("*") || text.hasPrefix("&") || text != text.trimmingCharacters(in: .whitespaces)
-        return special ? "\"" + text.replacingOccurrences(of: "\"", with: "\\\"") + "\"" : text
+            || text.hasPrefix("@") || text.hasPrefix("*") || text.hasPrefix("&") || text.hasPrefix("\"") || text.hasPrefix("'")
+            || text != text.trimmingCharacters(in: .whitespaces)
+        guard special else { return text }
+        return "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 }
 
