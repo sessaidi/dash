@@ -147,6 +147,15 @@ struct DatabaseFilesTests {
         #expect(throws: DatabaseError.newer(stored: 2, supported: 1)) { try files.open(.owned("b", migrations: Self.notes), of: "acme") }
     }
 
+    @Test func onlyWhatCantBeFetchedAgainWaitsForTheDisk() throws {
+        defer { cleanUp() }
+        let owned = try #require(ExtensionDatabase(try files.open(.owned("a", migrations: Self.notes), of: "acme")).sql)
+        #expect(try owned.value("PRAGMA synchronous") == .integer(2))
+        #expect(try owned.value("PRAGMA fullfsync") == .integer(1))
+        let mirror = try #require(ExtensionDatabase(try files.open(.mirror("b", migrations: Self.notes), of: "acme")).sql)
+        #expect(try mirror.value("PRAGMA synchronous") == .integer(1))
+    }
+
     @Test func namesThatLeaveTheFolderAreRefused() {
         for name in ["../other", "a/b", "", ".hidden"] {
             #expect(throws: DatabaseError.self) { try files.open(.owned(name, migrations: Self.notes), of: "acme") }

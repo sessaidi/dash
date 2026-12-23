@@ -87,6 +87,10 @@ public struct DatabaseFiles: Sendable {
             container = try ModelContainer(for: schema, migrationPlan: plan, configurations: ModelConfiguration(spec.name, schema: schema, url: url))
         case .sql(let migrations):
             let database = try SQLDatabase(url: url)
+            // The only copy of something: a save is on the disk when it returns, even if the power
+            // goes out (`fullfsync`: macOS otherwise leaves it in the drive's cache). A mirror can
+            // be fetched again, so it does without.
+            if spec.kind == .owned { try database.execute("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;") }
             let stored = try database.version
             if !isNew, spec.kind == .owned, stored < spec.version, try !database.tables().isEmpty {
                 try backUpBeforeChange(spec, of: owner, from: stored)

@@ -162,7 +162,8 @@ func start(host: any ExtensionContext) {
 - `.owned`: the only copy of its data. Dash copies it before its tables change (keeping the last
   3; `.keeping(copies:)` for a very large one) and never deletes or replaces it by itself. When
   it can't be opened, or an update of its tables fails, `database(of:)` throws, the file stays as
-  it was, and Settings offers to restore a copy. Check before work that would be lost.
+  it was, and Settings offers to restore a copy. In a SQL one, a save that returned survives a
+  power cut, so group many writes in one `transaction`. Check before work that would be lost.
 - `.mirror`: a copy of a service's data, filled by an [ingestor](INGESTOR.md). When it can't be
   opened it's made again, empty.
 
