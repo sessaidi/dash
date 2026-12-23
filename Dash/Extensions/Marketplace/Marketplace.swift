@@ -1362,7 +1362,7 @@ struct PluginDetailSheet: View {
             ScrollView {
                 Group {
                     if let readme {
-                        NoteRenderer(source: readme, noteTitle: entry.name, depth: 1)
+                        NoteRenderer(source: readme, noteTitle: entry.name, depth: 1, allowedComponents: HostMarkdown.components)
                     } else if loaded {
                         Text("No README in the registry for this plugin.").foregroundStyle(.secondary)
                     } else {
