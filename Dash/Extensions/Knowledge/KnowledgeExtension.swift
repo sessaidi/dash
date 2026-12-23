@@ -736,7 +736,9 @@ final class KnowledgeExtension: DashExtension {
                 let request = try input.toolInput(SearchInput.self)
                 let limit = min(request.limit ?? 20, 60)
                 let kinds = request.kind.map { [$0] } ?? []
-                let lexical = try await store.search(request.query, kinds: kinds, limit: limit)
+                var lexical = try await store.search(request.query, kinds: kinds, limit: limit)
+                // Nothing has every word: it's a question ("where do we retry payments").
+                if lexical.isEmpty { lexical = try await store.search(request.query, kinds: kinds, limit: limit, question: true) }
                 // By meaning too (on-device vectors), fused with the name/word matches.
                 let semantic = await self?.semanticSearch(request.query, limit: limit) ?? []
                 guard !semantic.isEmpty else { return .array(lexical.map { Self.json($0) }) }
@@ -1007,16 +1009,27 @@ final class KnowledgeExtension: DashExtension {
         // Studied things first (concepts, directories with notes), then code.
         var seen = Set<String>()
         var picked: [KnowledgeNode] = []
-        for kinds in [["concept"], ["directory", "repo"], ["doc"], ["service", "endpoint", "host", "rpc_service", "rpc", "graphql_field", "topic", "table", "workload", "flag", "config"], ["file", "symbol"], ["ticket", "pr", "note", "meeting"]] {
-            for node in try await store.search(question, kinds: kinds, limit: limit) where seen.insert(node.id).inserted {
+        let subject = KnowledgeWords.subject(of: question.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }).joined(separator: " ")
+        let groups = [["concept"], ["directory", "repo"], ["doc"], ["service", "endpoint", "host", "rpc_service", "rpc", "graphql_field", "topic", "table", "workload", "flag", "config"], ["file", "symbol"], ["ticket", "pr", "note", "meeting"]]
+        for kinds in groups {
+            for node in try await store.search(subject, kinds: kinds, limit: limit) where seen.insert(node.id).inserted {
                 picked.append(node)
             }
         }
         // Prefer what Claude has summarized, keep the order otherwise.
-        let ranked = picked.enumerated().sorted { a, b in
+        var ranked = picked.enumerated().sorted { a, b in
             let (sa, sb) = (a.element.summary.isEmpty ? 1 : 0, b.element.summary.isEmpty ? 1 : 0)
             return sa != sb ? sa < sb : a.offset < b.offset
-        }.map(\.element).prefix(limit)
+        }.map(\.element)
+        // Too few have every word of the question: then what has some of them, and what's close in meaning.
+        if ranked.count < limit {
+            let kinds = groups.flatMap { $0 }
+            let some = try await store.search(question, kinds: kinds, limit: limit, question: true)
+            let close = try await store.nodes(ids: await semanticSearch(question, limit: limit)).filter { kinds.contains($0.kind) }
+            let byID = Dictionary((some + close).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            ranked += KnowledgeAnalysis.fuse([some.map(\.id), close.map(\.id)]).filter { seen.insert($0).inserted }.compactMap { byID[$0] }
+        }
+        ranked = Array(ranked.prefix(limit))
         var results: [JSONValue] = []
         var directorySummaries: [String: String] = [:]
         for node in ranked {

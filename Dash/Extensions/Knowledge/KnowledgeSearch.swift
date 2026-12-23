@@ -39,6 +39,20 @@ enum KnowledgeWords {
         if node.kind == "file" || node.kind == "directory" { parts += subwords((node.path as NSString).lastPathComponent) }
         return parts.filter { seen.insert($0).inserted }.joined(separator: " ")
     }
+
+    /// Words a question is asked with rather than about.
+    static let questionWords: Set<String> = [
+        "a", "about", "an", "and", "any", "are", "as", "at", "be", "been", "by", "can", "could", "did", "do", "does", "for", "from", "had", "has",
+        "have", "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "of", "on", "or", "our", "s", "should", "show", "so", "t", "tell",
+        "that", "the", "their", "them", "there", "these", "they", "this", "those", "to", "us", "was", "we", "were", "what", "when", "where",
+        "which", "who", "why", "will", "with", "would", "you", "your",
+    ]
+
+    /// The words of a question that say what it's about, all of them when none does.
+    static func subject(of terms: [String]) -> [String] {
+        let kept = terms.filter { !questionWords.contains($0.lowercased()) }
+        return kept.isEmpty ? terms : kept
+    }
 }
 
 extension KnowledgeStore {
@@ -152,8 +166,20 @@ extension KnowledgeStore {
     /// "invoice exporter" is InvoiceExporter) comes first; then matches ranked by text relevance,
     /// how central the node is, how recent (for tickets, PRs, notes…), and whether its name starts
     /// with a word of the query. A camelCase or snake_case word of the query also matches its parts.
-    func search(_ query: String, kinds: [String] = [], limit: Int = 30, now: Date = .now) throws -> [KnowledgeNode] {
-        let terms = query.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
+    /// Every word has to match; with `question`, those it's asked with ("how does…") don't count, and
+    /// what matches only some of the others comes after what matches them all.
+    func search(_ query: String, kinds: [String] = [], limit: Int = 30, question: Bool = false, now: Date = .now) throws -> [KnowledgeNode] {
+        let words = query.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init)
+        guard question else { return try search(query, terms: words, kinds: kinds, limit: limit, anyTerm: false, now: now) }
+        let subject = KnowledgeWords.subject(of: words)
+        let all = try search(query, terms: subject, kinds: kinds, limit: limit, anyTerm: false, now: now)
+        guard all.count < limit, subject.count > 1 else { return all }
+        var seen = Set(all.map(\.id))
+        let some = try search(query, terms: subject, kinds: kinds, limit: limit, anyTerm: true, now: now)
+        return Array((all + some.filter { seen.insert($0.id).inserted }).prefix(limit))
+    }
+
+    private func search(_ query: String, terms: [String], kinds: [String], limit: Int, anyTerm: Bool, now: Date) throws -> [KnowledgeNode] {
         guard !terms.isEmpty else { return [] }
         let kindFilter = kinds.isEmpty ? "" : " AND n.kind IN (\(kinds.map { "'\($0.replacingOccurrences(of: "'", with: ""))'" }.joined(separator: ",")))"
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -167,7 +193,7 @@ extension KnowledgeStore {
             let whole = "\"\(term.lowercased())\"*"
             guard parts.count > 1 else { return whole }
             return "(\(whole) OR (\(parts.map { "\"\($0)\"*" }.joined(separator: " "))))"
-        }.joined(separator: " ")
+        }.joined(separator: anyTerm ? " OR " : " ")
         let statement = try prepare("""
             SELECT n.*, bm25(nodes_fts, 10.0, 5.0, 2.0, 1.0, 6.0) FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
             WHERE nodes_fts MATCH ?1\(kindFilter) ORDER BY bm25(nodes_fts, 10.0, 5.0, 2.0, 1.0, 6.0) LIMIT ?2
