@@ -278,6 +278,9 @@ actor KnowledgeStore {
         let files = "file:" + String(repo.dropFirst(5)) + "/"
         try run("DELETE FROM edges WHERE source >= ?1 AND source < ?2 AND \(Self.filedSource)", [files, String(files.dropLast()) + "0"])
         try run("DELETE FROM refs WHERE repo = ?1", [repo])
+        // Its bookkeeping ("files:", "history:", "indexed:"… + the id): a repository added again
+        // is indexed from scratch, and one moved into this path later doesn't collide with them.
+        try run("DELETE FROM meta WHERE substr(key, -1 - length(?1)) = ':' || ?1", [repo])
     }
 
     /// Drops the edges one writer made (e.g. "git" before re-reading history, an extension's
@@ -295,6 +298,11 @@ actor KnowledgeStore {
     /// Drops nodes of `kind` written by `source` that aren't in `keep` (entities that disappeared).
     func prune(source: String, keep: Set<String>) throws {
         for id in try strings("SELECT id FROM nodes WHERE source = ?1", [source]) where !keep.contains(id) { try removeNode(id) }
+    }
+
+    /// The meta keys that start with `prefix`.
+    func metaKeys(prefix: String) throws -> [String] {
+        try strings("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1", [prefix])
     }
 
     func setSummary(_ id: String, _ summary: String) throws {
