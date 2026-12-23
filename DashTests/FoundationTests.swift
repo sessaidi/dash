@@ -172,6 +172,8 @@ struct HotInstallTests {
         let notes = FakeFeature(id: "hot-notes")
         try host.addHotLoaded([notes])
         #expect(ObjectIdentifier(host.container) != before)
+        // Permission grants are saved to the new store, not the retired one.
+        #expect(host.permissionCenter.store === host.context)
         // A model fetched before the schema grew (a sync holding it across an await) stays usable.
         kept.title = "Still usable"
         #expect(kept.title == "Still usable")

@@ -294,6 +294,8 @@ final class ExtensionHost: ExtensionContext {
             // the network, an open sheet) stay usable instead of crashing as destroyed.
             retiredContainers.append(container)
             container = try Self.makeContainer(models: (extensions + items).flatMap(\.models), inMemory: inMemory)
+            // Permission grants go to the new store, not the retired one.
+            permissionCenter.store = container.mainContext
             if !inMemory { DatabaseVault.shared.attach(container) }
             DashLog.info("Store schema grown for \(items.map(\.id).joined(separator: ", "))", category: "plugins")
         }
