@@ -3,7 +3,9 @@ import Foundation
 import Testing
 @testable import DashKit
 
-/// The sentinel blocks and reports any request a Dashii tool makes.
+/// The sentinel blocks and reports any request a Dashii tool makes. One at a time: requests
+/// through `URLSession.shared` are reported to every recording that runs.
+@Suite(.serialized)
 @MainActor
 struct NetworkSentinelTests {
     @Test func blocksRequestsThroughTheConnection() async throws {
