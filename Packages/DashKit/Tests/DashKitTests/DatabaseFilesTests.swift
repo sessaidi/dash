@@ -1,6 +1,8 @@
 @testable @_spi(DashHost) import DashKit
+import DashKitTesting
 import Foundation
 import SwiftData
+import SwiftUI
 import Testing
 
 /// One model, before and after a change, as two versions of an extension would declare it.
@@ -333,5 +335,55 @@ struct DatabaseFilesTests {
         let spec = DatabaseSpec.owned(models: [After.Entry.self])
         try files.adopt(spec, of: "acme", from: [shared])
         try withDatabase(spec) { try #expect($0.context.fetch(FetchDescriptor<After.Entry>()).map(\.title) == ["one"]) }
+    }
+
+    // MARK: Through a host
+
+    final class Owner: DashExtension {
+        let id = "acme", name = "Acme", systemImage = "shippingbox"
+        var databases: [DatabaseSpec] {
+            [.owned(migrations: DatabaseFilesTests.notes, exports: ["notes"]),
+             .owned("private", migrations: DatabaseFilesTests.notes),
+             .mirror(version: 2, models: [Before.Entry.self], shared: true)]
+        }
+        func settingsView() -> AnyView { AnyView(EmptyView()) }
+        func start(host: any ExtensionContext) {}
+        func stop() {}
+    }
+
+    @Test func readersGetWhatIsSharedAtAVersionTheyKnow() throws {
+        defer { cleanUp() }
+        let owner = Owner(), host = try TestHost([owner])
+        host.databaseFolder = root
+        #expect(host.reading("acme", versions: 1...1) == nil)
+        try host.database(of: owner).sql?.run("INSERT INTO notes VALUES ('a')")
+        let mirror = try host.database("mirror", of: owner)
+        mirror.context.insert(Before.Entry("one"))
+        try mirror.context.save()
+        _ = try host.database("private", of: owner)
+
+        let reader = try #require(host.reading("acme", versions: 1...1))
+        #expect(reader.isReadOnly)
+        #expect(try reader.sql?.count("notes") == 1)
+        #expect(throws: SQLError.self) { try reader.sql?.run("DELETE FROM notes") }
+        #expect(host.reading("acme", versions: 2...3) == nil)
+        #expect(host.reading("acme", "private", versions: 1...1) == nil)
+        #expect(host.reading("nobody", versions: 1...1) == nil)
+
+        let rows = try #require(host.reading("acme", "mirror", models: [Before.Entry.self], versions: 2...2))
+        #expect(rows.counts().map(\.rows) == [1])
+        #expect(host.reading("acme", "mirror", models: [After.Entry.self], versions: 2...2) == nil)
+        #expect(host.reading("acme", "mirror", models: [Before.Entry.self], versions: 1...1) == nil)
+        #expect(throws: ToolError.self) { try host.database("other", of: owner) }
+    }
+
+    @Test func aTestHostKeepsDatabasesInMemory() throws {
+        let owner = Owner(), host = try TestHost([owner]), other = try TestHost([owner])
+        let database = try host.database("mirror", of: owner)
+        database.context.insert(Before.Entry("one"))
+        try database.context.save()
+        #expect(database.url == nil)
+        #expect(try host.database("mirror", of: owner) === database)
+        #expect(try other.database("mirror", of: owner).counts().map(\.rows) == [0])
     }
 }

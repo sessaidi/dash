@@ -1,4 +1,4 @@
-import DashKit
+@_spi(DashHost) import DashKit
 import Foundation
 import SwiftData
 
@@ -48,6 +48,27 @@ public final class TestHost: ExtensionContext, @unchecked Sendable {
     public private(set) var addedWidgets: [String] = []
     /// Notes written with `createNote` (title, markdown, folder).
     public private(set) var notes: [(title: String, markdown: String, folder: String?)] = []
+
+    /// Where the extensions' databases are kept. nil: in memory, a new one per host. Set a
+    /// temporary folder to test what survives a relaunch, or one extension reading another's.
+    public var databaseFolder: URL?
+    private var databases: [String: ExtensionDatabase] = [:]
+
+    public func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
+        let key = "\(owner.id)/\(name)"
+        if let open = databases[key] { return open }
+        guard let spec = owner.databases.first(where: { $0.name == name }) else { throw ToolError("\(owner.name) declares no database named \(name).") }
+        let opened = try databaseFolder.map { try DatabaseFiles(root: $0).open(spec, of: owner.id) } ?? DatabaseFiles.openInMemory(spec, of: owner.id)
+        let database = ExtensionDatabase(opened)
+        databases[key] = database
+        return database
+    }
+
+    /// Reads files only, like Dash: set `databaseFolder` first.
+    public func reading(_ extensionID: String, _ name: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase? {
+        guard let databaseFolder, let spec = extensions.first(where: { $0.id == extensionID })?.databases.first(where: { $0.name == name }) else { return nil }
+        return DatabaseFiles(root: databaseFolder).openToRead(spec, of: extensionID, models: models, versions: versions).map(ExtensionDatabase.init)
+    }
 
     /// `models`: the SwiftData models the extensions under test persist.
     public init(_ extensions: [any DashExtension] = [], models: [any PersistentModel.Type] = []) throws {

@@ -19,8 +19,12 @@ public protocol DashExtension: AnyObject {
     /// Integrations that add capabilities when connected but aren't needed.
     var optional: [String] { get }
 
-    /// SwiftData models it persists; they join the app-wide store (known at launch).
+    /// SwiftData models kept in Dash's own store. Before DashKit 2.8 it was the only place; new
+    /// code declares `databases` instead, where the extension's tables are its own.
     var models: [any PersistentModel.Type] { get }
+    /// The databases it owns (DashKit 2.8): Dash creates, updates and backs them up, and the
+    /// extension reads and writes them through `host.database(of: self)`. See `DatabaseSpec`.
+    var databases: [DatabaseSpec] { get }
     /// Keychain items it keeps (shown, and removable, in Settings).
     var secretKeys: [SecretKey] { get }
     var secrets: SecretStore? { get }
@@ -83,6 +87,7 @@ extension DashExtension {
     public var requires: [String] { [] }
     public var optional: [String] { [] }
     public var models: [any PersistentModel.Type] { [] }
+    public var databases: [DatabaseSpec] { [] }
     public var aiTasks: [AITask] { [] }
     public var suggestions: [Suggestion] { [] }
     public var components: [MarkdownComponentType] { [] }
@@ -353,9 +358,34 @@ public protocol ExtensionContext: AnyObject, Sendable {
     /// changed, the owning integration's executor runs it, and remote writes anyone but the
     /// user asks for wait for the user's approval. Use `perform` and `propose`.
     var actionQueue: ActionQueue { get }
+    /// One of the databases `owner` declares, to read and write (DashKit 2.8). An extension asks
+    /// for its own; for another's, use `reading`. Throws when it couldn't be opened: its file is
+    /// kept, and Settings shows why.
+    func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase
+    /// Another extension's database, read-only: nil when there's none, it isn't shared, or it's at
+    /// a version outside `versions`; read through the extension's tools then. `models` are the
+    /// reader's own copies of its SwiftData models, compiled from the owner's schema file.
+    func reading(_ extensionID: String, _ name: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase?
 }
 
 extension ExtensionContext {
+    /// Default for hosts before DashKit 2.8 (and test fakes).
+    public func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
+        throw ToolError("This host has no databases for extensions.")
+    }
+    public func reading(_ extensionID: String, _ name: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase? { nil }
+
+    /// The first (usually only) database `owner` declares.
+    public func database(of owner: any DashExtension) throws -> ExtensionDatabase {
+        guard let spec = owner.databases.first else { throw ToolError("\(owner.name) declares no database.") }
+        return try database(spec.name, of: owner)
+    }
+
+    /// Another extension's SQL database, read-only.
+    public func reading(_ extensionID: String, _ name: String = "main", versions: ClosedRange<Int>) -> ExtensionDatabase? {
+        reading(extensionID, name, models: [], versions: versions)
+    }
+
     /// Default for hosts without a notes vault (test fakes).
     public func createNote(title: String, markdown: String, folder: String?) throws -> URL {
         throw ToolError("This host has no notes vault.")
