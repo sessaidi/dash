@@ -26,9 +26,11 @@ final class BasicsExtension: DashExtension {
                            required: ["title"], effect: .local,
                            target: { input in ["folder", "title"].compactMap { input[$0]?.string }.joined(separator: " / ") },
                            describe: { "Create the note “\($0["title"]?.string ?? "")”" }) { [weak self] input in
-                guard let host = self?.host else { throw ToolError("Dash isn't ready.") }
-                let url = try host.createNote(title: input["title"]?.string ?? "Untitled", markdown: input["markdown"]?.string ?? "",
-                                              folder: input["folder"]?.string)
+                // Local actions run without asking, so this one only adds: a taken title gets a
+                // number instead of replacing the user's note.
+                guard let host = self?.host as? ExtensionHost else { throw ToolError("Dash isn't ready.") }
+                let url = try host.createNewNote(title: input["title"]?.string ?? "Untitled", markdown: input["markdown"]?.string ?? "",
+                                                 folder: input["folder"]?.string)
                 return ["note": .string(url.deletingPathExtension().lastPathComponent)]
             },
             ActionExecutor(id: "dash.notification.send", title: "macOS notification", summary: "Show a macOS notification.",

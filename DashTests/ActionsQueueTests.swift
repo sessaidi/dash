@@ -114,4 +114,18 @@ struct ActionsQueueTests {
         #expect(HookEngine.placeholders(for: trigger).contains("first.<field>") && HookEngine.placeholders(for: .dataChanged(kind: "*", query: nil, key: nil)).contains("scope"))
         #expect(HookAction.queue(action: "acme.issue.comment.add", input: "{}").summary == "Queue acme.issue.comment.add")
     }
+
+    @Test func theNoteActionNeverReplacesANote() async throws {
+        let vault = FileManager.default.temporaryDirectory.appending(path: "dash-actions-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = NotesExtension(defaults: UserDefaults(suiteName: "actions-notes-\(UUID())")!, vault: vault)
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "actions-\(UUID())")!),
+                                     extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
+        host.ext(BasicsExtension.self)?.start(host: host)
+        let mine = try notes.store.create(title: "Plan", markdown: "My plan\n")
+        let record = try await host.propose("dash.note.create", ["title": "Plan", "markdown": "Overwritten?"], by: .flow("Digest"))
+        #expect(record.status == .done && record.result?["note"] == "Plan 2")
+        #expect(notes.store.read(mine) == "My plan\n")
+        #expect(notes.store.note(titled: "Plan 2").map { notes.store.read($0) } == "Overwritten?")
+    }
 }

@@ -357,6 +357,15 @@ final class ExtensionHost: ExtensionContext {
         return note.url
     }
 
+    /// A new note that never replaces one: a taken title gets a number ("Plan 2"), as when the
+    /// user adds a note. Queued actions run without the user's approval, so they use this one.
+    func createNewNote(title: String, markdown: String, folder: String?) throws -> URL {
+        guard let notes = ext(NotesExtension.self) else { throw ToolError("Notes isn't available.") }
+        let note = try notes.store.create(title: title, markdown: markdown, folder: folder)
+        activity.emit("note.created", source: "notes", title: "Note “\(note.title)” created", importance: .info)
+        return note.url
+    }
+
     // MARK: AI choices
 
     /// Bumped on every change so views showing AI settings refresh.
