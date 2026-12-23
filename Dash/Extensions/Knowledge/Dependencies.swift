@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 import SQLite3
 
@@ -49,7 +50,8 @@ struct DependencyExtractor: CodeExtractor {
             guard seen.insert(id).inserted, id != manifest.module.map({ Self.id(language: manifest.language, name: $0) }) else { continue }
             result.nodes.append(Self.node(id: id, language: manifest.language))
             result.edges.append(KnowledgeEdge(src: owner, dst: id, kind: "depends_on"))
-            if !dependency.version.isEmpty { result.refs.append(KnowledgeRef(src: id, kind: Self.refKind, names: [dependency.version])) }
+            // An npm version can be a git URL with a token in it.
+            if !dependency.version.isEmpty { result.refs.append(KnowledgeRef(src: id, kind: Self.refKind, names: [Sanitizer.clean(dependency.version)])) }
         }
         if let module = manifest.module, !module.isEmpty {
             let id = Self.id(language: manifest.language, name: module)

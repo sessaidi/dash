@@ -176,8 +176,10 @@ struct CIExtractor: CodeExtractor {
 
     // MARK: Deploys and targets
 
+    /// Secrets are masked before the line is cut: half a token has no shape to recognise.
     static func firstLine(_ text: String) -> String {
-        let line = text.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        let first = text.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        let line = Sanitizer.clean(first)
         let more = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count > 1
         let short = line.count > 120 ? String(line.prefix(119)) + "…" : line
         return more ? short + " …" : short

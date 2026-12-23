@@ -131,6 +131,22 @@ struct KnowledgeCoreFixesTests {
         #expect(!cut.touches(3...5) && cut.touches(3...6) && cut.touches(5...8) && !cut.touches(6...8))
     }
 
+    // MARK: Secrets
+
+    @Test func documentsAreMaskedFromTitleToText() async throws {
+        let root = try makeRoot([
+            "docs/setup.md": "# Setup with api_key=abcd1234efgh\n\n## Use password=hunter2-prod here\n\nSome text about the setup of things.\n",
+            "docs/adr/0001.md": "# ADR 1: Keep db_password=hunter2-prod in Vault\n\nStatus: Accepted\n\nThe old value was client_secret=abcd1234efgh.\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.nodes(kind: "decision").count == 1)
+        #expect(try await store.nodes(kind: "doc").count == 2)
+        let leaks = try await store.query("SELECT id FROM nodes WHERE name || qualified || signature || summary LIKE '%hunter2%' OR name || qualified || signature || summary LIKE '%abcd1234%'")
+        #expect(leaks.isEmpty, "\(leaks)")
+    }
+
     // MARK: Queries
 
     @Test func anEndlessQueryIsStopped() async throws {

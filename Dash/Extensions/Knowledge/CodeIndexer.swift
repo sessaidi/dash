@@ -439,6 +439,8 @@ struct CodeIndexer: Sendable {
         for name in reads { edges.append(KnowledgeEdge(src: file, dst: "env:" + name, kind: "reads_env", source: "code")) }
         for name in sets { edges.append(KnowledgeEdge(src: file, dst: "env:" + name, kind: "sets_env", source: "code")) }
         if language == "markdown", KnowledgeAnalysis.isDecision(path: path, text: text) {
+            // Its title and text go through secret masking, like other documents.
+            let text = Sanitizer.clean(text)
             let record = KnowledgeAnalysis.decision(text)
             let id = "decision:" + root.path + "/" + path
             nodes.append(KnowledgeNode(id: id, kind: "decision", name: record.title, qualified: record.title, repo: repoID, path: path,

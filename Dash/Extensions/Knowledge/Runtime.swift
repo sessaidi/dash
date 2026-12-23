@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 
 /// Workloads: what a repository runs and how, `workload:<repoID>:<Kind>/<name>`. Read from
@@ -283,7 +284,7 @@ struct RuntimeExtractor: CodeExtractor {
             facts += SourceScan.matches(#"\bschedule\s*=\s*"([^"]+)""#, in: body).map { "schedule=" + $0[1] }
             facts += SourceScan.matches(#"\bcontainer_port\s*=\s*(\d+)"#, in: body).map { "port=" + $0[1] }
             facts += SourceScan.matches(#"\bname\s*=\s*"([A-Z][A-Z0-9_]+)""#, in: body).map { "env=" + $0[1] }
-            facts += SourceScan.matches(#"\bchart\s*=\s*"([^"]+)""#, in: body).map { "chart=" + $0[1] }
+            facts += SourceScan.matches(#"\bchart\s*=\s*"([^"]+)""#, in: body).map { "chart=" + Sanitizer.clean($0[1]) }
             result.append(Found(kind: kind, name: name, facts: facts, line: symbol.line))
         }
         return result

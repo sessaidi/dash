@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 
 /// Configuration and documents, read for what they declare and point at:
@@ -6,6 +7,8 @@ import Foundation
 /// - YAML: Kubernetes resources ("Deployment/api") with their images, or top-level keys;
 /// - TOML: tables; JSON: package.json scripts and dependencies, or top-level keys;
 /// - Makefile: targets and includes; Markdown: headings, and links to other files.
+/// Signatures say what a declaration is, never a value it's given; the commands, comments and
+/// headings among them go through secret masking.
 enum StructuredParser {
     static func parse(_ text: String, language: String) -> ParsedFile {
         let lines = text.components(separatedBy: "\n")
@@ -68,8 +71,9 @@ enum StructuredParser {
             for reference in matches(#"\b(module\.[\w-]+|var\.[\w-]+|data\.[\w-]+\.[\w-]+|local\.[\w-]+|[a-z][a-z0-9]*_[a-z0-9_]+\.[\w-]+)"#, in: body) {
                 if reference[1] != name { calls.insert(reference[1]) }
             }
-            if keyword == "module", let source = matches(#"source\s*=\s*"([^"]+)""#, in: body).first?[1] { imports.append(source) }
-            symbols.append(symbol(name, keyword, line: index + 1, end: end + 1, line, calls: calls))
+            if keyword == "module", let source = matches(#"source\s*=\s*"([^"]+)""#, in: body).first?[1] { imports.append(Sanitizer.clean(source)) }
+            // Up to its brace: `variable "x" { default = "…" }` on one line gives a value.
+            symbols.append(symbol(name, keyword, line: index + 1, end: end + 1, match[0], calls: calls))
             index = end + 1
         }
         return ParsedFile(language: "terraform", symbols: symbols, imports: imports)
@@ -106,9 +110,10 @@ enum StructuredParser {
                 }
                 symbols.append(symbol(name, "k8s." + kind, line: line, end: document.end + 1, "\(kind)/\(name)", calls: calls))
             } else {
+                // The key alone: what follows it is a value, possibly a secret.
                 for (offset, line) in body.enumerated() {
                     guard let key = matches(#"^([A-Za-z_][\w.\-/]*):(?:\s|$)"#, in: line).first?[1] else { continue }
-                    symbols.append(symbol(key, "key", line: document.start + offset + 1, end: document.start + offset + 1, line))
+                    symbols.append(symbol(key, "key", line: document.start + offset + 1, end: document.start + offset + 1, key))
                 }
             }
         }
@@ -140,7 +145,7 @@ enum StructuredParser {
         // package.json: its scripts, and dependencies as imports.
         if object["dependencies"] != nil || object["scripts"] != nil || object["devDependencies"] != nil {
             for (name, command) in (object["scripts"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                symbols.append(symbol(name, "script", line: line(of: name), end: line(of: name), "\(name): \(command)"))
+                symbols.append(symbol(name, "script", line: line(of: name), end: line(of: name), "\(name): " + Sanitizer.clean("\(command)")))
             }
             for key in ["dependencies", "devDependencies", "peerDependencies"] {
                 imports += (object[key] as? [String: Any])?.keys.sorted() ?? []
@@ -163,7 +168,7 @@ enum StructuredParser {
                 if let last = symbols.indices.last { symbols[last].endLine = index }
                 // Prerequisites are the targets it depends on.
                 let prerequisites = Set(target[2].split(separator: " ").map(String.init).filter { !$0.isEmpty })
-                symbols.append(symbol(target[1], "target", line: index + 1, end: index + 1, line, calls: prerequisites))
+                symbols.append(symbol(target[1], "target", line: index + 1, end: index + 1, Sanitizer.clean(line), calls: prerequisites))
             } else if line.hasPrefix("\t"), let last = symbols.indices.last {
                 symbols[last].endLine = index + 1
                 // `$(MAKE) other` and `make other` inside a recipe.
@@ -182,11 +187,12 @@ enum StructuredParser {
             if inFence { continue }
             if let heading = matches(#"^(#{1,4})\s+(.+?)\s*#*\s*$"#, in: line).first {
                 let level = heading[1].count
+                let title = Sanitizer.clean(heading[2])
                 // A heading's section runs until the next heading of the same or a higher level.
                 for previous in symbols.indices.reversed() where symbols[previous].endLine == lines.count {
                     if Int(symbols[previous].kind.dropFirst(1)) ?? 9 >= level { symbols[previous].endLine = index }
                 }
-                symbols.append(symbol(heading[2], "h\(level)", line: index + 1, end: lines.count, line))
+                symbols.append(symbol(title, "h\(level)", line: index + 1, end: lines.count, heading[1] + " " + title))
             }
             // Links to files in the repository (not web links or anchors).
             for link in matches(#"\]\(([^)#\s]+)(?:#[^)]*)?\)"#, in: line) where !link[1].contains("://") && !link[1].hasPrefix("mailto:") {
