@@ -196,4 +196,16 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(try routes("api/openapi.yaml", "openapi: 3.0.0\nservers:\n- description: Production\n  url: https://api.acme.test/v1\ntags:\n- name: users\npaths:\n  /users:\n    get:\n      operationId: listUsers\n",
                            with: OpenAPIExtractor()) == ["GET /v1/users": "listUsers"])
     }
+
+    @Test func findsOpenAPILinesInOnePass() throws {
+        let filler = String(repeating: "lorem ipsum ", count: 100)
+        let paths = (0..<600).map { "\"/r\($0)/{id}\": {\"get\": {\"description\": \"\(filler)\"}}" }.joined(separator: ",\n")
+        let text = "{\"openapi\": \"3.0.0\", \"paths\": {\n\(paths),\n\"\\/last\": {\"get\": {}}}}"
+        let clock = ContinuousClock()
+        var operations: [OpenAPIExtractor.Operation] = []
+        #expect(clock.measure { operations = OpenAPIExtractor.json(text) ?? [] } < .seconds(2))
+        #expect(operations.count == 601)
+        #expect(operations.first { $0.path == "/r0/{id}" }?.line == 2 && operations.first { $0.path == "/r599/{id}" }?.line == 601)
+        #expect(operations.first { $0.path == "/last" }?.line == 602)
+    }
 }
