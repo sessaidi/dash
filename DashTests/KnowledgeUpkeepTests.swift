@@ -51,4 +51,24 @@ struct KnowledgeUpkeepTests {
         try await store.moveRepository(from: "/code/billing-api", to: "/code/billing")
         #expect(try await store.meta("files:repo:/code/billing") == "a.go")
     }
+
+    @Test func aPrunedEntityOthersMentionStaysAsAPlaceholder() async throws {
+        let store = try KnowledgeStore(url: nil)
+        let tickets = [KnowledgeEntity(id: "ticket:KAN-123", kind: "ticket", title: "Refund total is off", text: "Off by a cent."),
+                       KnowledgeEntity(id: "ticket:KAN-124", kind: "ticket", title: "Unrelated", text: "")]
+        let pr = KnowledgeEntity(id: "pr:acme/billing#7", kind: "pr", title: "Fix the refund total", text: "Fixes KAN-123.")
+        try await KnowledgeLinker.ingest(tickets, source: "atlassian", into: store)
+        try await KnowledgeLinker.ingest([pr], source: "github", into: store)
+
+        // The tickets leave Jira's list: the one the PR names stays, with the PR's link.
+        try await KnowledgeLinker.ingest([], source: "atlassian", into: store)
+        let ticket = try #require(try await store.node("ticket:KAN-123"))
+        #expect(ticket.source == "link" && ticket.signature.isEmpty)
+        #expect(try await store.neighbors("ticket:KAN-123", kinds: ["mentions"]).map(\.node.id) == ["pr:acme/billing#7"])
+        #expect(try await store.node("ticket:KAN-124") == nil)
+        // Back in the list: the full ticket again.
+        try await KnowledgeLinker.ingest(tickets, source: "atlassian", into: store)
+        #expect(try await store.node("ticket:KAN-123")?.name == "Refund total is off")
+        #expect(try await store.neighbors("ticket:KAN-123", kinds: ["mentions"]).count == 1)
+    }
 }

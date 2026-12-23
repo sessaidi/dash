@@ -295,9 +295,18 @@ actor KnowledgeStore {
         }
     }
 
-    /// Drops nodes of `kind` written by `source` that aren't in `keep` (entities that disappeared).
+    /// Drops nodes written by `source` that aren't in `keep` (entities that disappeared), after
+    /// `source`'s old edges were removed. One that something still points at (a ticket a PR or a
+    /// commit mentions) stays as a bare placeholder with those edges: their writers skip
+    /// re-ingesting unchanged entities, so edges deleted here would never come back.
     func prune(source: String, keep: Set<String>) throws {
-        for id in try strings("SELECT id FROM nodes WHERE source = ?1", [source]) where !keep.contains(id) { try removeNode(id) }
+        for id in try strings("SELECT id FROM nodes WHERE source = ?1", [source]) where !keep.contains(id) {
+            // "people" links are rebuilt from the person nodes after every ingest.
+            let pointedAt = try !strings("SELECT 1 FROM edges WHERE dst = ?1 AND source != 'people' LIMIT 1", [id]).isEmpty
+            guard pointedAt, let old = try node(id) else { try removeNode(id); continue }
+            try run("DELETE FROM edges WHERE src = ?1", [id])
+            try upsert([KnowledgeNode(id: id, kind: old.kind, name: old.name, qualified: old.qualified, source: "link")])
+        }
     }
 
     /// The meta keys that start with `prefix`.
