@@ -85,7 +85,8 @@ struct NotePDFExporter {
     // MARK: Pieces
 
     private func pieces(for note: (title: String, source: String)) -> [Piece] {
-        let document = NoteDocument(note.source)
+        // Only installed components render; other `@Name` lines print as written.
+        let document = NoteDocument(note.source, components: Set(NoteRenderContext.components(in: host).keys))
         let context = NoteRenderContext(host: host, source: note.source, lineOffset: document.bodyLineOffset,
                                         noteTitle: note.title, depth: 0, printing: true,
                                         printSize: CGSize(width: contentWidth, height: bodyHeight - 40), onChange: nil)
