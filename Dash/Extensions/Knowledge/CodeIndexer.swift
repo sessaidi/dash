@@ -81,15 +81,28 @@ struct CodeIndexer: Sendable {
         // never the parsed file, the text or the extracted nodes: those go to the store in
         // batches of 200 and are released.
         var changed: [ChangedFile] = []
+        var parsedPaths = Set<String>()
         var touchedDirectories = Set<String>()
         // Written in batches, one transaction each.
         var batch: [KnowledgeStore.FileGraph] = []
+        // Types elsewhere that extend a symbol of a file about to be replaced, with the name they
+        // extend: resolved again once the files are written, as the symbol may have moved.
+        var inheritors: [(id: String, name: String)] = []
         var marked = interrupted
         func flush() async throws {
             guard !batch.isEmpty else { return }
             if !marked {
                 try await store.setMeta(indexingKey, "1")
                 marked = true
+            }
+            for file in batch where indexed[file.path] != nil {
+                for row in try await store.strings("""
+                    SELECT e.src || char(31) || n.name FROM nodes n JOIN edges e ON e.dst = n.id AND e.kind = 'inherits'
+                    WHERE n.repo = ?1 AND n.path = ?2 AND n.kind = 'symbol'
+                    """, [repoID, file.path]) {
+                    let parts = row.split(separator: "\u{1f}", maxSplits: 1)
+                    if parts.count == 2 { inheritors.append((String(parts[0]), String(parts[1]))) }
+                }
             }
             try await store.replaceFiles(repo: repoID, batch)
             batch.removeAll(keepingCapacity: true)
@@ -129,6 +142,7 @@ struct CodeIndexer: Sendable {
             batch.append(fileGraph)
             if batch.count >= 200 { try await flush() }
             changed.append(kept)
+            parsedPaths.insert(path)
             report.parsed += 1
             report.symbols += kept.symbols.count
             touchedDirectories.formUnion(Self.ancestors(of: path))
@@ -219,15 +233,17 @@ struct CodeIndexer: Sendable {
             var inheritEdges: [KnowledgeEdge] = []
             for file in changed {
                 for symbol in file.symbols where !symbol.inherits.isEmpty {
-                    let id = symbol.id
-                    for name in symbol.inherits {
-                        let targets = (index[name] ?? []).filter { $0 != id && !$0.contains("#" + name + ".") }
-                        let sameFile = targets.filter { Self.path(ofSymbol: $0, root: root.path) == file.path }
-                        let chosen = !sameFile.isEmpty ? sameFile : targets.count <= 2 ? targets : []
-                        for target in chosen { inheritEdges.append(KnowledgeEdge(src: id, dst: target, kind: "inherits", weight: 1 / Double(chosen.count), source: "code")) }
-                    }
+                    inheritEdges += Self.inheritEdges(from: symbol.id, path: file.path, names: symbol.inherits, index: index, root: root.path)
                 }
             }
+            // Types in unchanged files that extended a symbol of a replaced file: replacing it dropped
+            // their edge when the symbol moved or went, and their own file won't be parsed again.
+            for (id, name) in inheritors {
+                let path = Self.path(ofSymbol: id, root: root.path)
+                guard current.contains(path), !parsedPaths.contains(path) else { continue }
+                inheritEdges += Self.inheritEdges(from: id, path: path, names: [name], index: index, root: root.path)
+            }
+            inheritors = []
             changed = []
             try await store.upsert(inheritEdges)
         }
@@ -262,6 +278,19 @@ struct CodeIndexer: Sendable {
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
         return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)-\(info.st_size)"
+    }
+
+    /// `inherits` edges from a type to the repository's types named as its supertypes: those in its
+    /// own file first, else the name's types when there are at most two.
+    static func inheritEdges(from id: String, path: String, names: [String], index: CallIndex, root: String) -> [KnowledgeEdge] {
+        var edges: [KnowledgeEdge] = []
+        for name in names {
+            let targets = (index[name] ?? []).filter { $0 != id && !$0.contains("#" + name + ".") }
+            let sameFile = targets.filter { Self.path(ofSymbol: $0, root: root) == path }
+            let chosen = !sameFile.isEmpty ? sameFile : targets.count <= 2 ? targets : []
+            for target in chosen { edges.append(KnowledgeEdge(src: id, dst: target, kind: "inherits", weight: 1 / Double(chosen.count), source: "code")) }
+        }
+        return edges
     }
 
     static func milliseconds(_ duration: Duration) -> String {

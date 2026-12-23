@@ -50,4 +50,28 @@ struct KnowledgeIndexingFixesTests {
         #expect(try await store.meta("indexing:" + repo) == nil)
         #expect(try await KnowledgeExtension.index(root.path, store: store, history: false).parsed == 0)
     }
+
+    // MARK: Inheritance
+
+    @Test func aSubclassFollowsItsBaseToAnotherFile() async throws {
+        let root = try makeFixtureRepo([
+            "Base.swift": "class Base {}\n",
+            "Circle.swift": "final class Circle: Base {\n    func area() -> Double { 0 }\n}\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        let circle = "sym:\(root.path)/Circle.swift#Circle"
+        func supertypes() async throws -> [String] {
+            try await store.strings("SELECT dst FROM edges WHERE src = ?1 AND kind = 'inherits'", [circle])
+        }
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await supertypes() == ["sym:\(root.path)/Base.swift#Base"])
+
+        // Base moves to another file; Circle.swift doesn't change.
+        try FileManager.default.removeItem(at: root.appending(path: "Base.swift"))
+        try "class Base {}\n".write(to: root.appending(path: "Shapes.swift"), atomically: true, encoding: .utf8)
+        let report = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(report.parsed == 1 && report.removed == 1)
+        #expect(try await supertypes() == ["sym:\(root.path)/Shapes.swift#Base"])
+    }
 }
