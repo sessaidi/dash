@@ -274,29 +274,31 @@ enum GoRoutes {
         return known.first { needle, _ in imports.contains { $0.contains(needle) } }?.1 ?? "net/http"
     }
 
-    static func find(_ file: ExtractionInput) -> [EndpointExtractor.Route] {
-        let calls = file.matches(SourceScan.regex(#"\.(\#(verbs)|PathPrefix|Group|Route|Mount)\s*\("#))
-        guard !calls.isEmpty else { return [] }
-        let framework = framework(file.parsed.imports)
+    private static func registrations(_ file: ExtractionInput) -> [NSTextCheckingResult] {
+        file.matches(SourceScan.regex(#"\.(\#(verbs)|PathPrefix|Group|Route|Mount)\s*\("#))
+    }
+
+    /// A pattern argument's value: `pat.Get("/x")` → ("GET", "/x"), a string expression → (nil, value).
+    static func pattern(_ argument: String, in file: ExtractionInput) -> (method: String?, path: String)? {
+        if argument.hasPrefix("pat."), let open = argument.firstIndex(of: "("), argument.hasSuffix(")") {
+            let verb = String(argument[argument.index(argument.startIndex, offsetBy: 4)..<open])
+            guard let path = file.evaluate(String(argument[argument.index(after: open)..<argument.index(before: argument.endIndex)])) else { return nil }
+            return (verb == "New" ? "ANY" : verb.uppercased(), path)
+        }
+        guard let value = file.evaluate(argument) else { return nil }
+        // Go 1.22: "GET /users/{id}", optionally with a host before the path.
+        if let match = SourceScan.matches(#"^([A-Z]+)\s+(\S+)$"#, in: value).first, EndpointExtractor.methods.contains(match[1]) {
+            let rest = match[2]
+            return (match[1], rest.hasPrefix("/") ? rest : rest.firstIndex(of: "/").map { String(rest[$0...]) } ?? "/")
+        }
+        return (nil, value)
+    }
+
+    /// The routers' prefixes, and where a sub-router is mounted rather than a route registered.
+    private static func prefixes(_ file: ExtractionInput, calls: [NSTextCheckingResult]) -> (GoPrefixes, mounts: Set<Int>) {
         let functions = Set(file.parsed.symbols.filter { $0.kind == "function" || $0.kind == "method" }.map(\.name))
         let routers = Set(calls.map { RoutePrefixes.key(file.receiver(before: $0.range.location)) })
         let prefixes = GoPrefixes(file)
-
-        /// A pattern argument's value: `pat.Get("/x")` → ("GET", "/x"), a string expression → (nil, value).
-        func pattern(_ argument: String) -> (method: String?, path: String)? {
-            if argument.hasPrefix("pat."), let open = argument.firstIndex(of: "("), argument.hasSuffix(")") {
-                let verb = String(argument[argument.index(argument.startIndex, offsetBy: 4)..<open])
-                guard let path = file.evaluate(String(argument[argument.index(after: open)..<argument.index(before: argument.endIndex)])) else { return nil }
-                return (verb == "New" ? "ANY" : verb.uppercased(), path)
-            }
-            guard let value = file.evaluate(argument) else { return nil }
-            // Go 1.22: "GET /users/{id}", optionally with a host before the path.
-            if let match = SourceScan.matches(#"^([A-Z]+)\s+(\S+)$"#, in: value).first, EndpointExtractor.methods.contains(match[1]) {
-                let rest = match[2]
-                return (match[1], rest.hasPrefix("/") ? rest : rest.firstIndex(of: "/").map { String(rest[$0...]) } ?? "/")
-            }
-            return (nil, value)
-        }
         /// Where a mounted handler's routes live: a sub-router's name, or a function of this file.
         func mountTarget(_ argument: String) -> (receiver: String?, function: String?) {
             var target = argument
@@ -307,16 +309,6 @@ enum GoRoutes {
             }
             return (nil, nil)
         }
-        /// `"GET"`, `http.MethodGet` or a constant → "GET".
-        func method(_ argument: String) -> String? {
-            file.evaluate(argument)?.uppercased() ?? SourceScan.matches(#"Method(\w+)$"#, in: argument).first.map { $0[1].uppercased() }
-        }
-        func chainedMethods(_ chain: [(name: String, arguments: [NSRange], end: Int)]) -> [String] {
-            let listed = chain.first { $0.name == "Methods" }?.arguments.compactMap { method(file.text($0)) } ?? []
-            return listed.isEmpty ? ["ANY"] : listed
-        }
-
-        // Prefixes first, then routes.
         var mounts = Set<Int>()
         for call in calls {
             let verb = file.text(call.range(at: 1))
@@ -339,7 +331,7 @@ enum GoRoutes {
                       let parameter = SourceScan.matches(#"^func\s*\(\s*(\w+)"#, in: file.text(arguments.ranges[1])).first?[1] else { continue }
                 prefixes.open(arguments.ranges[1], parameter: parameter, .init(parent: parent, path: value, offset: dot))
             default:
-                guard arguments.ranges.count == 2, let mounted = pattern(first), mounted.method == nil || mounted.method == "ANY" else { continue }
+                guard arguments.ranges.count == 2, let mounted = pattern(first, in: file), mounted.method == nil || mounted.method == "ANY" else { continue }
                 let value = mounted.path
                 let target = mountTarget(file.text(arguments.ranges[1]))
                 // A net/http subtree ("/static/") is a route unless a router of this file is behind it.
@@ -369,7 +361,25 @@ enum GoRoutes {
             guard !names.isEmpty else { continue }
             prefixes.bind(file.text(match.range(at: 1)), .init(parent: "", path: "", offset: match.range.location, wraps: names, declared: file.text(match.range(at: 2)) == ":="))
         }
+        return (prefixes, mounts)
+    }
 
+    static func find(_ file: ExtractionInput) -> [EndpointExtractor.Route] {
+        let calls = registrations(file)
+        guard !calls.isEmpty else { return [] }
+        let framework = framework(file.parsed.imports)
+
+        /// `"GET"`, `http.MethodGet` or a constant → "GET".
+        func method(_ argument: String) -> String? {
+            file.evaluate(argument)?.uppercased() ?? SourceScan.matches(#"Method(\w+)$"#, in: argument).first.map { $0[1].uppercased() }
+        }
+        func chainedMethods(_ chain: [(name: String, arguments: [NSRange], end: Int)]) -> [String] {
+            let listed = chain.first { $0.name == "Methods" }?.arguments.compactMap { method(file.text($0)) } ?? []
+            return listed.isEmpty ? ["ANY"] : listed
+        }
+
+        // Prefixes first, then routes.
+        let (prefixes, mounts) = prefixes(file, calls: calls)
         var routes: [EndpointExtractor.Route] = []
         for call in calls {
             let verb = file.text(call.range(at: 1))
@@ -390,7 +400,7 @@ enum GoRoutes {
                     methods = [verb]
                     path = file.evaluate(texts[1])
                     handler = texts[2]
-                } else if texts.count >= 2, let registered = pattern(texts[0]) {
+                } else if texts.count >= 2, let registered = pattern(texts[0], in: file) {
                     path = registered.path
                     handler = texts[texts.count - 1]
                     // gorilla: .Methods("GET", "POST") after the registration.
@@ -431,7 +441,142 @@ enum GoRoutes {
                 routes.append(.init(method: method, path: value, line: file.line(at: dot), handler: names, framework: framework))
             }
         }
+        return routes + GojiTables.find(file, prefixes: prefixes)
+    }
+
+    /// The prefix pass alone, for a file whose routers serve another file's routes.
+    fileprivate static func prefixes(_ file: ExtractionInput) -> GoPrefixes { prefixes(file, calls: registrations(file)).0 }
+}
+
+/// goji routes listed as data and registered in a loop: `{pat.Get("/users"), h.Users.List}` in a
+/// slice a function returns or a variable holds. The router they end up on is where that slice is
+/// ranged over or handed over with a router (`wireRoutes(s.subMux, routes(h))`), in the same file
+/// or another of the package.
+private enum GojiTables {
+    static func find(_ file: ExtractionInput, prefixes: GoPrefixes) -> [EndpointExtractor.Route] {
+        guard file.text.contains("goji.io/pat") else { return [] }
+        var routes: [EndpointExtractor.Route] = []
+        var known: [String: String] = [:]
+        for match in file.matches(SourceScan.regex(#"\bpat\.(?:Get|Post|Put|Patch|Delete|Head|Options|New)\("#)) {
+            let offset = match.range.location
+            guard !file.lineText(before: offset).contains("//"), let open = opening(before: offset, in: file), let entry = file.arguments(at: open) else { continue }
+            // `Pattern: pat.Get("/x")` is the same field as `pat.Get("/x")`.
+            let fields = entry.ranges.map { file.text($0).replacingOccurrences(of: #"^\w+\s*:\s*"#, with: "", options: .regularExpression) }.filter { !$0.isEmpty }
+            guard fields.count >= 2, let index = fields.firstIndex(where: { $0.hasPrefix("pat.") }),
+                  let registered = GoRoutes.pattern(fields[index], in: file), let method = registered.method, registered.path.hasPrefix("/") else { continue }
+            let table = table(around: open, in: file)
+            let key = table.map { "\($0.name) \($0.within?.location ?? -1)" } ?? ""
+            let prefix = known[key] ?? table.flatMap { prefix(of: $0, in: file, prefixes: prefixes) } ?? ""
+            known[key] = prefix
+            routes.append(.init(method: method, path: EndpointExtractor.join(prefix, registered.path), line: file.line(at: offset),
+                                handler: EndpointExtractor.handlerNames(fields[index + 1 < fields.count ? index + 1 : 0]), framework: "goji"))
+        }
         return routes
+    }
+
+    /// The `{` of the composite literal a pattern is a field of, nil when it's anything else (an
+    /// argument, a returned value, a statement).
+    private static func opening(before offset: Int, in file: ExtractionInput) -> Int? {
+        guard let open = bracket(before: offset, in: file) else { return nil }
+        let before = file.text(NSRange(location: open + 1, length: offset - open - 1))
+        return before.range(of: #"^\s*(?:[^,{}()=;]+,\s*)*(?:\w+\s*:\s*)?$"#, options: .regularExpression) != nil ? open : nil
+    }
+
+    /// The `{` around an offset; nil when a `(` or `[` is closer.
+    private static func bracket(before offset: Int, in file: ExtractionInput) -> Int? {
+        var depth = 0
+        for index in stride(from: offset - 1, through: 0, by: -1) {
+            switch file.units[index] {
+            case 41, 93, 125: depth += 1
+            case 40, 91, 123:
+                if depth == 0 { return file.units[index] == 123 ? index : nil }
+                depth -= 1
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private struct Table {
+        /// The variable holding it, or the function returning it.
+        var name: String
+        /// Where a local variable is known; nil for the whole package.
+        var within: NSRange?
+    }
+
+    private static func table(around entry: Int, in file: ExtractionInput) -> Table? {
+        guard let open = bracket(before: entry, in: file) else { return nil }
+        let function = file.function(at: file.line(at: entry))
+        let start = function.map { file.offset(ofLine: $0.line) } ?? 0
+        let assigned = SourceScan.regex(#"(?m)(?:^\s*|\bvar\s+)(\w+)[^\n=:]*:?=\s*(?:\[|map\[)|\breturn\s+(?:\[|map\[)"#)
+            .matches(in: file.text, range: NSRange(location: start, length: open - start)).last
+        guard let assigned else { return nil }
+        if assigned.range(at: 1).location == NSNotFound { return function.map { Table(name: $0.name) } }
+        let name = file.text(assigned.range(at: 1))
+        guard let function else { return Table(name: name) }
+        // Built in a variable, then returned.
+        let end = function.endLine > function.line ? file.offset(ofLine: function.endLine) : file.string.length
+        let range = NSRange(location: start, length: max(end - start, 0))
+        let returned = SourceScan.regex(#"\breturn\s+"# + name + #"\b"#).firstMatch(in: file.text, range: range) != nil
+        return returned ? Table(name: function.name) : Table(name: name, within: range)
+    }
+
+    private static func prefix(of table: Table, in file: ExtractionInput, prefixes: GoPrefixes) -> String? {
+        if let found = prefix(of: table, usedIn: file, prefixes: prefixes) { return found }
+        guard table.within == nil else { return nil }
+        for (path, text) in file.context.goSources(in: file.directory) where path != file.path && text.contains(table.name) && text.contains("goji.io") {
+            let other = ExtractionInput(root: file.root, path: path, language: "go", text: text, parsed: CodeParser.parse(text, language: "go"), symbolIDs: [],
+                                        files: file.files, context: file.context)
+            if let found = prefix(of: table, usedIn: other, prefixes: GoRoutes.prefixes(other)) { return found }
+        }
+        return nil
+    }
+
+    /// The prefix of the router a file gives the table to, nil when it doesn't.
+    private static func prefix(of table: Table, usedIn file: ExtractionInput, prefixes: GoPrefixes, depth: Int = 0) -> String? {
+        let range = table.within ?? NSRange(location: 0, length: file.string.length)
+        func matches(_ pattern: String, _ range: NSRange) -> [NSTextCheckingResult] { SourceScan.regex(pattern).matches(in: file.text, range: range) }
+        // `for _, route := range routes(h) { mux.HandleFunc(route.Pattern, …) }`.
+        for loop in matches(#"\brange\s+(?:\w+\.)*"# + table.name + #"\b(?:\([^{}\n]*\))?\s*\{"#, range) {
+            let open = loop.range.location + loop.range.length - 1
+            guard let close = file.closing(at: open),
+                  let registered = matches(#"\.Handle(?:Func)?\("#, NSRange(location: open, length: close - open)).first else { continue }
+            return prefixes.prefix(RoutePrefixes.key(file.receiver(before: registered.range.location)), at: registered.range.location)
+        }
+        // `wireRoutes(s.subMux, routes(h))`: the prefix of the only router beside it.
+        for use in matches(#"\b"# + table.name + #"\b"#, range) {
+            guard let open = call(around: use.range.location, in: file), let arguments = file.arguments(at: open) else { continue }
+            let texts = arguments.ranges.map(file.text)
+            guard texts.contains(where: { $0.range(of: #"^(?:\w+\.)*"# + table.name + #"(?:\(|$)"#, options: .regularExpression) != nil }) else { continue }
+            let routers = Set(texts.filter { $0.range(of: #"^[A-Za-z_][\w.]*$"#, options: .regularExpression) != nil && $0 != table.name }
+                .map { prefixes.prefix($0, at: open) }.filter { !$0.isEmpty })
+            if routers.count == 1 { return routers.first }
+        }
+        // `table := routes(h)`, used under that name.
+        guard depth < 2 else { return nil }
+        for alias in matches(#"\b(\w+)\s*:?=\s*(?:\w+\.)*"# + table.name + #"\("#, range) {
+            guard let function = file.function(at: file.line(at: alias.range.location)) else { continue }
+            let start = alias.range.location + alias.range.length
+            let end = function.endLine > function.line ? file.offset(ofLine: function.endLine) : file.string.length
+            let local = Table(name: file.text(alias.range(at: 1)), within: NSRange(location: start, length: max(end - start, 0)))
+            if let found = prefix(of: local, usedIn: file, prefixes: prefixes, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
+    /// The `(` of the call an offset is a direct argument of.
+    private static func call(around offset: Int, in file: ExtractionInput) -> Int? {
+        var depth = 0
+        for index in stride(from: offset - 1, through: max(offset - 2_000, 0), by: -1) {
+            switch file.units[index] {
+            case 41, 93, 125: depth += 1
+            case 40, 91, 123:
+                if depth == 0 { return file.units[index] == 40 ? index : nil }
+                depth -= 1
+            default: break
+            }
+        }
+        return nil
     }
 }
 

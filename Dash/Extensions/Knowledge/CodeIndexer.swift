@@ -348,11 +348,12 @@ struct CodeIndexer: Sendable {
         return false
     }
 
-    /// A hash of the string constants a Go file declares, nil when it has none.
+    /// A hash of what a package's other files read from a Go file, nil when it's nothing: the string
+    /// constants it declares, and all of a file using goji, which may mount the routes another lists.
     static func constantsHash(_ text: String) -> String? {
-        let constants = SourceScan.goConstants(text)
-        guard !constants.isEmpty else { return nil }
-        return KnowledgeAnalysis.stableHash(constants.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n"))
+        var shared = SourceScan.goConstants(text).sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }
+        if text.contains("\"goji.io") { shared.append(KnowledgeAnalysis.stableHash(text)) }
+        return shared.isEmpty ? nil : KnowledgeAnalysis.stableHash(shared.joined(separator: "\n"))
     }
 
     /// `inherits` edges from a type to the repository's types named as its supertypes: those in its

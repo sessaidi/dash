@@ -176,6 +176,13 @@ final class ExtractionContext: @unchecked Sendable {
         return constants
     }
 
+    /// The Go files of a directory, tests aside, with their text.
+    func goSources(in directory: String) -> [(path: String, text: String)] {
+        (goFiles[directory] ?? []).compactMap { path in
+            (try? String(contentsOf: root.appending(path: path), encoding: .utf8)).map { (path, $0) }
+        }
+    }
+
     private var environmentFields: [String: String]?
     private var environmentDefaults: [String: String] = [:]
 
