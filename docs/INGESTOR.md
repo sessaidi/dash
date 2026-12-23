@@ -7,8 +7,10 @@ retries with backoff, pages, maps, cleans secrets out, stores the answer in Dash
 the tables, and gives Dashii readers, DashQL rows and SwiftUI feeds over what's stored. Neither
 widgets nor Dashii call the service: only the ingestor does, when asked or on schedule.
 
-It builds on DashKit (`DataFetcher`, `SyncedStore`, `Freshness`, `Sanitizer`). Plugins link it
-statically; Dash.app provides DashKit, so Ingestor needs no Dash release.
+It's a module of DashKit since 2.8, beside the Storage API that holds its tables: `import Ingestor`
+in a plugin that depends on the DashKit package, and Dash.app provides it at run time. (Plugins
+built before 2.8 carry their own copy and keep working.) Its public API follows DashKit's rules:
+nothing changes signature, new things are added.
 
 ## Routes and mappers
 
@@ -236,5 +238,5 @@ from any plugin.
 ## Test
 
 ```sh
-swift test
+cd Packages/DashKit && swift test
 ```

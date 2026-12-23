@@ -3,7 +3,9 @@ import PackageDescription
 
 /// The Dash extension SDK: what integrations, features and plugins build on.
 /// - DashKit: extension protocols, metadata, widgets, Dashii tools and services, activity,
-///   storage (Keychain, preferences), connections, and the plugin entry point.
+///   storage (databases, Keychain, preferences), connections, and the plugin entry point.
+/// - Ingestor: fetch, store, read. An integration declares what it fetches, and its ingestor
+///   fills its databases; features, Dashii and agents read them.
 /// - DashKitUI: shared SwiftUI components and the snap grid (built on the MagnetGrid package).
 /// - DashKitTesting: test doubles (host, Dashii, permissions, integration, HTTP stubs) for
 ///   plugin tests (`import DashKitTesting`).
@@ -16,7 +18,7 @@ let package = Package(
     products: [
         // DashKitTesting ships inside the same framework: plugin test targets link the one
         // dynamic DashKit, and the doubles are a few small classes.
-        .library(name: "DashKit", type: .dynamic, targets: ["DashKit", "DashKitUI", "DashKitTesting"]),
+        .library(name: "DashKit", type: .dynamic, targets: ["DashKit", "DashKitUI", "Ingestor", "DashKitTesting"]),
     ],
     dependencies: [
         // Linked into the framework and imported internally: plugins only see DashKitUI's grid types.
@@ -25,8 +27,10 @@ let package = Package(
     targets: [
         .target(name: "DashKitUI", dependencies: ["MagnetGrid"], swiftSettings: [.unsafeFlags(["-enable-library-evolution"])]),
         .target(name: "DashKit", dependencies: ["DashKitUI"], swiftSettings: [.unsafeFlags(["-enable-library-evolution"])]),
+        .target(name: "Ingestor", dependencies: ["DashKit"], swiftSettings: [.unsafeFlags(["-enable-library-evolution"])]),
         .target(name: "DashKitTesting", dependencies: ["DashKit"], swiftSettings: [.unsafeFlags(["-enable-library-evolution"])]),
         .testTarget(name: "DashKitUITests", dependencies: ["DashKitUI"]),
         .testTarget(name: "DashKitTests", dependencies: ["DashKit", "DashKitTesting"]),
+        .testTarget(name: "IngestorTests", dependencies: ["Ingestor", "DashKit", "DashKitTesting"]),
     ]
 )

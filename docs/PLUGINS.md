@@ -216,7 +216,7 @@ Conventions (the GitHub plugin is the reference: `plugins/GitHub/Sources/Fetch`)
   (Settings › Advanced, default 6). Every fetch appears in the Debug window's Activity pane as
   `data.fetched`, `data.fetch_failed` or `data.fetch_limited`; its requests appear in Network.
 
-The `Ingestor` package (`Packages/Ingestor`) follows these conventions for you: describe each
+`Ingestor`, a module of DashKit since 2.8 (`import Ingestor`), follows these conventions for you ([its guide](INGESTOR.md)): describe each
 resource once (`IngestResource`: kind, reader, input schema, and the route to fetch with the
 mapper that keeps what's worth storing, or code of its own) and get the fetchers, readers and
 dataset rows. Its `IngestClient` retries passing failures with backoff, sends ETags and pauses on rate limits,
@@ -226,8 +226,7 @@ own database file, rebuilt from the stored answers whenever that file can't be o
 that depends on the integration can read those tables read-only (`IngestDatabase.reading`,
 `IngestRows`) when it's built with the integration's schema file of the same version.
 `IngestSchedule` keeps chosen resources fetched on a cycle the user sets in the integration's
-settings (`IngestScheduleSection`), and `summary`/`clear` show and delete what was stored. Link it statically: in `project.yml`, add `Ingestor: { path: "${DASH_ROOT}/Packages/Ingestor" }`
-to `packages` and `- package: Ingestor` to the plugin's and the tests' dependencies.
+settings (`IngestScheduleSection`), and `summary`/`clear` show and delete what was stored.
 
 **Functions** (`DashiiFunction<Input, Output>`): one job Dashii does for you, typed. The
 instructions and output schema live in one place; the input is encoded for you (JSON, or
