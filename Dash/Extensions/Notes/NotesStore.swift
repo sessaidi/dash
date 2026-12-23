@@ -203,6 +203,10 @@ final class NotesStore {
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw ToolError("“\(folder.isEmpty ? "The top level" : folder)” already has a page named “\(note.title)”.")
         }
+        // A folder there named after the note would become its sub-notes (or stop its own from following).
+        guard !FileManager.default.fileExists(atPath: directory.appending(path: note.title, directoryHint: .isDirectory).path) else {
+            throw ToolError("“\(folder.isEmpty ? "The top level" : folder)” already has a folder named “\(note.title)”.")
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: note.url, to: destination)
         let children = childFolderURL(note)
@@ -278,6 +282,10 @@ final class NotesStore {
         guard !name.isEmpty, name != note.title else { return note }
         let url = note.url.deletingLastPathComponent().appending(path: "\(name).md")
         guard !FileManager.default.fileExists(atPath: url.path) else { throw ToolErrorMessage("A note named “\(name)” already exists.") }
+        // A folder named like the new title would become the note's sub-notes (or stop its own from following).
+        guard !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory).path) else {
+            throw ToolErrorMessage("A folder named “\(name)” already exists next to this note.")
+        }
         try FileManager.default.moveItem(at: note.url, to: url)
         // Its sub-notes' folder follows.
         let children = childFolderURL(note)

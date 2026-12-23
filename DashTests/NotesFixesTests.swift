@@ -122,4 +122,27 @@ struct NotesFixesTests {
         #expect(store.collectionFile(.folder("All Notes")).current == .table)
         #expect(store.collectionFile(.all).current == .board)
     }
+
+    // MARK: Moves onto an existing folder (M9)
+
+    @Test func moveAndRenameRefuseAFolderNamedLikeTheNote() throws {
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        // A plain folder "Plan" with an unrelated note, and a note "Plan" elsewhere with a sub-note.
+        try store.create(title: "Unrelated", markdown: "", folder: "Plan")
+        let plan = try store.create(title: "Plan", markdown: "", folder: "Archive")
+        try store.createChild(of: plan, title: "Step", markdown: "")
+        #expect(throws: (any Error).self) { try store.move(plan, toFolder: "", at: 0) }
+        // Nothing moved.
+        #expect(store.note(titled: "Plan")?.folder == "Archive" && store.note(titled: "Step")?.folder == "Archive/Plan")
+        #expect(store.note(titled: "Unrelated")?.folder == "Plan")
+
+        // Without sub-notes it would adopt the folder's notes: refused too.
+        let draft = try store.create(title: "Draft", markdown: "")
+        #expect(throws: (any Error).self) { try store.rename(draft, to: "Plan") }
+        let unrelated = try #require(store.note(titled: "Unrelated"))
+        #expect(store.note(titled: "Draft") != nil && store.parent(of: unrelated) == nil)
+        // An unrelated name still works.
+        #expect(try store.rename(draft, to: "Ideas").title == "Ideas")
+    }
 }
