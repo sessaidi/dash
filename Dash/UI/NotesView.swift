@@ -459,6 +459,11 @@ struct NotesView: View {
             defer { working = nil }
             do {
                 let result = try await notes.run(action, title: note.title, text: current)
+                // Renamed, moved or trashed meanwhile: writing to the old path would bring it back.
+                guard FileManager.default.fileExists(atPath: note.url.path(percentEncoded: false)) else {
+                    self.error = "“\(note.title)” was renamed, moved or deleted while \(action.title.lowercased()) ran; the result wasn't saved."
+                    return
+                }
                 // The user may have opened another note meanwhile: build on this note's own text.
                 let base = selection?.url == note.url ? buffer.text : store.read(note)
                 let updated: String
