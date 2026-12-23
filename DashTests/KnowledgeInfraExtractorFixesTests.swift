@@ -75,4 +75,69 @@ struct KnowledgeInfraExtractorFixesTests {
         let small = StructuredParser.parse("{\n  \"a\": \"b\",\n  \"b\": 1, \"c\": 2\n}\n", language: "json")
         #expect(small.symbols.map { "\($0.name) \($0.line)" } == ["a 2", "b 2", "c 3"])
     }
+
+    // MARK: YAML lists
+
+    @Test func readsBlockScalarsAndFlowCollectionsInLists() throws {
+        let root = try #require(YAMLTree.parse("""
+            script:
+            - |
+              set -e
+
+              echo one
+            - >-
+              folded
+              text
+            - |2-
+                kept
+            - {name: DB_HOST, value: db}
+            - [a, b]
+            - {{ .Values.extra }}
+            - a plain scalar
+              over two lines
+            - last
+            after: yes
+            """))
+        let items = root["script"]?.items ?? []
+        try #require(items.count == 8)
+        #expect(items[0].string == "set -e\n\necho one" && items[1].string == "folded text" && items[2].string == "kept")
+        #expect(items[3]["name"]?.string == "DB_HOST" && items[4].strings == ["a", "b"])
+        #expect(items[5].string == "{{ .Values.extra }}" && items[7].string == "last" && items[7].line == 16)
+        #expect(root["after"]?.string == "yes")
+
+        let workloads = RuntimeExtractor.manifests("""
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: api
+            spec:
+              template:
+                spec:
+                  containers:
+                  - name: init
+                    args:
+                    - |
+                      echo hi
+                    - --verbose
+                    image: acme/init:1
+                  - name: api
+                    image: acme/api:1
+                    env:
+                    - {name: DB_HOST, value: db}
+                    ports:
+                    - containerPort: 8080
+            """)
+        #expect(workloads.map(\.facts) == [["kind=Deployment", "image=acme/init", "image=acme/api", "port=8080", "env=DB_HOST"]])
+
+        let jobs = CIExtractor.gitlab(try #require(YAMLTree.parse("""
+            release:
+              script:
+                - |
+                  set -e
+                  echo start
+                - helm upgrade --install billing charts/billing
+            """)))
+        #expect(jobs.first?.steps == ["set -e …", "helm upgrade --install billing charts/billing"])
+        #expect(jobs.first.map(CIExtractor.deploys) == true)
+    }
 }
