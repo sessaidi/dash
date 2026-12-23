@@ -1,4 +1,5 @@
 import DashKit
+import SwiftData
 import SwiftUI
 
 /// Stable names for Settings links. Search also finds controls by name, not just page titles.
@@ -223,6 +224,7 @@ struct SettingsView: View {
         case .marketplace, .knowledge, .notes, .home:
             if let item = host.extensions.first(where: { $0.id == host.settingsPage.rawValue }) {
                 item.settingsView()
+                    .modelContainer(host.container(for: item))
             } else {
                 ContentUnavailableView("Not installed", systemImage: host.settingsPage.icon)
             }

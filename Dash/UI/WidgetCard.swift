@@ -1,5 +1,6 @@
 import DashKit
 import DashKitUI
+import SwiftData
 import SwiftUI
 
 struct WidgetCard: View {
@@ -57,6 +58,7 @@ struct WidgetCard: View {
                               action: ("Connect…", { host.openManager(missing[0]) }))
                 } else if let type {
                     type.content(host.dashboard.configBinding(for: widget), context)
+                        .modelContainer(host.container(for: host.owner(ofWidget: widget.kind)))
                 } else {
                     // Its plugin isn't installed (or was removed): the widget keeps its place and config.
                     StateView(.empty(title: "Not installed", systemImage: "puzzlepiece.extension",

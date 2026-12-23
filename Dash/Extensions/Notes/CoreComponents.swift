@@ -1,5 +1,6 @@
 import DashKit
 import DashKitUI
+import SwiftData
 import SwiftUI
 
 /// The components every note can use. Plugins add their own (`DashExtension.components`).
@@ -231,6 +232,7 @@ private struct WidgetComponent: View {
                 Label(type.displayName, systemImage: type.systemImage).font(.headline)
                 type.content(Binding(get: { config ?? initialConfig(type) }, set: { config = $0 }),
                              WidgetContext(widgetID: widgetID, host: host, aiTasks: type.aiTasks))
+                    .modelContainer(host.container(for: host.owner(ofWidget: kind)))
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .padding(14)

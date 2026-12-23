@@ -98,6 +98,8 @@ final class ExtensionHost: ExtensionContext {
     @ObservationIgnored private var retiredContainers: [ModelContainer] = []
 
     var context: ModelContext { container.mainContext }
+    /// The databases extensions declare for themselves.
+    let databases: DatabaseCenter
 
     @ObservationIgnored private var queue: ActionQueue?
     /// What extensions, Dashii, agents and Flows asked to change, run by the owning integration's
@@ -117,7 +119,8 @@ final class ExtensionHost: ExtensionContext {
         self.settings = settings
         self.extensions = extensions
         self.inMemory = inMemory
-        container = try Self.makeContainer(models: extensions.flatMap(\.models), inMemory: inMemory)
+        databases = DatabaseCenter(files: inMemory ? nil : DatabaseFiles())
+        container = try Self.makeContainer(models: extensions.flatMap(\.models), extensions: extensions, inMemory: inMemory)
         if !inMemory { DatabaseVault.shared.attach(container) }
         dashboard = DashboardStore(host: self)
         permissionCenter.store = container.mainContext
@@ -125,15 +128,26 @@ final class ExtensionHost: ExtensionContext {
         AutomationStore.shared.host = self
     }
 
-    /// The store with Dash's own models plus every extension's. Adding models to an existing
-    /// store is a lightweight migration, so hot-installed plugins can grow the schema.
-    static func makeContainer(models: [any PersistentModel.Type], inMemory: Bool) throws -> ModelContainer {
-        let schema = Schema([WidgetRecord.self, DashboardPage.self, SidebarSection.self, ClaudeCall.self,
-                             AutomationRule.self, AutomationCommand.self, AutomationHook.self, HookRun.self, StoredSecret.self, ChatConversation.self, SyncedRecordModel.self, DashSkill.self, PermissionGrant.self, QueuedAction.self] + models)
-        let configuration = inMemory
-            ? ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-            : ModelConfiguration(schema: schema, url: try storeURL())
-        return try ModelContainer(for: schema, configurations: configuration)
+    /// The models of Dash's own store.
+    static let ownModels: [any PersistentModel.Type] = [
+        WidgetRecord.self, DashboardPage.self, SidebarSection.self, ClaudeCall.self, AutomationRule.self, AutomationCommand.self,
+        AutomationHook.self, HookRun.self, StoredSecret.self, ChatConversation.self, SyncedRecordModel.self, DashSkill.self,
+        PermissionGrant.self, QueuedAction.self,
+    ]
+
+    /// The store with Dash's own models plus those of extensions that keep theirs in it. Adding
+    /// models to an existing store is a lightweight migration, so hot-installed plugins can grow
+    /// the schema. `extensions`: those whose rows may have to move out of it.
+    static func makeContainer(models: [any PersistentModel.Type], extensions: [any DashExtension] = [], atLaunch: Bool = true, inMemory: Bool) throws -> ModelContainer {
+        var models = ownModels + models
+        if inMemory {
+            let schema = Schema(models)
+            return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        }
+        let url = try storeURL()
+        models = SharedStore(store: url, files: DatabaseFiles()).prepare(models: models, extensions: extensions, atLaunch: atLaunch)
+        let schema = Schema(models)
+        return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
     }
 
     /// Ids of the extensions that ship inside Dash (not plugins).
@@ -244,6 +258,7 @@ final class ExtensionHost: ExtensionContext {
         guard enabled != isEnabled(item) else { return }
         if enabled {
             disabled.remove(item.id)
+            databases.retry(item)
             item.start(host: self)
         } else {
             disabled.insert(item.id)
@@ -252,6 +267,13 @@ final class ExtensionHost: ExtensionContext {
         DashDefaults.shared.set(disabled.sorted(), forKey: "dash.disabledExtensions")
         activity.emit(enabled ? "extension.enabled" : "extension.disabled", source: "dashboard",
                       title: "\(item.name) was turned \(enabled ? "on" : "off")", importance: .notable)
+    }
+
+    /// Starts an extension again, for one that started without its database.
+    func restart(_ item: any DashExtension) {
+        guard isEnabled(item) else { return }
+        item.stop()
+        item.start(host: self)
     }
 
     /// Open a built-in page directly, or the requested extension's detail in its own list.
@@ -293,11 +315,15 @@ final class ExtensionHost: ExtensionContext {
             // The old container stays alive: models running extensions still hold (a sync waiting on
             // the network, an open sheet) stay usable instead of crashing as destroyed.
             retiredContainers.append(container)
-            container = try Self.makeContainer(models: (extensions + items).flatMap(\.models), inMemory: inMemory)
+            container = try Self.makeContainer(models: (extensions + items).flatMap(\.models), extensions: extensions + items, atLaunch: false, inMemory: inMemory)
             // Permission grants go to the new store, not the retired one.
             permissionCenter.store = container.mainContext
             if !inMemory { DatabaseVault.shared.attach(container) }
             DashLog.info("Store schema grown for \(items.map(\.id).joined(separator: ", "))", category: "plugins")
+        } else if let files = databases.files, let url = try? Self.storeURL() {
+            // Installed again after its rows left Dash.store: a copy of the store may still have them.
+            let shared = SharedStore(store: url, files: files)
+            for item in items { for spec in item.databases { shared.move(spec, of: item) } }
         }
         extensions += items
         disableNewPlugins(items)
@@ -342,6 +368,17 @@ final class ExtensionHost: ExtensionContext {
     /// A placed widget shows only while its extension is installed and enabled; otherwise it's
     /// hidden (its layout and settings are kept, and it returns when the extension does).
     func isWidgetAvailable(_ kind: String) -> Bool { widgetType(kind) != nil }
+
+    // MARK: Databases
+
+    func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
+        try databases.database(name, of: owner)
+    }
+
+    func reading(_ extensionID: String, _ name: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase? {
+        guard let owner = extensions.first(where: { $0.id == extensionID }), let spec = owner.databases.first(where: { $0.name == name }) else { return nil }
+        return databases.reading(spec, of: owner, models: models, versions: versions)
+    }
 
     func addWidget(kind: String) throws {
         _ = try dashboard.add(kind: kind)

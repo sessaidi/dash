@@ -47,10 +47,15 @@ extension ExtensionHost {
     func boot(_ state: BootState) async {
         state.add("store", "Opening the database", systemImage: "cylinder")
         state.add("plugins", "Loading plugins", systemImage: "shippingbox")
+        state.add("databases", "Opening the extensions' databases", systemImage: "cylinder.split.1x2")
         state.add("extensions", "Starting extensions", systemImage: "puzzlepiece.extension")
         state.set("store", .done)
         let failedPlugins = plugins.filter { if case .failed = $0.state { return true }; return false }
         state.set("plugins", failedPlugins.isEmpty ? .done : .warning("\(failedPlugins.count) failed"))
+
+        state.set("databases", .running)
+        await databases.openAll(of: extensions.filter { isEnabled($0) })
+        state.set("databases", databases.failures.isEmpty ? .done : .warning("\(databases.failures.count) need attention"))
 
         state.set("extensions", .running)
         start()

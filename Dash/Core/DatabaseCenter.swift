@@ -1,0 +1,196 @@
+@_spi(DashHost) import DashKit
+import Foundation
+import Observation
+import SwiftData
+
+/// The databases extensions declare (`DashExtension.databases`): opened before they start, handed
+/// to their owners to write and to others to read, copied, restored and emptied from Settings.
+/// How each is opened and kept safe is `DatabaseFiles`' work.
+@MainActor
+@Observable
+final class DatabaseCenter {
+    /// nil: every database lives in memory (tests).
+    @ObservationIgnored let files: DatabaseFiles?
+    /// Where databases were before they were declared, by "<extension>/<name>": moved at first opening.
+    @ObservationIgnored private let formerFiles: [String: URL]
+    /// Why a database isn't open, by "<extension>/<name>". Its file is kept.
+    private(set) var failures: [String: String] = [:]
+    /// Databases that get a copy put back when Dash restarts.
+    private(set) var restoring: Set<String> = []
+    /// Bumped by what Settings can change, so its counts refresh.
+    private(set) var revision = 0
+    @ObservationIgnored private var open: [String: ExtensionDatabase] = [:]
+    @ObservationIgnored private var readers: [String: ExtensionDatabase] = [:]
+
+    init(files: DatabaseFiles?, formerFiles: [String: URL] = [:]) {
+        self.files = files
+        self.formerFiles = formerFiles
+    }
+
+    static func key(_ name: String, _ owner: any DashExtension) -> String { "\(owner.id)/\(name)" }
+
+    // MARK: Opening
+
+    /// Opens every database of these extensions, off the main thread: a large one whose tables
+    /// change is copied and rewritten, which takes seconds.
+    func openAll(of items: [any DashExtension]) async {
+        guard let files else { return }
+        for item in items {
+            let owner = item.id
+            for spec in item.databases where open[Self.key(spec.name, item)] == nil {
+                let former = formerFiles[Self.key(spec.name, item)]
+                let result = await Task.detached(priority: .userInitiated) { Result { try Self.open(spec, of: owner, in: files, former: former) } }.value
+                // Asked for meanwhile, so already open.
+                if open[Self.key(spec.name, item)] == nil { _ = try? register(result, spec, of: item) }
+            }
+        }
+    }
+
+    func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
+        let key = Self.key(name, owner)
+        if let database = open[key] { return database }
+        guard let spec = owner.databases.first(where: { $0.name == name }) else {
+            throw ToolError("\(owner.name) declares no database named “\(name)”.")
+        }
+        // Tried once: what failed at launch fails again until something is done about it (`retry`).
+        if let failure = failures[key] { throw ToolError(failure) }
+        return try register(Result { try Self.open(spec, of: owner.id, in: files, former: formerFiles[key]) }, spec, of: owner)
+    }
+
+    private nonisolated static func open(_ spec: DatabaseSpec, of owner: String, in files: DatabaseFiles?, former: URL?) throws -> OpenedDatabase {
+        guard let files else { return try DatabaseFiles.openInMemory(spec, of: owner) }
+        if let former { try files.relocate(spec, of: owner, from: former) }
+        return try files.open(spec, of: owner)
+    }
+
+    private func register(_ result: Result<OpenedDatabase, any Error>, _ spec: DatabaseSpec, of owner: any DashExtension) throws -> ExtensionDatabase {
+        let key = Self.key(spec.name, owner)
+        do {
+            let database = ExtensionDatabase(try result.get())
+            open[key] = database
+            failures[key] = nil
+            restoring.remove(key)
+            // A mirror made again replaced the file readers had open.
+            readers = readers.filter { !$0.key.hasPrefix(key + "|") }
+            return database
+        } catch {
+            failures[key] = error.localizedDescription
+            DashLog.error("\(key) isn't open: \(error.localizedDescription)", category: "database")
+            throw error
+        }
+    }
+
+    /// Another extension's database, read-only. The opened file is kept: features ask often.
+    func reading(_ spec: DatabaseSpec, of owner: any DashExtension, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> ExtensionDatabase? {
+        guard let files else { return nil }
+        let key = "\(Self.key(spec.name, owner))|\(versions)|" + models.map { "\(ObjectIdentifier($0))" }.joined(separator: ",")
+        if let reader = readers[key] { return reader }
+        guard let opened = files.openToRead(spec, of: owner.id, models: models, versions: versions) else { return nil }
+        let reader = ExtensionDatabase(opened)
+        readers[key] = reader
+        return reader
+    }
+
+    /// The open database with SwiftData models an extension's views query (`@Query`): its first.
+    func container(for owner: any DashExtension) -> ModelContainer? {
+        for spec in owner.databases where !spec.models.isEmpty {
+            if let container = open[Self.key(spec.name, owner)]?.container { return container }
+        }
+        return nil
+    }
+
+    // MARK: Settings
+
+    /// What Settings shows of one database.
+    struct Status: Identifiable {
+        let spec: DatabaseSpec
+        let url: URL?
+        let bytes: Int
+        let tables: [(table: String, rows: Int)]
+        let backups: [DatabaseFiles.Backup]
+        let failure: String?
+        let restoresAtRestart: Bool
+        var id: String { spec.name }
+        var rows: Int { tables.reduce(0) { $0 + $1.rows } }
+    }
+
+    func status(of owner: any DashExtension) -> [Status] {
+        _ = revision
+        return owner.databases.map { spec in
+            let key = Self.key(spec.name, owner), url = files?.url(spec, of: owner.id)
+            return Status(spec: spec, url: url, bytes: url.map(Self.size) ?? 0, tables: open[key]?.counts() ?? [],
+                          backups: files?.backups(spec, of: owner.id) ?? [], failure: failures[key], restoresAtRestart: restoring.contains(key))
+        }
+    }
+
+    /// The file and what SQLite keeps beside it.
+    private static func size(_ url: URL) -> Int {
+        ["", "-wal"].reduce(0) { total, suffix in
+            let path = url.path(percentEncoded: false) + suffix
+            return total + ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0)
+        }
+    }
+
+    /// Everything in the databases' folder, copies included.
+    var totalBytes: Int {
+        _ = revision
+        guard let files, let all = FileManager.default.enumerator(at: files.root, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        return all.reduce(0) { $0 + ((try? ($1 as? URL)?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    func backUp(_ spec: DatabaseSpec, of owner: any DashExtension) async throws {
+        guard let files else { return }
+        try save(spec, of: owner)
+        let id = owner.id
+        try await Task.detached { _ = try files.backUp(spec, of: id) }.value
+        revision += 1
+    }
+
+    /// Writes a complete copy where the user chose.
+    func export(_ spec: DatabaseSpec, of owner: any DashExtension, to destination: URL) async throws {
+        guard let files else { return }
+        try save(spec, of: owner)
+        let source = files.url(spec, of: owner.id)
+        try await Task.detached { try SQLDatabase(url: source, readOnly: true).copy(to: destination) }.value
+    }
+
+    /// Puts a copy back, now when it can be done with the database open, else at the next launch.
+    func restore(_ backup: DatabaseFiles.Backup, _ spec: DatabaseSpec, of owner: any DashExtension) throws {
+        guard let files else { return }
+        let key = Self.key(spec.name, owner)
+        try save(spec, of: owner)
+        if try files.restore(backup.url, spec, of: owner.id, current: open[key]) {
+            if open[key] == nil { retry(owner) }
+        } else {
+            restoring.insert(key)
+        }
+        revision += 1
+    }
+
+    /// Empties a database. An owned one's content goes to the Trash first.
+    func erase(_ spec: DatabaseSpec, of owner: any DashExtension) throws {
+        let key = Self.key(spec.name, owner)
+        try save(spec, of: owner)
+        if let files {
+            try files.erase(spec, of: owner.id, current: open[key])
+        } else if let database = open[key] {
+            try DatabaseFiles().erase(spec, of: owner.id, current: database)
+        }
+        if open[key] == nil { retry(owner) }
+        revision += 1
+    }
+
+    /// Tries again to open what failed (after a restore, or when the extension is turned on).
+    func retry(_ owner: any DashExtension) {
+        for spec in owner.databases {
+            guard failures.removeValue(forKey: Self.key(spec.name, owner)) != nil else { continue }
+            _ = try? database(spec.name, of: owner)
+        }
+    }
+
+    /// SwiftData keeps recent changes in memory: they belong in the copy.
+    private func save(_ spec: DatabaseSpec, of owner: any DashExtension) throws {
+        guard let context = open[Self.key(spec.name, owner)]?.container?.mainContext, context.hasChanges else { return }
+        try context.save()
+    }
+}

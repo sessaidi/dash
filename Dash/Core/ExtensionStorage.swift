@@ -6,9 +6,14 @@ import SwiftData
 extension ExtensionHost {
     func preferences(for item: any DashExtension) -> PreferenceStore { PreferenceStore(prefix: item.storagePrefix) }
 
-    /// Rows stored per model type of an extension.
+    /// Rows an extension keeps in Dash's own store, per model.
     func dataSummary(for item: any DashExtension) -> [(model: String, count: Int)] {
         item.models.map { model in (String(describing: model), count(model)) }
+    }
+
+    /// The container an extension's views query with `@Query`: its own database's, or Dash's store.
+    func container(for item: (any DashExtension)?) -> ModelContainer {
+        item.flatMap(databases.container) ?? container
     }
 
     private func count<T: PersistentModel>(_ type: T.Type) -> Int {
@@ -19,7 +24,8 @@ extension ExtensionHost {
         try? context.delete(model: T.self)
     }
 
-    /// Deletes every row of the extension's models (synced data, reviews, transcripts…).
+    /// Deletes every row of the extension's models in Dash's own store. Its databases are emptied
+    /// one by one (`DatabaseCenter.erase`).
     func deleteData(for item: any DashExtension) {
         for model in item.models { deleteAll(model) }
         try? context.save()

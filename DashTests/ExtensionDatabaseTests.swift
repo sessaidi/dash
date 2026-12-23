@@ -1,0 +1,202 @@
+@testable import Dash
+@_spi(DashHost) import DashKit
+import Foundation
+import SwiftData
+import SwiftUI
+import Testing
+
+@Model final class ShelfBook {
+    var title = ""
+    init(_ title: String) { self.title = title }
+}
+
+@Model final class LedgerLine {
+    var amount = 0
+    init(_ amount: Int) { self.amount = amount }
+}
+
+/// The databases extensions declare, as Dash runs them: rows moving out of Dash.store at launch,
+/// databases that can't be opened, and features reading what an extension shares.
+@MainActor
+struct ExtensionDatabaseTests {
+    /// A plugin before (`models`) and after (`databases`) it keeps its own database.
+    final class Shelf: DashExtension {
+        let id = "shelf", name = "Shelf", systemImage = "books.vertical"
+        let models: [any PersistentModel.Type]
+        let databases: [DatabaseSpec]
+        init(models: [any PersistentModel.Type] = [], databases: [DatabaseSpec] = []) {
+            self.models = models
+            self.databases = databases
+        }
+        func settingsView() -> AnyView { AnyView(EmptyView()) }
+        func start(host: any ExtensionContext) {}
+        func stop() {}
+    }
+
+    let folder = FileManager.default.temporaryDirectory.appending(path: "dash databases \(UUID().uuidString)", directoryHint: .isDirectory)
+    var store: URL { folder.appending(path: "Dash.store") }
+    var files: DatabaseFiles { DatabaseFiles(root: folder.appending(path: "Data", directoryHint: .isDirectory)) }
+    var shared: SharedStore { SharedStore(store: store, files: files) }
+
+    static let owned = DatabaseSpec.owned(models: [ShelfBook.self])
+
+    /// What a launch does: prepares Dash.store for these extensions, opens it, then their databases.
+    func launch(_ extensions: [any DashExtension], _ body: (ModelContext, DatabaseCenter) throws -> Void = { _, _ in }) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let models = shared.prepare(models: [LedgerLine.self] + extensions.flatMap(\.models), extensions: extensions)
+        let schema = Schema(models)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: store))
+        let center = DatabaseCenter(files: files)
+        await center.openAll(of: extensions)
+        try body(container.mainContext, center)
+        try container.mainContext.save()
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: folder) }
+
+    func titles(_ center: DatabaseCenter, _ item: any DashExtension) throws -> [String] {
+        try center.database("main", of: item).context.fetch(FetchDescriptor<ShelfBook>()).map(\.title).sorted()
+    }
+
+    // MARK: Leaving Dash.store
+
+    @Test func aPluginsRowsMoveAndLeaveTheStoreOneLaunchLater() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in
+            context.insert(ShelfBook("one"))
+            context.insert(ShelfBook("two"))
+            context.insert(LedgerLine(5))
+        }
+        #expect(shared.backups.isEmpty)
+
+        // The update that declares a database: its rows are in it, and still in the store.
+        let updated = Shelf(databases: [Self.owned])
+        try await launch([updated]) { _, center in
+            try #expect(titles(center, updated) == ["one", "two"])
+            try center.database("main", of: updated).context.insert(ShelfBook("three"))
+            try center.database("main", of: updated).context.save()
+        }
+        #expect(DatabaseFiles.storedEntities(store) == ["LedgerLine", "ShelfBook"])
+
+        // The next launch drops them from the store, after copying it.
+        try await launch([updated]) { context, center in
+            try #expect(titles(center, updated) == ["one", "three", "two"])
+            try #expect(context.fetch(FetchDescriptor<LedgerLine>()).map(\.amount) == [5])
+        }
+        #expect(DatabaseFiles.storedEntities(store) == ["LedgerLine"])
+        let copy = try #require(shared.backups.first)
+        try #expect(SQLDatabase(url: copy.url, readOnly: true).count("ZSHELFBOOK") == 2)
+
+        // Nothing more to do from then on.
+        try await launch([updated]) { _, center in try #expect(titles(center, updated).count == 3) }
+        #expect(shared.backups.count == 1)
+    }
+
+    @Test func aPluginThatFailsToLoadDoesntLoseItsRows() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        // Launched without it: SwiftData drops its table, but the store was copied first.
+        try await launch([])
+        #expect(DatabaseFiles.storedEntities(store) == ["LedgerLine"])
+        #expect(shared.backups.count == 1)
+        // Back, with a database of its own: its rows come from the copy.
+        let updated = Shelf(databases: [Self.owned])
+        try await launch([updated]) { _, center in try #expect(titles(center, updated) == ["one"]) }
+    }
+
+    @Test func rowsStayInTheStoreWhileTheirDatabaseCantBeOpened() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        let updated = Shelf(databases: [Self.owned])
+        try FileManager.default.createDirectory(at: files.folder(of: "shelf"), withIntermediateDirectories: true)
+        try Data(String(repeating: "damaged ", count: 200).utf8).write(to: files.url(Self.owned, of: "shelf"))
+        for _ in 0..<3 {
+            try await launch([updated]) { _, center in
+                #expect(center.failures["shelf/main"] != nil)
+                #expect(throws: (any Error).self) { try center.database("main", of: updated) }
+            }
+        }
+        try #expect(SQLDatabase(url: store, readOnly: true).count("ZSHELFBOOK") == 1)
+    }
+
+    @Test func aModelStillInTheStoreIsNotDeclaredTwice() async throws {
+        defer { cleanUp() }
+        let both = Shelf(models: [ShelfBook.self], databases: [Self.owned])
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        try await launch([both]) { _, center in try #expect(titles(center, both) == ["one"]) }
+    }
+
+    @Test func aStoreThatIsOpenLosesNothing() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        let updated = Shelf(databases: [Self.owned])
+        try await launch([updated])
+        // A plugin installed while Dash runs: the rows that moved leave at the next launch, not now.
+        let models = shared.prepare(models: [LedgerLine.self], extensions: [updated], atLaunch: false)
+        #expect(models.contains { $0 == ShelfBook.self })
+        #expect(shared.prepare(models: [LedgerLine.self], extensions: [updated]).count == 1)
+    }
+
+    // MARK: The center
+
+    static let notes = [SQLMigration(1, "CREATE TABLE notes(title TEXT)")]
+
+    @Test func aRestoredCopyOpensADatabaseThatFailed() async throws {
+        defer { cleanUp() }
+        let spec = DatabaseSpec.owned(migrations: Self.notes), item = Shelf(databases: [spec])
+        let first = DatabaseCenter(files: files)
+        try first.database("main", of: item).sql?.run("INSERT INTO notes VALUES ('kept')")
+        try await first.backUp(spec, of: item)
+        #expect(first.status(of: item).first?.backups.count == 1)
+
+        let damaged = Shelf(databases: [.owned("other", migrations: Self.notes)])
+        let other = damaged.databases[0]
+        try FileManager.default.copyItem(at: files.backups(spec, of: "shelf")[0].url,
+                                         to: files.folder(of: "shelf").appending(path: "Backups/other-2026-01-02-030405Z-manual.sqlite"))
+        try Data(String(repeating: "damaged ", count: 200).utf8).write(to: files.url(other, of: "shelf"))
+        let center = DatabaseCenter(files: files)
+        await center.openAll(of: [damaged])
+        let status = try #require(center.status(of: damaged).first)
+        #expect(status.failure != nil)
+        try center.restore(try #require(status.backups.first), other, of: damaged)
+        #expect(center.failures.isEmpty)
+        #expect(center.status(of: damaged).first?.rows == 1)
+    }
+
+    @Test func unsavedChangesAreInAnExport() async throws {
+        defer { cleanUp() }
+        let item = Shelf(databases: [Self.owned]), center = DatabaseCenter(files: files)
+        try center.database("main", of: item).context.insert(ShelfBook("just typed"))
+        let destination = folder.appending(path: "export.sqlite")
+        try await center.export(Self.owned, of: item, to: destination)
+        try #expect(SQLDatabase(url: destination, readOnly: true).count("ZSHELFBOOK") == 1)
+    }
+
+    @Test func aHostHandsOutDatabasesAndReaders() throws {
+        let item = Shelf(databases: [Self.owned])
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "dash-tests-\(UUID())")!), extensions: [item], inMemory: true)
+        let database = try host.database(of: item)
+        #expect(database.url == nil)
+        try #expect(host.database("main", of: item) === database)
+        // Its views query its own database; others query Dash's.
+        #expect(host.container(for: item) === database.container)
+        #expect(host.container(for: nil) === host.container)
+        #expect(throws: ToolError.self) { try host.database("nothing", of: item) }
+        #expect(host.reading("shelf", versions: 1...1) == nil)
+        database.context.insert(ShelfBook("one"))
+        #expect(host.databases.status(of: item).first?.rows == 1)
+        try host.databases.erase(Self.owned, of: item)
+        #expect(host.databases.status(of: item).first?.rows == 0)
+    }
+
+    @Test func readersShareOneConnectionPerDatabase() throws {
+        defer { cleanUp() }
+        let item = Shelf(databases: [.owned(migrations: Self.notes, exports: ["notes"])]), center = DatabaseCenter(files: files)
+        try center.database("main", of: item).sql?.run("INSERT INTO notes VALUES ('a')")
+        let reader = try #require(center.reading(item.databases[0], of: item, models: [], versions: 1...1))
+        #expect(center.reading(item.databases[0], of: item, models: [], versions: 1...1) === reader)
+        try center.database("main", of: item).sql?.run("INSERT INTO notes VALUES ('b')")
+        try #expect(reader.sql?.count("notes") == 2)
+        #expect(center.reading(item.databases[0], of: item, models: [], versions: 2...2) == nil)
+    }
+}
