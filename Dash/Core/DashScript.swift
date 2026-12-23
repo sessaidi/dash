@@ -427,10 +427,10 @@ struct DashArgs {
         rest = rest.trimmingCharacters(in: .whitespaces)
         if rest.first == "\"" || rest.first == "'" { return word() }
         let words = rest.split(separator: " ").prefix { !$0.contains("=") }
-        guard !words.isEmpty else { return nil }
-        let text = words.joined(separator: " ")
-        rest = String(rest.dropFirst(text.count))
-        return text
+        guard let last = words.last else { return nil }
+        // Cut after the last word taken: the joined text is shorter when words had several spaces between them.
+        rest = String(rest[last.endIndex...])
+        return words.joined(separator: " ")
     }
 
     /// `key=value` pairs: "text", numbers, true/false, [lists], {json}, or bare words.

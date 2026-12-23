@@ -96,6 +96,13 @@ struct DashArgsEscapeTests {
         #expect(options["n"] == 3)
     }
 
+    @Test func textStopsAtTheOptionsWhateverTheSpacing() {
+        var words = DashArgs("add  my   note  w=6")
+        #expect(words.word() == "add")
+        #expect(words.text() == "my note")
+        #expect(words.options() == ["w": 6])
+    }
+
     @Test func statementsDontSplitInsideEscapedQuotes() {
         let script = #"note create "A" text="x \"; y\" z""# + "\nsidebar"
         #expect(DashScript.statements(script).count == 2)
