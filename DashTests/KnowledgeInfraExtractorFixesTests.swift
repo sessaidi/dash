@@ -57,4 +57,22 @@ struct KnowledgeInfraExtractorFixesTests {
             + (try await store.refs(repo: indexer.repoID)).flatMap(\.ref.names)
         #expect(everything.filter { $0.contains("hunter2") || $0.contains("whsec_") || $0.contains("ghp_abc") }.isEmpty)
     }
+
+    // MARK: Large files
+
+    @Test func readsBigTranslationFilesInOnePass() {
+        let keys = (0..<4000).map { "  \"checkout.label_\($0)\": \"text \($0)\"" }
+        let json = "{\n" + keys.joined(separator: ",\n") + "\n}\n"
+        let list = "hosts: [\n" + (0..<15_000).map { "  item\($0)," }.joined(separator: "\n") + "\n]\nport: 80\n"
+        let clock = ContinuousClock()
+        var parsed: ParsedFile?
+        var root: YAMLNode?
+        #expect(clock.measure { parsed = StructuredParser.parse(json, language: "json") } < .seconds(3))
+        #expect(clock.measure { root = YAMLTree.parse(list) } < .seconds(3))
+        #expect(parsed?.symbols.count == 4000 && parsed?.symbols.first { $0.name == "checkout.label_7" }?.line == 9)
+        #expect(root?["hosts"]?.items.count == 15_000 && root?["port"]?.string == "80")
+        // A key is where its text is first quoted, as a value too.
+        let small = StructuredParser.parse("{\n  \"a\": \"b\",\n  \"b\": 1, \"c\": 2\n}\n", language: "json")
+        #expect(small.symbols.map { "\($0.name) \($0.line)" } == ["a 2", "b 2", "c 3"])
+    }
 }

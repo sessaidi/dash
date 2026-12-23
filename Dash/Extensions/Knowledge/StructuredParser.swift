@@ -137,9 +137,8 @@ enum StructuredParser {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ParsedFile(language: "json", symbols: [], imports: [])
         }
-        func line(of key: String) -> Int {
-            (lines.firstIndex { $0.contains("\"\(key)\"") } ?? 0) + 1
-        }
+        let quoted = firstLines(ofQuoted: lines)
+        func line(of key: String) -> Int { quoted[key] ?? 1 }
         var symbols: [ParsedFile.Symbol] = []
         var imports: [String] = []
         // package.json: its scripts, and dependencies as imports.
@@ -154,6 +153,19 @@ enum StructuredParser {
             for key in object.keys.sorted() { symbols.append(symbol(key, "key", line: line(of: key), end: line(of: key), key)) }
         }
         return ParsedFile(language: "json", symbols: symbols, imports: imports)
+    }
+
+    /// The 1-based line each quoted text first appears on, read in one pass: a translation file
+    /// has thousands of keys to look up.
+    private static func firstLines(ofQuoted lines: [String]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for (index, line) in lines.enumerated() {
+            for text in line.split(separator: "\"", omittingEmptySubsequences: false).dropFirst().dropLast() {
+                let key = String(text)
+                if result[key] == nil { result[key] = index + 1 }
+            }
+        }
+        return result
     }
 
     // MARK: Makefile, Markdown

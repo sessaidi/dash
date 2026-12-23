@@ -166,8 +166,11 @@ enum YAMLTree {
             }
             if rest.hasPrefix("[") {
                 var text = rest
-                while !Self.balanced(text), index < lines.count, Self.indent(lines[index]) > indent {
-                    text += " " + Self.content(lines[index], indent: Self.indent(lines[index]))
+                var open = Self.unclosed(rest)
+                while open > 0, index < lines.count, Self.indent(lines[index]) > indent {
+                    let more = Self.content(lines[index], indent: Self.indent(lines[index]))
+                    text += " " + more
+                    open += Self.unclosed(more)
                     index += 1
                 }
                 let inner = text.dropFirst().prefix { $0 != "]" }
@@ -275,8 +278,9 @@ enum YAMLTree {
             return String(text)
         }
 
-        static func balanced(_ text: String) -> Bool {
-            text.filter { $0 == "[" }.count <= text.filter { $0 == "]" }.count
+        /// Opening minus closing brackets.
+        static func unclosed(_ text: String) -> Int {
+            text.reduce(0) { $1 == "[" ? $0 + 1 : $1 == "]" ? $0 - 1 : $0 }
         }
     }
 }
