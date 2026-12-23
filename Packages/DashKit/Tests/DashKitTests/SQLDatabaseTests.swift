@@ -167,7 +167,7 @@ struct SQLDatabaseTests {
         let url = folder.appending(path: "t.sqlite")
         let db = try SQLDatabase(url: url)
         try db.execute("""
-            CREATE TABLE notes(title TEXT); CREATE TABLE drafts(title TEXT);
+            CREATE TABLE notes(title TEXT); CREATE TABLE drafts(title TEXT); CREATE TABLE notes_private(title TEXT);
             CREATE VIRTUAL TABLE notes_fts USING fts5(title);
             INSERT INTO notes VALUES ('shared'); INSERT INTO drafts VALUES ('private'); INSERT INTO notes_fts VALUES ('shared words');
             """)
@@ -176,9 +176,10 @@ struct SQLDatabaseTests {
         #expect(try reader.count("notes") == 1)
         #expect(try reader.rows("SELECT title FROM notes_fts WHERE notes_fts MATCH 'words'").count == 1)
         #expect(throws: SQLError.self) { try reader.rows("SELECT title FROM drafts") }
+        #expect(throws: SQLError.self) { try reader.rows("SELECT title FROM notes_private") }
         #expect(throws: SQLError.self) { try reader.rows("SELECT * FROM notes UNION SELECT title FROM drafts") }
         #expect(throws: SQLError.self) { try reader.execute("ATTACH DATABASE '\(url.path(percentEncoded: false))' AS other") }
-        #expect(try db.tables() == ["drafts", "notes", "notes_fts"])
+        #expect(try db.tables() == ["drafts", "notes", "notes_fts", "notes_private"])
     }
 
     @Test func aFileThatIsNotADatabaseIsLeftAlone() throws {

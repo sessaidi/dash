@@ -37,6 +37,8 @@ public final class SQLDatabase: @unchecked Sendable {
     private var depth = 0
     /// Tables a reader may see (nil: all), checked by SQLite itself on every statement.
     private var visible: Set<String>?
+    /// Full-text tables among them: SQLite keeps each one's index in "<name>_…" tables.
+    private var visibleIndexes: Set<String> = []
 
     /// Opens (or creates) a database. Extensions ask the host for theirs instead.
     @_spi(DashHost)
@@ -190,7 +192,11 @@ public final class SQLDatabase: @unchecked Sendable {
     /// Lets this connection read only these tables (and what's behind their full-text indexes).
     @_spi(DashHost)
     public func restrict(to tables: [String]) {
-        lock.withLock { visible = Set(tables) }
+        let indexes = (try? rows("SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%'"))?.compactMap { $0.string("name") } ?? []
+        lock.withLock {
+            visible = Set(tables)
+            visibleIndexes = Set(indexes).intersection(tables)
+        }
         sqlite3_set_authorizer(connection, { context, action, first, second, _, _ in
             guard let context else { return SQLITE_OK }
             let database = Unmanaged<SQLDatabase>.fromOpaque(context).takeUnretainedValue()
@@ -204,7 +210,9 @@ public final class SQLDatabase: @unchecked Sendable {
 
     private func mayRead(_ table: String) -> Bool {
         guard let visible, !table.isEmpty, !table.hasPrefix("sqlite_"), !table.hasPrefix("pragma_") else { return true }
-        return visible.contains(table) || visible.contains { table.hasPrefix($0 + "_") }
+        return visible.contains(table) || visibleIndexes.contains { index in
+            ["_data", "_idx", "_content", "_docsize", "_config"].contains { table == index + $0 }
+        }
     }
 
     // MARK: Statements, inside the lock
