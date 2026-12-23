@@ -139,6 +139,79 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(try routes("web/server.ts", "import express from 'express'\n\nconst app = express()\napp.post('/orders', async (req, res) => {\n\(body)})\n") == ["POST /orders": ""])
     }
 
+    @Test func keepsGoRouterPrefixesToTheirFunction() throws {
+        #expect(try routes("api/groups.go", """
+            package api
+
+            import "github.com/gin-gonic/gin"
+
+            func Users(r *gin.Engine) {
+            \tg := r.Group("/users")
+            \tg.GET("/:id", getUser)
+            }
+
+            func Orders(r *gin.Engine) {
+            \tg := r.Group("/orders")
+            \tg.GET("/:id", getOrder)
+            \tg = g.Group("/archive")
+            \tg.GET("/:id", getArchived)
+            }
+            """) == ["GET /users/{}": "getUser", "GET /orders/{}": "getOrder", "GET /orders/archive/{}": "getArchived"])
+        // A router reassigned from itself has its prefix once.
+        #expect(try routes("api/mux.go", """
+            package api
+
+            import "github.com/gorilla/mux"
+
+            func Users(r *mux.Router) {
+            \tr = r.PathPrefix("/api").Subrouter()
+            \tr.HandleFunc("/users", listUsers).Methods("GET")
+            }
+
+            func Plans(r *mux.Router) {
+            \tr = r.PathPrefix("/billing").Subrouter()
+            \tr.HandleFunc("/plans", listPlans).Methods("GET")
+            }
+            """) == ["GET /api/users": "listUsers", "GET /billing/plans": "listPlans"])
+        // Fields, package variables, routers passed on and sub-routers mounted after their routes.
+        #expect(try routes("api/server.go", """
+            package api
+
+            import "github.com/labstack/echo/v4"
+
+            var admin *echo.Group
+
+            func (s *Server) Setup(e *echo.Echo) {
+            \ts.v1 = e.Group("/v1")
+            \tadmin = e.Group("/admin")
+            \tplans := s.v1.Group("/plans")
+            \tregisterPlans(s.handlers, plans)
+            }
+
+            func (s *Server) users() {
+            \ts.v1.GET("/users", listUsers)
+            \tadmin.GET("/users", manageUsers)
+            }
+
+            func registerPlans(h *Handlers, g *echo.Group) {
+            \tg.GET("/:id", h.GetPlan)
+            }
+            """) == ["GET /v1/users": "listUsers", "GET /admin/users": "manageUsers", "GET /v1/plans/{}": "h.GetPlan"])
+        #expect(try routes("api/mount.go", """
+            package api
+
+            import "github.com/go-chi/chi/v5"
+
+            func Router() *chi.Mux {
+            \tr := chi.NewRouter()
+            \tsub := chi.NewRouter()
+            \tsub.Get("/cache", showCache)
+            \tr.Mount("/admin", sub)
+            \treturn r
+            }
+            """) == ["GET /admin/cache": "showCache"])
+    }
+
     @Test func takesEchoHandlersBeforeTheirMiddlewares() throws {
         #expect(try routes("api/echo.go", """
             package api
