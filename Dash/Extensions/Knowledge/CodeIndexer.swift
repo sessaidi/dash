@@ -61,7 +61,12 @@ struct CodeIndexer: Sendable {
         // version: parse everything once when either is missing.
         let callsStored = try await store.meta("calls-v2:" + repoID) != nil
         let extractStored = try await store.meta(CodeExtractors.version + ":" + repoID) != nil
-        let known = callsStored && extractStored ? try await store.fileHashes(repo: repoID) : [:]
+        // A run stopped between writing files and rebuilding calls, inheritance and links left hashes
+        // that say "done" for edges never made: everything is parsed again.
+        let indexingKey = "indexing:" + repoID
+        let interrupted = try await store.meta(indexingKey) != nil
+        let indexed = try await store.fileHashes(repo: repoID)
+        let known = callsStored && extractStored && !interrupted ? indexed : [:]
         // A file whose modification time and size are what they were when it was indexed isn't read.
         let stamps = known.isEmpty ? [:] : try await store.fileStamps(repo: repoID)
         var freshStamps: [String: String] = [:]
@@ -79,6 +84,16 @@ struct CodeIndexer: Sendable {
         var touchedDirectories = Set<String>()
         // Written in batches, one transaction each.
         var batch: [KnowledgeStore.FileGraph] = []
+        var marked = interrupted
+        func flush() async throws {
+            guard !batch.isEmpty else { return }
+            if !marked {
+                try await store.setMeta(indexingKey, "1")
+                marked = true
+            }
+            try await store.replaceFiles(repo: repoID, batch)
+            batch.removeAll(keepingCapacity: true)
+        }
         for path in files {
             let url = root.appending(path: path)
             guard let language = CodeParser.language(of: path) else { continue }
@@ -112,25 +127,23 @@ struct CodeIndexer: Sendable {
                         ChangedFile(path: path, symbols: zip(symbolIDs, parsed.symbols).map { ChangedFile.Symbol(id: $0, name: $1.name, calls: Array($1.calls), inherits: $1.inherits) }))
             }
             batch.append(fileGraph)
-            if batch.count >= 200 {
-                try await store.replaceFiles(repo: repoID, batch)
-                batch.removeAll(keepingCapacity: true)
-            }
+            if batch.count >= 200 { try await flush() }
             changed.append(kept)
             report.parsed += 1
             report.symbols += kept.symbols.count
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
         let current = Set(files)
-        for path in known.keys where !current.contains(path) {
+        let gone = indexed.keys.filter { !current.contains($0) }
+        for path in gone {
             touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path))
             try await store.removeSymbolCalls(repo: repoID, path: root.path + "/" + path)
             batch.append(KnowledgeStore.FileGraph(path: path, nodes: [], edges: []))
             report.removed += 1
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
-        try await store.replaceFiles(repo: repoID, batch)
-        try await store.setFileStamps(repo: repoID, freshStamps, removing: known.keys.filter { !current.contains($0) })
+        try await flush()
+        try await store.setFileStamps(repo: repoID, freshStamps, removing: gone)
 
         // Directories: new or changed ones get a fresh `updated` (so Claude looks again);
         // directories without files any more go. Nothing to do when no file came, went or changed.
@@ -234,6 +247,7 @@ struct CodeIndexer: Sendable {
                          + (each.isEmpty ? "" : " (\(each))") + ", links \(Self.milliseconds(report.linkTime))", category: "knowledge")
         }
         if !extractStored { try await store.setMeta(CodeExtractors.version + ":" + repoID, "1") }
+        if marked { try await store.run("DELETE FROM meta WHERE key = ?1", [indexingKey]) }
 
         if !sameFiles { try await indexTests(files) }
         if readHistory { report.history = try await indexHistory() }
