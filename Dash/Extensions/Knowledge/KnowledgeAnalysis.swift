@@ -360,8 +360,16 @@ extension KnowledgeStore {
         }
     }
 
-    /// A read-only SQL query over the graph (nodes, edges, symbol_calls), at most `limit` rows.
-    func query(_ sql: String, limit: Int = 200) throws -> [[String: JSONValue]] {
+    /// When a query has to be done by, for SQLite's progress handler.
+    private final class Deadline {
+        let end: ContinuousClock.Instant
+        init(_ duration: Duration) { end = .now + duration }
+    }
+
+    /// A read-only SQL query over the graph (nodes, edges, symbol_calls), at most `limit` rows. One
+    /// that takes longer than `timeout` is stopped with an error: a recursive query over a cycle of
+    /// calls never ends, and everything else waits for the store meanwhile.
+    func query(_ sql: String, limit: Int = 200, timeout: Duration? = nil) throws -> [[String: JSONValue]] {
         // `sqlite3_stmt_readonly` is also true for BEGIN, COMMIT, SAVEPOINT, ATTACH and DETACH,
         // which would leave a transaction open on the shared connection: only queries pass.
         let first = sql.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "("))).prefix { $0.isLetter }.uppercased()
@@ -369,9 +377,24 @@ extension KnowledgeStore {
         let statement = try prepare(sql)
         defer { sqlite3_finalize(statement) }
         guard sqlite3_stmt_readonly(statement) != 0 else { throw StoreError.sqlite("Only read-only queries (SELECT, WITH…) are allowed.") }
+        let deadline = timeout.map(Deadline.init)
+        let connection = sqlite3_db_handle(statement)
+        if let deadline {
+            sqlite3_progress_handler(connection, 10_000, { context in
+                guard let context else { return 0 }
+                return Unmanaged<Deadline>.fromOpaque(context).takeUnretainedValue().end < .now ? 1 : 0
+            }, Unmanaged.passUnretained(deadline).toOpaque())
+        }
+        defer { withExtendedLifetime(deadline) { if deadline != nil { sqlite3_progress_handler(connection, 0, nil, nil) } } }
         var rows: [[String: JSONValue]] = []
         let columns = sqlite3_column_count(statement)
-        while rows.count < limit, sqlite3_step(statement) == SQLITE_ROW {
+        while rows.count < limit {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_INTERRUPT, let timeout {
+                throw StoreError.sqlite("The query was stopped after \(timeout.components.seconds) seconds. Narrow it; in a recursive query use UNION (not UNION ALL) or limit the depth, as calls can form cycles.")
+            }
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw error(sql) }
             var row: [String: JSONValue] = [:]
             for column in 0..<columns {
                 let name = String(cString: sqlite3_column_name(statement, column))

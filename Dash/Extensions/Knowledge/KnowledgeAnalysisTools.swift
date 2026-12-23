@@ -115,14 +115,14 @@ extension KnowledgeExtension {
                     symbol_calls(src, name, repo). Node kinds: repo, directory, file, symbol, package, cluster, flow, env, service, endpoint, host, \
                     rpc_service, rpc, message, graphql_type, graphql_field, topic, table, workload, image, ci_job, flag, config, owner, doc, \
                     decision, ticket, pr, person…
-                    Recursive CTEs work (WITH RECURSIVE).
+                    Recursive CTEs work (WITH RECURSIVE; use UNION, as calls can form cycles). A query is stopped after 10 seconds.
                     """,
                 properties: ["sql": JSONSchema.string("A SELECT or WITH query."), "limit": JSONSchema.integer("Rows (default 100, max 200).")],
                 required: ["sql"]
             ) { [weak self] input in
                 guard let store = self?.store else { return nil }
                 let request = try input.toolInput(QueryInput.self)
-                let rows = try await store.query(request.sql, limit: min(max(request.limit ?? 100, 1), 200))
+                let rows = try await store.query(request.sql, limit: min(max(request.limit ?? 100, 1), 200), timeout: .seconds(10))
                 return .array(rows.map { .object($0) })
             },
             DashiiTool(

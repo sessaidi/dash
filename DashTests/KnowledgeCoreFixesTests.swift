@@ -130,4 +130,17 @@ struct KnowledgeCoreFixesTests {
         let cut = KnowledgeExtension.FileDiff(old: "a", new: "a", cuts: [5])
         #expect(!cut.touches(3...5) && cut.touches(3...6) && cut.touches(5...8) && !cut.touches(6...8))
     }
+
+    // MARK: Queries
+
+    @Test func anEndlessQueryIsStopped() async throws {
+        let store = try KnowledgeStore(url: nil)
+        try await store.upsert([KnowledgeEdge(src: "a", dst: "b", kind: "calls"), KnowledgeEdge(src: "b", dst: "a", kind: "calls")])
+        let endless = "WITH RECURSIVE c(id) AS (SELECT 'a' UNION ALL SELECT e.dst FROM edges e JOIN c ON e.src = c.id) SELECT count(*) AS n FROM c"
+        await #expect(throws: KnowledgeStore.StoreError.self) { _ = try await store.query(endless, timeout: .milliseconds(200)) }
+        // The store works as before, without a limit left behind.
+        let ended = try await store.query(endless.replacingOccurrences(of: "UNION ALL", with: "UNION"), timeout: .seconds(5))
+        #expect(ended.first?["n"] == 2)
+        #expect(try await store.query("SELECT src FROM edges").count == 2)
+    }
 }
