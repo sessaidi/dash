@@ -314,6 +314,10 @@ actor KnowledgeStore {
         try strings("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1", [prefix])
     }
 
+    func removeMeta(_ key: String) throws {
+        try run("DELETE FROM meta WHERE key = ?1", [key])
+    }
+
     func setSummary(_ id: String, _ summary: String) throws {
         try run("UPDATE nodes SET summary = ?2, summarized = ?3 WHERE id = ?1", [id, summary, Date.now.timeIntervalSince1970])
     }

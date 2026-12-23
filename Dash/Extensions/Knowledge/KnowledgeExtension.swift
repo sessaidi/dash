@@ -222,12 +222,28 @@ final class KnowledgeExtension: DashExtension {
             try await store.setMeta("ingest:" + source, fingerprint)
             wrote = true
         }
+        var current: Set<String> = []
         for item in host.extensions where item.id != id && host.isEnabled(item) {
+            current.insert(Self.entitySource(item.id))
             do { try await ingest(item.knowledge, source: Self.entitySource(item.id)) }
             catch { lastError = "\(item.name): \(error.localizedDescription)" }
         }
         if let notes = host.ext(NotesExtension.self) {
+            current.insert("notes.vault")
             try? await ingest(BuiltInKnowledge.notes(notes.store), source: "notes.vault")
+        }
+        // What a turned-off or uninstalled extension handed in goes (things others still point
+        // at stay as placeholders); turned on again, it's ingested afresh.
+        for key in (try? await store.metaKeys(prefix: "ingest:")) ?? [] where !current.contains(String(key.dropFirst(7))) {
+            let source = String(key.dropFirst(7))
+            do {
+                try await store.removeEdges(source: source)
+                try await store.prune(source: source, keep: [])
+                try await store.removeMeta(key)
+                wrote = true
+            } catch {
+                lastError = "\(source): \(error.localizedDescription)"
+            }
         }
         return wrote
     }

@@ -105,3 +105,39 @@ struct KnowledgeUpkeepTests {
         #expect(KnowledgeLinker.login(of: "Ada+work@Acme.test") == "ada")
     }
 }
+
+/// Tickets handed to the knowledge graph by an extension the test turns off.
+@MainActor
+private final class UpkeepTickets: DashExtension {
+    let id = "upkeep-tickets"
+    let name = "Tickets"
+    let systemImage = "ticket"
+    var knowledge: [KnowledgeEntity] = [KnowledgeEntity(id: "ticket:OPS-7", kind: "ticket", title: "Rotate keys", text: "")]
+    func settingsView() -> AnyView { AnyView(EmptyView()) }
+    func start(host: any ExtensionContext) {}
+}
+
+extension KnowledgeUpkeepTests {
+    @MainActor
+    @Test func aTurnedOffExtensionsEntitiesGo() async throws {
+        let knowledge = KnowledgeExtension(defaults: UserDefaults(suiteName: "upkeep-\(UUID())")!, url: nil)
+        let tickets = UpkeepTickets()
+        let host = try TestHost([knowledge, tickets])
+        knowledge.start(host: host)
+        knowledge.stop()
+        let store = try #require(knowledge.store)
+        #expect(await knowledge.ingestEntities())
+        #expect(try await store.node("ticket:OPS-7") != nil)
+
+        host.disabled.insert(tickets.id)
+        #expect(await knowledge.ingestEntities())
+        #expect(try await store.node("ticket:OPS-7") == nil)
+        #expect(try await store.meta("ingest:" + tickets.id) == nil)
+        #expect(!(await knowledge.ingestEntities()))
+
+        // Turned on again: read afresh.
+        host.disabled.remove(tickets.id)
+        #expect(await knowledge.ingestEntities())
+        #expect(try await store.node("ticket:OPS-7")?.name == "Rotate keys")
+    }
+}
