@@ -57,6 +57,13 @@ struct AutomationTests {
         _ = host
     }
 
+    @Test func hookActionsThatGuardToolsResetOffToolTriggers() {
+        #expect(HooksEditor.action(.block(message: "No"), beforeTool: false) == .notify(title: "{{event.title}}", body: "{{event.detail}}"))
+        #expect(HooksEditor.action(.requireApproval(message: "Sure?"), beforeTool: false) == .notify(title: "{{event.title}}", body: "{{event.detail}}"))
+        #expect(HooksEditor.action(.block(message: "No"), beforeTool: true) == .block(message: "No"))
+        #expect(HooksEditor.action(.notify(title: "A", body: "B"), beforeTool: false) == .notify(title: "A", body: "B"))
+    }
+
     @Test func eventTriggersMatch() {
         let log = ActivityLog()
         let event = log.emit("pr.review_requested", source: "pull-requests", title: "Review acme/api#12", importance: .notable)

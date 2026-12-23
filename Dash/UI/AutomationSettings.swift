@@ -559,6 +559,15 @@ struct HooksEditor: View {
         .onAppear { if selection == nil { selection = hooks.first?.id } }
     }
 
+    /// A hook's action once its trigger changed: Block and Ask-me-first act only before a tool
+    /// runs, so on any other trigger they become a notification instead of doing nothing.
+    static func action(_ action: HookAction, beforeTool: Bool) -> HookAction {
+        switch action {
+        case .block where !beforeTool, .requireApproval where !beforeTool: .notify(title: "{{event.title}}", body: "{{event.detail}}")
+        default: action
+        }
+    }
+
     private var newHookMenu: some View {
         Menu {
             Button("Blank Hook") { add(name: "New hook", trigger: .event(kind: "*", source: nil, contains: nil, criticalOnly: true),
@@ -695,6 +704,8 @@ private struct HookForm: View {
             case .query: hook.trigger = .query(query: "from pods where status ~ crash", everyMinutes: 5, key: "name")
             case .dataChanged: hook.trigger = .dataChanged(kind: host.fetchers.first?.name ?? "*", query: nil, key: nil)
             }
+            let action = HooksEditor.action(hook.action, beforeTool: kind == .beforeTool)
+            if action != hook.action { hook.action = action }
         })
     }
 
