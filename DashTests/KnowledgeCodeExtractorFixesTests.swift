@@ -1,0 +1,85 @@
+import DashKit
+import Foundation
+import Testing
+@testable import Dash
+
+/// What the parser and the code extractors used to miss or get wrong, one test per defect.
+@Suite("Knowledge code extractor fixes")
+struct KnowledgeCodeExtractorFixesTests {
+    /// What `extractor` finds in one file of a fixture folder.
+    private func extract(_ extractor: any CodeExtractor, _ path: String, _ text: String) throws -> Extraction {
+        let root = try makeFixtureRepo([path: text])
+        defer { try? FileManager.default.removeItem(at: root) }
+        return extractor.extract(try extractionInput(root, path, files: [path]))
+    }
+
+    /// "METHOD /path" → best handler name (after "#" for a symbol) for the endpoints a file declares.
+    private func routes(_ path: String, _ text: String, with extractor: any CodeExtractor = EndpointExtractor()) throws -> [String: String] {
+        let extraction = try extract(extractor, path, text)
+        var result: [String: String] = [:]
+        for node in extraction.nodes {
+            let handler = extraction.refs.first { $0.src == node.id }?.names.first ?? ""
+            result[String(node.id.dropFirst("endpoint:".count))] = String(handler.split(separator: "#").last ?? "")
+        }
+        return result
+    }
+
+    /// "caller → METHOD /path" for the endpoints a file calls.
+    private func calls(_ path: String, _ text: String) throws -> Set<String> {
+        Set(try extract(OutboundCallExtractor(), path, text).edges.filter { $0.kind == "calls_endpoint" }.map {
+            String($0.src.split(separator: "#").last ?? "") + " → " + $0.dst.dropFirst("endpoint:".count)
+        })
+    }
+
+    private func symbols(_ text: String, _ language: String) -> [String: Set<String>] {
+        Dictionary(CodeParser.parse(text, language: language).symbols.map { (($0.container.isEmpty ? "" : $0.container + ".") + $0.name, $0.calls) },
+                   uniquingKeysWith: { a, _ in a })
+    }
+
+    // MARK: Parser
+
+    @Test func keepsDeclarationsNamedLikeKeywords() throws {
+        let go = symbols("package a\n\nfunc (c *Client) do(r *Req) error { return c.send(r) }\nfunc (c *Client) Get(p string) error { return c.do(build(p)) }\nfunc (c *cache) delete(k string) { c.evict(len(k)) }\n", "go")
+        #expect(go == ["Client.do": ["send"], "Client.Get": ["do", "build"], "cache.delete": ["evict"]])
+        let swift = symbols("final class API {\n    func get(_ path: String) -> Int { fetch(path) }\n    func select(_ id: Int) { print(self.get(\"x\")) }\n}\n", "swift")
+        #expect(swift == ["API": [], "API.get": ["fetch"], "API.select": ["get"]])
+        let script = symbols("export class Queue {\n  constructor() {}\n  push(x: number) { this.store(x) }\n  add(x: number) { this.push(x) }\n}\nexport function filter() {}\n", "typescript")
+        #expect(script == ["Queue": [], "Queue.push": ["store"], "Queue.add": ["push"], "filter": []])
+        // The language's own function, unless the file declares one of that name.
+        #expect(symbols("def f(x):\n    return list(x)\n", "python") == ["f": []])
+        #expect(symbols("def list(x):\n    return x\n\ndef f(x):\n    return list(x)\n", "python") == ["list": [], "f": ["list"]])
+        // The line parser too: `fn new` is where a Rust type is made.
+        #expect(CodeParser.parse("impl Cart {\n    pub fn new() -> Self {\n        build()\n    }\n}\n", language: "rust").symbols.map(\.name) == ["Cart", "new"])
+
+        // The decorated function is the handler, not the next one.
+        let python = try routes("api/items.py", "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n@router.get(\"/items\")\nasync def list():\n    return load()\n\n@router.post(\"/items\")\nasync def create():\n    return 1\n")
+        #expect(python == ["GET /items": "list", "POST /items": "create"])
+    }
+
+    @Test func attributesCallsOutsideFunctions() {
+        let swift = symbols("""
+            struct Card: View {
+                let model = makeModel()
+                var body: some View { VStack { Avatar(id: 1) } }
+                var total: Int { compute() }
+                func reload() { fetch() }
+                struct Row { var height = measure() }
+                deinit { cleanup() }
+            }
+            """, "swift")
+        #expect(swift == ["Card": ["makeModel", "VStack", "Avatar", "compute", "cleanup"], "Card.reload": ["fetch"], "Card.Row": ["measure"]])
+        let python = symbols("setup()\n\nclass User(Base):\n    id = Column(1)\n\n    def save(self, at=now()):\n        self.commit()\n", "python")
+        #expect(python == ["User": ["Column"], "User.save": ["now", "commit"]])
+        let page = symbols("export function Page() {\n  return <Layout.Main><UserCard onClick={() => go()} /><div /></Layout.Main>;\n}\n", "typescript")
+        #expect(page == ["Page": ["Main", "UserCard", "go"]])
+        let common = symbols("""
+            exports.getUser = async (req, res) => { res.json(await find()) }
+            module.exports.remove = function (req, res) { drop() }
+            other.thing = () => { nothing() }
+            class Store {
+              load = async () => { fetchAll() }
+            }
+            """, "javascript")
+        #expect(common == ["getUser": ["json", "find"], "remove": ["drop"], "Store": [], "Store.load": ["fetchAll"]])
+    }
+}

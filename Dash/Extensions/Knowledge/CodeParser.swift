@@ -15,7 +15,8 @@ struct ParsedFile: Sendable, Equatable {
         var line: Int
         var endLine: Int
         var signature: String
-        /// Names called inside its body: `foo(` and `x.foo(`.
+        /// Names called inside its body: `foo(` and `x.foo(`. A type's are those outside its
+        /// methods: computed properties, initial values, `deinit`.
         var calls: Set<String>
         /// Supertypes, adopted protocols, implemented interfaces, embedded Go structs and
         /// interfaces, as written without generic arguments: `Sendable`, `io.Reader`.
@@ -313,7 +314,8 @@ enum CodeParser {
                 guard let match = regex.firstMatch(in: trimmed, range: range),
                       let nameRange = Range(match.range(at: nameGroup), in: trimmed) else { continue }
                 let name = String(trimmed[nameRange])
-                guard !keywords.contains(name) || name == "init" else { continue }
+                // After `func` or `class` any name is a declaration's; a bare `if (…) {` isn't a method.
+                guard kind != "method" || containerGroup != nil || !keywords.contains(name) else { continue }
                 // "keyword": the declaring keyword (group 1) is the kind, e.g. struct or protocol.
                 let kind = kind == "keyword" ? Range(match.range(at: 1), in: trimmed).map { String(trimmed[$0]) } ?? "type" : kind
                 let container = containerGroup.flatMap { Range(match.range(at: $0), in: trimmed) }.map { String(trimmed[$0]) }
