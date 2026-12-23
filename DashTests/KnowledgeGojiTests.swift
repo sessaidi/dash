@@ -74,6 +74,7 @@ struct KnowledgeGojiTests {
         let root = try makeFixtureRepo([
             "go.mod": "module example.com/acme\n", "server/routes.go": Self.table, "server/server.go": Self.server(prefix: "/user_api"),
             "server/user.go": "package server\n\nfunc (u User) Create() {}\nfunc (u User) Update() {}\n",
+            "server/user_mock.go": "package server\n\nfunc (u UserMock) Create() {}\nfunc (u UserMock) Update() {}\nfunc (u UserMock_Expecter) Create() {}\nfunc (u UserMock_Expecter) Update() {}\n",
         ])
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try KnowledgeStore(url: nil)
