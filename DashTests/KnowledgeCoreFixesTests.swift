@@ -162,4 +162,18 @@ struct KnowledgeCoreFixesTests {
         // "Shared" is still b's; "Billing" is nobody's.
         #expect(Set(try await store.nodes(kind: "concept", repo: "repo:/r").map(\.name)) == ["Invoices", "Shared"])
     }
+
+    @Test func aMovedRepositoryKeepsItsDecoratedHandlers() async throws {
+        let root = try makeRoot(["app.py": "from flask import Flask\napp = Flask(__name__)\n\n@app.route('/users')\ndef users():\n    return []\n",
+                                 "b.py": "def x():\n    return 1\n"])
+        let moved = root.deletingLastPathComponent().appending(path: root.lastPathComponent + "-moved")
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: moved) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        try FileManager.default.moveItem(at: root, to: moved)
+        try await store.moveRepository(from: root.path, to: moved.path)
+        try write("def x():\n    return 22\n", to: "b.py", in: moved)
+        _ = try await KnowledgeExtension.index(moved.path, store: store, history: false)
+        #expect(try await store.neighbors("endpoint:GET /users", kinds: ["handled_by"]).map(\.node.id) == ["sym:\(moved.path)/app.py#users"])
+    }
 }
