@@ -143,4 +143,23 @@ struct KnowledgeCoreFixesTests {
         #expect(ended.first?["n"] == 2)
         #expect(try await store.query("SELECT src FROM edges").count == 2)
     }
+
+    // MARK: What stays in the graph
+
+    @Test func aNewStudyReplacesTheConceptsOfTheLast() async throws {
+        let knowledge = makeKnowledge()
+        let store = try #require(knowledge.store)
+        let a = KnowledgeNode(id: "dir:/r/a", kind: "directory", name: "a", repo: "repo:/r", path: "a")
+        let b = KnowledgeNode(id: "dir:/r/b", kind: "directory", name: "b", repo: "repo:/r", path: "b")
+        try await store.upsert([a, b])
+        func study(_ node: KnowledgeNode, _ concepts: [String]) async throws {
+            try await knowledge.save(.init(summary: "S", responsibilities: [], concepts: concepts.map { .init(name: $0, description: $0) }), for: node, store: store)
+        }
+        try await study(a, ["Billing", "Shared"])
+        try await study(b, ["Shared"])
+        try await study(a, ["Invoices"])
+        #expect(try await store.neighbors(a.id, kinds: ["about"]).map(\.node.name) == ["Invoices"])
+        // "Shared" is still b's; "Billing" is nobody's.
+        #expect(Set(try await store.nodes(kind: "concept", repo: "repo:/r").map(\.name)) == ["Invoices", "Shared"])
+    }
 }

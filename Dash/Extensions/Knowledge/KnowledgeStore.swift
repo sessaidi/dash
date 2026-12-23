@@ -322,6 +322,17 @@ actor KnowledgeStore {
         try run("UPDATE nodes SET summary = ?2, summarized = ?3 WHERE id = ?1", [id, summary, Date.now.timeIntervalSince1970])
     }
 
+    /// Replaces the concepts a study says `id` is about: those of the last one go, and so do the
+    /// repository's concepts nothing links to any more.
+    func replaceConcepts(of id: String, repo: String, _ concepts: [KnowledgeNode]) throws {
+        try transaction {
+            try run("DELETE FROM edges WHERE src = ?1 AND kind = 'about' AND source = 'claude'", [id])
+            try ensure(concepts)
+            try upsert(concepts.map { KnowledgeEdge(src: id, dst: $0.id, kind: "about", source: "claude") })
+            try run("DELETE FROM nodes WHERE kind = 'concept' AND repo = ?1 AND NOT EXISTS (SELECT 1 FROM edges WHERE dst = nodes.id)", [repo])
+        }
+    }
+
     func setMeta(_ key: String, _ value: String) throws {
         try run("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
     }

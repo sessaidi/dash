@@ -573,7 +573,7 @@ final class KnowledgeExtension: DashExtension {
         try await save(try JSONValue.parse(text).decode(Understanding.self), for: directory, store: store)
     }
 
-    private func save(_ understanding: Understanding, for node: KnowledgeNode, store: KnowledgeStore) async throws {
+    func save(_ understanding: Understanding, for node: KnowledgeNode, store: KnowledgeStore) async throws {
         var text = understanding.summary
         if !understanding.responsibilities.isEmpty {
             text += "\n\nResponsibilities:\n" + understanding.responsibilities.map { "- \($0)" }.joined(separator: "\n")
@@ -583,8 +583,7 @@ final class KnowledgeExtension: DashExtension {
             KnowledgeNode(id: "concept:" + node.repo + ":" + Self.slug(concept.name), kind: "concept", name: concept.name,
                           qualified: concept.name, repo: node.repo, signature: concept.description, source: "claude")
         }
-        try await store.ensure(Array(concepts))
-        try await store.upsert(concepts.map { KnowledgeEdge(src: node.id, dst: $0.id, kind: "about", source: "claude") })
+        try await store.replaceConcepts(of: node.id, repo: node.repo, Array(concepts))
     }
 
     /// A repository's overview from its top-level directories' notes and its README.
