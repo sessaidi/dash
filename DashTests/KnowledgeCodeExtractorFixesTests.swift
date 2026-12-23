@@ -83,6 +83,52 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(common == ["getUser": ["json", "find"], "remove": ["drop"], "Store": [], "Store.load": ["fetchAll"]])
     }
 
+    // MARK: Outbound calls
+
+    @Test func readsURLVariablesWhereTheyAreAssigned() throws {
+        // A helper's parameter isn't the `url` another function built.
+        #expect(try calls("clients/users.go", """
+            package clients
+
+            func (c *Client) ListUsers() error {
+            \turl := c.base + "/users"
+            \treturn c.fetch(url)
+            }
+
+            func (c *Client) fetch(url string) error {
+            \treq, _ := http.NewRequest("GET", url, nil)
+            \treturn c.send(req)
+            }
+            """).isEmpty)
+        #expect(try calls("web/users.ts", "export function listUsers() {\n  const url = '/users'\n  return getJSON(url)\n}\n\nconst getJSON = async (url: string) => {\n  return fetch(url)\n}\n").isEmpty)
+        #expect(try calls("jobs/users.py", "import requests\n\ndef users():\n    url = BASE + \"/users\"\n    return get(url)\n\ndef get(url, timeout=5):\n    return requests.get(url)\n").isEmpty)
+        // An enclosing function's and the module's still are.
+        #expect(try calls("web/load.ts", "export function load() {\n  const url = `${BASE}/users`\n  const go = () => fetch(url)\n  return go()\n}\n\nexport function plans() {\n  return fetch(PLANS)\n}\n\nconst PLANS = '/plans'\n")
+            == ["go → GET /users", "plans → GET /plans"])
+        // A variable built from itself, and one added to.
+        #expect(try calls("clients/orders.go", """
+            package clients
+
+            func (c *Client) Users() {
+            \turl := c.base
+            \turl = url + "/users"
+            \thttp.Get(url)
+            }
+
+            func (c *Client) Plans() {
+            \turl := c.base
+            \turl = fmt.Sprintf("%s/plans", url)
+            \thttp.Get(url)
+            }
+
+            func (c *Client) Orders() {
+            \tu := c.base + "/v1"
+            \tu += "/orders"
+            \thttp.Get(u)
+            }
+            """) == ["Client.Users → GET /users", "Client.Plans → GET /plans", "Client.Orders → GET /v1/orders"])
+    }
+
     // MARK: Routes
 
     @Test func readsLongGroupsAndHandlers() throws {
@@ -104,7 +150,13 @@ struct KnowledgeCodeExtractorFixesTests {
                     BASE + "/orders",  # don't retry
                     timeout=limit // 2,
                 )
-            """) == ["order → POST /orders"])
+
+            def plans():
+                url = BASE + "/plans"  # it's public
+                requests.get(
+                    url  # that's all
+                )
+            """) == ["order → POST /orders", "plans → GET /plans"])
         #expect(try routes("web/server.ts", """
             import express from 'express'
 

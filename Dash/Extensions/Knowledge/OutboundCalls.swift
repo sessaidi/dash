@@ -151,7 +151,7 @@ extension ExtractionInput {
     func urlParts(_ raw: String, at offset: Int, depth: Int = 0) -> [URLPart] {
         var expression = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for suffix in [".String()", ".toString()", ".href", "!"] where expression.hasSuffix(suffix) { expression.removeLast(suffix.count) }
-        guard !expression.isEmpty, depth < 5 else { return [.unknown(expression)] }
+        guard !expression.isEmpty, depth < 8 else { return [.unknown(expression)] }
         // A default after the value: `process.env.X || "http://localhost"`.
         for separator in ["||", "??", " or "] {
             let sides = SourceScan.splitTopLevel(expression.replacingOccurrences(of: separator, with: "\u{1}"), separator: "\u{1}")
@@ -195,10 +195,15 @@ extension ExtractionInput {
             }
         }
         if expression.range(of: #"^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$"#, options: .regularExpression) != nil {
-            if !expression.contains("."), let value = assignment(of: expression, before: offset) {
-                return urlParts(value, at: offset, depth: depth + 1)
+            if !expression.contains(".") {
+                // Read where it was assigned: `url = url + "/x"` names the `url` before it.
+                if let assigned = lastAssignment(of: expression, before: offset) {
+                    let value = urlParts(assigned.value, at: assigned.offset, depth: depth + 1)
+                    return assigned.appends ? urlParts(expression, at: assigned.offset, depth: depth + 1) + value : value
+                }
+                if isParameter(expression, of: function(at: line(at: offset))) { return [.unknown(expression)] }
             }
-            if let value = evaluate(expression) { return [.text(value)] }
+            if language == "go" || expression.contains("."), let value = evaluate(expression) { return [.text(value)] }
             if language == "go", let field = expression.split(separator: ".").last, let variable = context.goEnvironmentFields()[String(field)] {
                 return [.env(variable)]
             }
@@ -217,20 +222,54 @@ extension ExtractionInput {
         return nil
     }
 
-    /// The expression last assigned to a variable before `offset`: in the same function first, then
-    /// anywhere earlier in the file (a module-level `const BASE = process.env.X`). `u := …`,
-    /// `u, err := url.Parse(…)`, `const u: string = …`, `u = …`.
+    /// The expression last assigned to a variable before `offset` (see `lastAssignment`), what `+=`
+    /// adds to it aside.
     func assignment(of name: String, before offset: Int) -> String? {
-        let pattern = SourceScan.regex(#"(?:^|[^\w.$])"# + NSRegularExpression.escapedPattern(for: name)
-            + #"\s*(?:,\s*\w+\s*)?(?::\s*[\w.<>\[\]| ]+)?\s*:?=(?![=>])\s*"#)
-        let function = function(at: line(at: offset)).map { self.offset(ofLine: $0.line) }
-        for start in [function, 0].compactMap({ $0 }) where offset > start {
-            let range = NSRange(location: start, length: offset - start)
-            guard let match = pattern.matches(in: text, range: range).last else { continue }
-            let value = SourceScan.expression(in: string, from: match.range.location + match.range.length)
-            if !value.isEmpty { return value }
+        var offset = offset
+        while let assigned = lastAssignment(of: name, before: offset) {
+            if !assigned.appends { return assigned.value }
+            offset = assigned.offset
         }
         return nil
+    }
+
+    /// Where a variable was last assigned before `offset`, and to what: in the same function first,
+    /// then in one around it or outside any (a module-level `const BASE = process.env.X`, which may
+    /// come later), never in another function; nothing for a parameter. `u := …`,
+    /// `u, err := url.Parse(…)`, `const u: string = …`, `u = …`, and `u += …` (`appends`).
+    func lastAssignment(of name: String, before offset: Int) -> (value: String, offset: Int, appends: Bool)? {
+        let pattern = SourceScan.regex(#"(?:^|[^\w.$])("# + NSRegularExpression.escapedPattern(for: name)
+            + #")\s*(?:,\s*\w+\s*)?(?::\s*[\w.<>\[\]| ]+)?\s*(:?=|\+=)(?![=>])\s*"#)
+        func read(_ match: NSTextCheckingResult) -> (value: String, offset: Int, appends: Bool)? {
+            let value = SourceScan.expression(in: units, from: match.range.location + match.range.length, language: language)
+            return value.isEmpty ? nil : (value, match.range(at: 1).location, text(match.range(at: 2)) == "+=")
+        }
+        let line = line(at: offset)
+        if let start = function(at: line).map({ self.offset(ofLine: $0.line) }), offset > start,
+           let match = pattern.matches(in: text, range: NSRange(location: start, length: offset - start)).last, let found = read(match) { return found }
+        if isParameter(name, of: function(at: line)) { return nil }
+        let visible = matches(pattern).filter { match in
+            guard let around = function(at: self.line(at: match.range(at: 1).location)) else { return true }
+            return around.line <= line && line <= max(around.endLine, around.line)
+        }
+        return (visible.last { $0.range.location < offset } ?? visible.first { $0.range.location > offset && text($0.range(at: 2)) != "+=" }).flatMap(read)
+    }
+
+    /// Whether a function takes a parameter of that name.
+    func isParameter(_ name: String, of function: ParsedFile.Symbol?) -> Bool {
+        guard let function else { return false }
+        let start = self.offset(ofLine: function.line)
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        let declared = string.range(of: function.name, range: NSRange(location: start, length: string.length - start))
+        guard declared.location != NSNotFound else { return false }
+        let after = declared.location + declared.length
+        let head = string.substring(with: NSRange(location: after, length: min(400, string.length - after)))
+        // `const get = url => …`
+        if head.range(of: #"^\s*=\s*(?:async\s+)?"# + escaped + #"\s*=>"#, options: .regularExpression) != nil { return true }
+        let open = string.range(of: "(", range: NSRange(location: after, length: string.length - after)).location
+        guard open != NSNotFound, let parameters = arguments(at: open) else { return false }
+        let pattern = SourceScan.regex(#"(?:^|[{,]\s*|\.\.\.|\*)"# + escaped + #"(?![\w$])"#)
+        return parameters.ranges.contains { pattern.firstMatch(in: text, range: $0) != nil }
     }
 }
 
@@ -284,29 +323,35 @@ extension SourceScan {
         return ((match[1].isEmpty ? "" : "new ") + match[2], arguments.ranges.map { string.substring(with: $0) })
     }
 
-    /// The expression starting at `start`: up to the end of the line (or a `;`) outside brackets
-    /// and strings, so a call spread over several lines is read whole.
-    static func expression(in string: NSString, from start: Int) -> String {
+    /// The expression starting at `start`: up to the end of the line, a `;` or a comment outside
+    /// brackets and strings, so a call spread over several lines is read whole.
+    static func expression(in units: [unichar], from start: Int, language: String) -> String {
+        let syntax = Syntax(language)
         var depth = 0
-        var quote: unichar?
-        var escaped = false
         var index = start
-        while index < string.length {
-            let unit = string.character(at: index)
-            if let open = quote {
-                if escaped { escaped = false } else if unit == 92 && open != 96 { escaped = true } else if unit == open { quote = nil }
-            } else {
-                switch unit {
-                case 34, 39, 96: quote = unit
-                case 40, 91, 123: depth += 1
-                case 41, 93, 125: if depth == 0 { return string.substring(with: NSRange(location: start, length: index - start)).trimmingCharacters(in: .whitespaces) }; depth -= 1
-                case 10 where depth == 0, 59 where depth == 0: return string.substring(with: NSRange(location: start, length: index - start)).trimmingCharacters(in: .whitespaces)
-                default: break
-                }
+        var previous = start - 1
+        scan: while index < units.count {
+            if let after = syntax.comment(units, at: index, end: units.count) {
+                if depth == 0 { break }
+                index = after
+                continue
             }
+            if let after = syntax.literal(units, at: index, end: units.count, previous: previous) {
+                index = after
+                previous = after - 1
+                continue
+            }
+            switch units[index] {
+            case 40, 91, 123: depth += 1
+            case 41, 93, 125: if depth == 0 { break scan }; depth -= 1
+            case 10 where depth == 0, 59 where depth == 0: break scan
+            default: break
+            }
+            if !isSpace(units[index]) { previous = index }
             index += 1
         }
-        return string.substring(from: start).trimmingCharacters(in: .whitespacesAndNewlines)
+        let end = min(index, units.count)
+        return String(utf16CodeUnits: Array(units[start..<end]), count: end - start).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The `key: value` entries of an object literal (`{ baseURL: x, method: 'GET', url }`).
