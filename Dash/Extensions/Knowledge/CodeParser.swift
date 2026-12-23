@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 
 /// What the indexer reads from one source file: declarations, imports, and the names each
@@ -150,7 +151,7 @@ enum CodeParser {
                 symbols.append(ParsedFile.Symbol(
                     name: declaration.name, kind: kind, container: container, line: index + 1,
                     endLine: endLine(from: index, lines: lines, language: language),
-                    signature: String(trimmed.prefix(200)), calls: [],
+                    signature: signature(String(trimmed), limit: 200), calls: [],
                     inherits: typeKinds.contains(declaration.kind) ? inherits(trimmed, language: language) : []))
                 if typeKinds.contains(declaration.kind) {
                     containers.append((declaration.name, level))
@@ -285,6 +286,32 @@ enum CodeParser {
         // Only when the marker isn't inside a string.
         let before = line[..<range.lowerBound]
         return before.filter { $0 == "\"" }.count % 2 == 0 ? String(before) : line
+    }
+
+    private static let quoted = try! NSRegularExpression(pattern: #"(["'`])((?:\\.|(?!\1).)+)\1"#)
+    private static let secretBefore = try! NSRegularExpression(
+        pattern: #"(?i)(\w*(?:passw|pwd|secret|token|api_?key|private_?key|access_?key|credential)\w*)["']?\s*(?::[^=,()]*)?=\s*$"#)
+
+    /// A declaration's line as its signature, cut to `limit`: a string given to something named like a
+    /// secret (`def login(password="…")`), or shaped like one, is masked. Types and names stay.
+    static func signature(_ line: String, limit: Int = 160) -> String {
+        // A minified file is one endless line.
+        let line = String(line.trimmingCharacters(in: .whitespaces).prefix(2_000))
+        guard line.contains(where: { "\"'`".contains($0) }) else { return String(line.prefix(limit)) }
+        let string = line as NSString
+        var result = "", end = 0
+        for match in quoted.matches(in: line, range: NSRange(location: 0, length: string.length)) {
+            let content = match.range(at: 2)
+            let text = string.substring(with: content)
+            result += string.substring(with: NSRange(location: end, length: content.location - end))
+            let before = NSRange(location: 0, length: match.range.location)
+            // `case token = "token"` gives a name, not a secret.
+            let name = secretBefore.firstMatch(in: line, range: before).map { string.substring(with: $0.range(at: 1)) }
+            let isSecret = name.map { $0.lowercased() != text.lowercased() && text.count >= 4 } ?? false
+            result += isSecret ? Sanitizer.mask : Sanitizer.clean(text)
+            end = content.location + content.length
+        }
+        return String((result + string.substring(from: end)).prefix(limit))
     }
 
     static func firstMatch(_ pattern: String, in text: String, group: Int = 1) -> String? {

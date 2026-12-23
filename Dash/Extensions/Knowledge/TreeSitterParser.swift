@@ -95,7 +95,7 @@ enum TreeSitterParser {
             let endRow = end.column == 0 && end.row > start ? end.row : end.row + 1
             let symbol = ParsedFile.Symbol(
                 name: definition.name, kind: kind, container: container, line: Int(start) + 1, endLine: Int(endRow),
-                signature: String(source.line(Int(start)).trimmingCharacters(in: .whitespaces).prefix(160)),
+                signature: CodeParser.signature(source.line(Int(start))),
                 calls: [], inherits: definition.inherits)
             let body = ["function", "method"].contains(kind) ? definition.body?.byteRange : nil
             symbols.append((anchor.byteRange.lowerBound, node.byteRange, body, symbol))
