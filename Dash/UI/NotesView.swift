@@ -427,8 +427,7 @@ struct NotesView: View {
         if let formatted = action.format(selected) { return formatted }
         switch action {
         case .explain:
-            chat.isPanelVisible = true
-            chat.send("In my note “\(note.title)”, explain this:\n\n\(selected)")
+            ask("In my note “\(note.title)”, explain this:\n\n\(selected)")
             return nil
         case .extractSubNote:
             let firstLine = selected.split(separator: "\n").first.map(String.init) ?? "Untitled"
@@ -483,8 +482,14 @@ struct NotesView: View {
 
     private func askAbout(_ note: NoteFile) {
         flush()
+        ask("Read my note “\(note.title)” (notes_read) and tell me what stands out, what's missing, and what I should do next.")
+    }
+
+    /// Sends a request to Dashii. While it's answering, a send would be dropped: the request waits
+    /// in the composer instead, as Filter with Dashii does.
+    private func ask(_ prompt: String) {
         chat.isPanelVisible = true
-        chat.send("Read my note “\(note.title)” (notes_read) and tell me what stands out, what's missing, and what I should do next.")
+        if chat.isRunning || chat.isSummarizing { chat.pendingDraft = prompt } else { chat.send(prompt) }
     }
 }
 
