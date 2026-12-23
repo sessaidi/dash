@@ -390,11 +390,12 @@ public final class ActionQueue {
         while true {
             record.attempts += 1
             do {
-                let result = Sanitizer.clean(try await executor.run(record.input))
+                // Undo is worked out from what the service returned; only the cleaned copy is kept.
+                let raw = try await executor.run(record.input)
                 record.status = .done
-                record.result = result
+                record.result = Sanitizer.clean(raw)
                 record.error = nil
-                record.undo = executor.undo?(record.input, record.before ?? .null, result)
+                record.undo = executor.undo?(record.input, record.before ?? .null, raw)
                 record.finishedAt = .now
                 update(record)
                 activity?.emit("action.done", source: executor.integration, title: record.summary,

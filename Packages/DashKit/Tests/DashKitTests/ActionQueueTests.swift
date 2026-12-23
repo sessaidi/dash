@@ -141,6 +141,17 @@ struct ActionQueueTests {
         #expect(retried?.status == .done && retried?.before == ["status": "Doing"] && retried?.undo?.input["status"] == "Doing")
     }
 
+    @Test func undoIsWorkedOutFromTheResultBeforeItIsCleaned() async throws {
+        let issue = ActionExecutor(id: "acme.share.create", title: "Share", summary: "Share an issue.",
+                                   undo: { _, _, result in ActionUndo(action: "acme.share.revoke", input: ["token": result["token"] ?? nil]) }) { _ in
+            ["token": "share-4821-xyz", "url": "https://acme.test/s/1"]
+        }
+        let queue = ActionQueue(executors: { [issue] }, sleep: { _ in })
+        let shared = try await queue.submit(ActionRequest(action: "acme.share.create", requester: .user))
+        #expect(shared.result?["token"] == .string(Sanitizer.mask))
+        #expect(shared.undo?.input["token"] == "share-4821-xyz")
+    }
+
     @Test func unknownActionsAreRefused() async {
         await #expect(throws: ToolError.self) {
             try await queue(Service()).submit(ActionRequest(action: "acme.issue.delete", requester: .user))
