@@ -128,4 +128,22 @@ struct ActionsQueueTests {
         #expect(notes.store.read(mine) == "My plan\n")
         #expect(notes.store.note(titled: "Plan 2").map { notes.store.read($0) } == "Overwritten?")
     }
+
+    @Test func hookInputsEscapeTheirPlaceholders() async throws {
+        let acme = AcmeIntegration()
+        let host = try host(acme)
+        HookEngine.shared.start(host: host)
+        let hook = AutomationHook(name: "Comment", trigger: .event(kind: "pr.*", source: nil, contains: nil, criticalOnly: false),
+                                  action: .queue(action: "acme.issue.comment.add", input: #"{"key": "KAN-123", "text": "{{event.title}}"}"#))
+        host.context.insert(hook)
+        // A quote, a newline, and an attempt to set another key: all stay inside the one value.
+        let title = #"Fix "login" bug"# + "\nsecond line" + #"", "key": "KAN-999"#
+        let run = await HookEngine.shared.run(hook, values: ["event.title": title])
+        #expect(run.succeeded)
+        let proposed = try #require(host.actionQueue.awaiting.first)
+        #expect(proposed.input == ["key": "KAN-123", "text": .string(title)])
+        // A multi-line list in a tool's input stays one string too.
+        #expect(try HookEngine.parseInput(#"{"rows": "{{rows}}"}"#, ["rows": "a: 1\nb: \"2\""]) == ["rows": "a: 1\nb: \"2\""])
+        host.context.delete(hook)
+    }
 }

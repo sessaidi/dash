@@ -221,7 +221,7 @@ final class HookEngine {
                 output = "Notified: \(fill(title))"
             case .tool(let name, let input):
                 guard let tool = host.availableTools.first(where: { $0.name == name }) else { throw ToolError("No available tool \(name).") }
-                let json = try JSONValue.parse(fill(input).isEmpty ? "{}" : fill(input))
+                let json = try Self.parseInput(input, values)
                 if tool.requiresApproval {
                     let allowed = await host.permissions.ask(icon: "bolt", title: "Hook “\(hook.name)” wants to run \(name)",
                                                              message: tool.description, input: json,
@@ -232,7 +232,7 @@ final class HookEngine {
             case .shell(let command):
                 output = try await shell(fill(command), hook: hook)
             case .queue(let action, let input):
-                let json = try JSONValue.parse(fill(input).isEmpty ? "{}" : fill(input))
+                let json = try Self.parseInput(input, values)
                 let requester: ActionRequester = hook.sharedBy.map { .rule("\($0), \(hook.name)") } ?? .flow(hook.name)
                 let record = try await host.propose(action, json, by: requester, cause: "\(requester.label), woken by \(hook.trigger.summary.lowercased())")
                 if record.status == .failed { throw ToolError(record.error ?? "\(record.summary) failed.") }
@@ -250,6 +250,21 @@ final class HookEngine {
             record(hook, succeeded: false, output: error.localizedDescription)
             return (false, error.localizedDescription)
         }
+    }
+
+    /// A tool's or action's JSON input with its placeholders filled. Each value is escaped for a
+    /// JSON string, so a title with quotes or a multi-line list stays one value and can't add keys.
+    static func parseInput(_ template: String, _ values: [String: String]) throws -> JSONValue {
+        let filled = HookTemplate.fill(template, values.mapValues(jsonEscaped))
+        return try JSONValue.parse(filled.isEmpty ? "{}" : filled)
+    }
+
+    /// The text as it goes between a JSON string's quotes.
+    static func jsonEscaped(_ text: String) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let data = try? encoder.encode(text) else { return "" }
+        return String(decoding: data.dropFirst().dropLast(), as: UTF8.self)
     }
 
     private func ask(_ prompt: String, hook: AutomationHook, noteTitle: String?, notify: Bool) async throws -> String {
