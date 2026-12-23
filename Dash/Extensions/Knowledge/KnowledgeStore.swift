@@ -139,18 +139,9 @@ actor KnowledgeStore {
 
     // MARK: Writing
 
-    /// Runs `body` in one transaction (bulk writes are much faster).
-    func transaction<T>(_ body: () throws -> T) throws -> T {
-        try exec("BEGIN IMMEDIATE")
-        do {
-            let result = try body()
-            try exec("COMMIT")
-            return result
-        } catch {
-            try? exec("ROLLBACK")
-            throw error
-        }
-    }
+    /// Runs `body` in one transaction (bulk writes are much faster). Dash waits for it before it
+    /// restores or empties the database.
+    func transaction<T>(_ body: () throws -> T) throws -> T { try database.transaction(body) }
 
     /// Inserts or updates nodes. An empty `summary` keeps the one already stored.
     func upsert(_ nodes: [KnowledgeNode]) throws {

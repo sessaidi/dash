@@ -157,14 +157,31 @@ public struct DatabaseFiles: Sendable {
     /// Copies a database into its extension's Backups folder and drops the oldest copies.
     @discardableResult
     public func backUp(_ spec: DatabaseSpec, of owner: String, reason: String = "manual", now: Date = .now) throws -> URL {
-        try Self.backUp(url(spec, of: owner), named: spec.name, into: backupsFolder(of: owner), reason: reason, keep: spec.copies, now: now)
+        try copy(spec, of: owner, reason: reason, keep: spec.copies, now: now)
+    }
+
+    /// The same, saying how many copies to keep. The version it was at is noted with it: a
+    /// SwiftData file doesn't say.
+    private func copy(_ spec: DatabaseSpec, of owner: String, reason: String, keep: Int, now: Date = .now) throws -> URL {
+        let made = try Self.backUp(url(spec, of: owner), named: spec.name, into: backupsFolder(of: owner), reason: reason, keep: keep, now: now)
+        let version = record(spec.name, of: owner)?.version ?? 0, kept = Set(backups(spec, of: owner).map(\.url.lastPathComponent))
+        update(spec.name, of: owner) { record in
+            record.copies = (record.copies ?? [:]).filter { kept.contains($0.key) }
+            record.copies?[made.lastPathComponent] = version
+        }
+        return made
     }
 
     /// Copies any SQLite file to "<folder>/<name>-<date>-<reason>.<ext>" and drops the oldest
     /// copies of that name. Dash's own store is copied this way too.
     @discardableResult
     public static func backUp(_ source: URL, named name: String, into folder: URL, reason: String, keep: Int, now: Date = .now) throws -> URL {
-        let destination = folder.appending(path: "\(name)-\(stamp(now))-\(reason).\(source.pathExtension)")
+        // Two in one second: the second doesn't take the first's place.
+        var destination = folder.appending(path: "\(name)-\(stamp(now))-\(reason).\(source.pathExtension)"), number = 2
+        while exists(destination) {
+            destination = folder.appending(path: "\(name)-\(stamp(now))-\(reason)-\(number).\(source.pathExtension)")
+            number += 1
+        }
         try SQLDatabase(url: source, readOnly: true).copy(to: destination)
         for old in copies(of: name, in: folder, extension: source.pathExtension).dropFirst(keep) { remove(old.url) }
         return destination
@@ -216,13 +233,27 @@ public struct DatabaseFiles: Sendable {
 
     /// Puts a copy back, keeping what's there now as another copy. True when it's done; false
     /// when SwiftData has the file open (`current`), and it's done the next time it's opened.
-    @MainActor
+    /// When it fails, the database and its copies are what they were.
     public func restore(_ backup: URL, _ spec: DatabaseSpec, of owner: String, current: ExtensionDatabase?) throws -> Bool {
         let copy = try SQLDatabase(url: backup, readOnly: true)
         guard case .text("ok") = try copy.value("PRAGMA quick_check(1)") else {
             throw DatabaseError.invalid("This copy is damaged; try another one.")
         }
-        // Set aside first: keeping the current content may drop the oldest copy, perhaps this one.
+        let version = spec.isSQL ? try copy.version : record(spec.name, of: owner)?.copies?[backup.lastPathComponent] ?? 0
+        guard version <= spec.version else { throw DatabaseError.newer(stored: version, supported: spec.version) }
+        if let sql = current?.sql, case .sql(let migrations) = spec.engine {
+            // Nothing is pruned until it's done: the oldest copy may be the one chosen.
+            let before = try self.copy(spec, of: owner, reason: "before-restore", keep: .max)
+            try sql.replaceContents(with: copy)
+            do {
+                try sql.migrate(migrations)
+            } catch {
+                try sql.replaceContents(with: SQLDatabase(url: before, readOnly: true))
+                throw error
+            }
+            prune(spec, of: owner)
+            return true
+        }
         let pending = pendingRestore(spec, of: owner)
         try copy.copy(to: pending)
         do {
@@ -231,27 +262,31 @@ public struct DatabaseFiles: Sendable {
             Self.remove(pending)
             throw error
         }
-        guard let current else {
-            try applyPendingRestore(spec, of: owner)
-            return true
-        }
-        guard let sql = current.sql, case .sql(let migrations) = spec.engine else { return false }
-        defer { Self.remove(pending) }
-        try sql.replaceContents(with: SQLDatabase(url: pending, readOnly: true))
-        try sql.migrate(migrations)
+        update(spec.name, of: owner) { $0.restoring = version }
+        guard current == nil else { return false }
+        try applyPendingRestore(spec, of: owner)
         return true
     }
 
-    /// Copies the content about to be replaced. A file too damaged to copy is moved instead.
+    private func prune(_ spec: DatabaseSpec, of owner: String) {
+        for old in backups(spec, of: owner).dropFirst(spec.copies) { Self.remove(old.url) }
+    }
+
+    /// Copies the content about to be replaced. A damaged file, which can't be copied, is moved
+    /// instead, with its latest changes.
     private func keepCurrent(_ spec: DatabaseSpec, of owner: String, isOpen: Bool) throws {
         let url = url(spec, of: owner)
         guard Self.exists(url) else { return }
         do {
-            try backUp(spec, of: owner, reason: "before-restore")
-        } catch where !isOpen {
+            _ = try copy(spec, of: owner, reason: "before-restore", keep: .max)
+        } catch let error as SQLError where !isOpen && [Int(SQLITE_NOTADB), Int(SQLITE_CORRUPT)].contains(error.code) {
             let folder = backupsFolder(of: owner)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: url, to: folder.appending(path: "\(spec.name)-\(Self.stamp(.now))-damaged.\(url.pathExtension)"))
+            let aside = folder.appending(path: "\(spec.name)-\(Self.stamp(.now))-damaged.\(url.pathExtension)")
+            for suffix in ["-wal", ""] {
+                let side = URL(filePath: url.path(percentEncoded: false) + suffix)
+                if Self.exists(side) { try FileManager.default.moveItem(at: side, to: URL(filePath: aside.path(percentEncoded: false) + suffix)) }
+            }
         }
     }
 
@@ -260,6 +295,13 @@ public struct DatabaseFiles: Sendable {
         guard Self.exists(pending) else { return }
         Self.remove(url)
         try FileManager.default.moveItem(at: pending, to: url)
+        // The version of what's there now, or an older extension would still be refused it.
+        update(spec.name, of: owner) {
+            $0.version = $0.restoring ?? 0
+            $0.restoring = nil
+            $0.changing = nil
+        }
+        prune(spec, of: owner)
         DashLog.notice("Restored \(owner)/\(spec.name) from a copy", category: "database")
     }
 
@@ -267,10 +309,9 @@ public struct DatabaseFiles: Sendable {
 
     /// Deletes everything in a database, keeping its tables. Of an owned one, a copy goes to
     /// `discard` (the Trash) first. `current` nil: it couldn't be opened, and its file goes.
-    @MainActor
     public func erase(_ spec: DatabaseSpec, of owner: String, current: ExtensionDatabase?,
-                      discard: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
-        if let url = current?.url ?? (current == nil ? url(spec, of: owner) : nil), Self.exists(url), spec.kind == .owned {
+                      discard: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) async throws {
+        if let url = current == nil ? url(spec, of: owner) : current?.url, Self.exists(url), spec.kind == .owned {
             let copy = FileManager.default.temporaryDirectory.appending(path: "\(owner) \(spec.name) \(Self.stamp(.now)).\(url.pathExtension)")
             do {
                 try SQLDatabase(url: url, readOnly: true).copy(to: copy)
@@ -284,9 +325,11 @@ public struct DatabaseFiles: Sendable {
         if let sql = current.sql, case .sql(let migrations) = spec.engine {
             try sql.replaceContents(with: SQLDatabase(url: nil))
             try sql.migrate(migrations)
-        } else if let context = current.container?.mainContext {
-            for model in spec.models { try Self.deleteAll(model, in: context) }
-            try context.save()
+        } else {
+            try await MainActor.run {
+                for model in spec.models { try Self.deleteAll(model, in: current.context) }
+                try current.context.save()
+            }
         }
     }
 
@@ -319,7 +362,7 @@ public struct DatabaseFiles: Sendable {
     // MARK: Moving out of a shared store
 
     /// Gives a new owned database the rows its models had in a store shared by every extension
-    /// (Dash's, before DashKit 2.8), read from the first of `sources` that has their tables. The
+    /// (Dash's, before DashKit 2.8), read from the first of `sources` that holds any. The
     /// source isn't changed. The rows are counted on both sides; when they differ, nothing is
     /// kept and it throws. nil when there's nothing to move.
     @discardableResult
@@ -328,10 +371,8 @@ public struct DatabaseFiles: Sendable {
         let url = url(spec, of: owner)
         guard spec.kind == .owned, !spec.isSQL, !Self.exists(url), !Self.exists(pendingRestore(spec, of: owner)) else { return nil }
         let entities = DatabaseSpec.entities(spec.models)
-        guard let source = sources.first(where: { !Set(Self.storedEntities($0)).isDisjoint(with: entities) }) else { return nil }
-        let shared = try SQLDatabase(url: source, readOnly: true)
-        let expected = try Self.counts(entities, in: shared)
-        guard expected.values.contains(where: { $0 > 0 }) else { return nil }
+        guard let (shared, source) = try Self.source(of: entities, in: sources) else { return nil }
+        let expected = source.mapValues(\.rows)
 
         let work = folder(of: owner).appending(path: ".adopting-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -362,29 +403,58 @@ public struct DatabaseFiles: Sendable {
         update(spec.name, of: owner) {
             $0.version = 0
             $0.opened = nil
-            $0.adopted = expected
+            $0.adopted = source
         }
         DashLog.notice("Moved \(expected.values.reduce(0, +)) rows of \(owner) into its own database", category: "database")
         return expected
     }
 
+    /// The first store with rows of these models. A store that has their tables, empty because
+    /// the user deleted the rows, ends the search: older copies must not bring them back. Tables
+    /// that never held a row (made again after they were lost) don't.
+    private static func source(of entities: [String], in stores: [URL]) throws -> (SQLDatabase, [String: Fingerprint])? {
+        for url in stores where !Set(storedEntities(url)).isDisjoint(with: entities) {
+            let store = try SQLDatabase(url: url, readOnly: true), found = try fingerprints(entities, in: store)
+            if found.values.contains(where: { $0.rows > 0 }) { return (store, found) }
+            if found.values.contains(where: { $0.lastKey > 0 }) { return nil }
+        }
+        return nil
+    }
+
     /// Whether `shared` can drop its tables of these models: they're empty, or their rows were
-    /// moved, are still the same number, and the new database has opened since.
+    /// moved, haven't changed since, and the new database has opened.
     public func hasSettled(_ spec: DatabaseSpec, of owner: String, from shared: URL) -> Bool {
         guard let database = try? SQLDatabase(url: shared, readOnly: true),
-              let now = try? Self.counts(DatabaseSpec.entities(spec.models), in: database) else { return false }
-        if now.values.allSatisfy({ $0 == 0 }) { return true }
+              let now = try? Self.fingerprints(DatabaseSpec.entities(spec.models), in: database) else { return false }
+        if now.values.allSatisfy({ $0.rows == 0 }) { return true }
         guard let record = record(spec.name, of: owner), record.opened != nil, Self.exists(url(spec, of: owner)) else { return false }
         return now == record.adopted
     }
 
+    /// What a store holds of one model, cheap to compare: any row added, deleted or edited
+    /// changes it (Core Data counts each row's edits in Z_OPT).
+    struct Fingerprint: Codable, Sendable, Hashable {
+        var rows = 0
+        var edits = 0
+        var keys = 0
+        /// The last key given to a row, deleted ones included.
+        var lastKey = 0
+    }
+
     /// Core Data's table for an entity is "Z" and its name in capitals.
-    static func counts(_ entities: [String], in database: SQLDatabase) throws -> [String: Int] {
+    private static func fingerprints(_ entities: [String], in database: SQLDatabase) throws -> [String: Fingerprint] {
         let tables = Set(try database.tables())
         return try Dictionary(uniqueKeysWithValues: entities.map { entity in
             let table = "Z" + entity.uppercased()
-            return (entity, tables.contains(table) ? try database.count(table) : 0)
+            guard tables.contains(table), let row = try database.row("SELECT COUNT(*) AS n, TOTAL(Z_OPT) AS edits, TOTAL(Z_PK) AS keys FROM \(SQLDatabase.quoted(table))")
+            else { return (entity, Fingerprint()) }
+            let last = try database.row("SELECT Z_MAX FROM Z_PRIMARYKEY WHERE Z_NAME = ?", entity)?.int("Z_MAX") ?? 0
+            return (entity, Fingerprint(rows: row.int("n") ?? 0, edits: row.int("edits") ?? 0, keys: row.int("keys") ?? 0, lastKey: last))
         })
+    }
+
+    static func counts(_ entities: [String], in database: SQLDatabase) throws -> [String: Int] {
+        try fingerprints(entities, in: database).mapValues(\.rows)
     }
 
     // MARK: SwiftData files
@@ -420,7 +490,11 @@ public struct DatabaseFiles: Sendable {
         /// The copy made before a change that hasn't succeeded yet.
         var changing: String?
         /// The rows it was given from a shared store, by model.
-        var adopted: [String: Int]?
+        var adopted: [String: Fingerprint]?
+        /// The version each of its copies was made at, by file name.
+        var copies: [String: Int]?
+        /// The version of the copy waiting to take its place.
+        var restoring: Int?
     }
 
     private static let recordsLock = NSLock()

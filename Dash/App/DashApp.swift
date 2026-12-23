@@ -38,7 +38,14 @@ struct DashApp: App {
             host = try ExtensionHost(settings: AppSettings(), extensions: builtIn + plugins.extensions, inMemory: testing)
             host.plugins = plugins.records
         } catch {
-            fatalError("Could not open the Dash database: \(error)")
+            DashLog.log(.fault, "Could not open the Dash database: \(error)", category: "database")
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "Dash can't open its database"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "Quit")
+            alert.runModal()
+            exit(1)
         }
         _host = State(initialValue: host)
         _chat = State(initialValue: ChatSession(host: host))

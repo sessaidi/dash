@@ -3,6 +3,7 @@ import DashKitTesting
 import Foundation
 import SwiftData
 import SwiftUI
+import Synchronization
 import Testing
 
 /// One model, before and after a change, as two versions of an extension would declare it.
@@ -205,6 +206,66 @@ struct DatabaseFilesTests {
         #expect(try sql.count("notes") == 1)
     }
 
+    @Test func aRestoreThatFailsKeepsTheCopyAndTheContent() throws {
+        defer { cleanUp() }
+        let spec = DatabaseSpec.owned(migrations: Self.notes).keeping(copies: 1)
+        let database = ExtensionDatabase(try files.open(spec, of: "acme")), sql = try #require(database.sql)
+        try sql.run("INSERT INTO notes VALUES ('copied')")
+        let copy = try files.backUp(spec, of: "acme")
+        try sql.run("UPDATE notes SET title = 'current'")
+        // Busy: a transaction made on the raw handle, which the restore can't wait for.
+        try sql.execute("BEGIN IMMEDIATE")
+        #expect(throws: (any Error).self) { try files.restore(copy, spec, of: "acme", current: database) }
+        try sql.execute("COMMIT")
+        #expect(try sql.row("SELECT title FROM notes")?.string("title") == "current")
+        #expect(try SQLDatabase(url: copy, readOnly: true).row("SELECT title FROM notes")?.string("title") == "copied")
+        #expect(try files.restore(copy, spec, of: "acme", current: database))
+        #expect(try sql.row("SELECT title FROM notes")?.string("title") == "copied")
+        #expect(files.backups(spec, of: "acme").count == 1)
+    }
+
+    @Test func aCopyFromANewerVersionIsRefusedBeforeAnythingChanges() throws {
+        defer { cleanUp() }
+        let newer = DatabaseSpec.owned(migrations: Self.notesWithFolders), older = DatabaseSpec.owned(migrations: Self.notes)
+        try withDatabase(newer) { _ in }
+        let copy = try files.backUp(newer, of: "acme")
+        DatabaseFiles.remove(files.url(newer, of: "acme"))
+        let database = ExtensionDatabase(try files.open(older, of: "acme"))
+        try database.sql?.run("INSERT INTO notes VALUES ('current')")
+        #expect(throws: DatabaseError.newer(stored: 2, supported: 1)) { try files.restore(copy, older, of: "acme", current: database) }
+        #expect(database.counts().map(\.rows) == [1])
+    }
+
+    @Test func aRestoredCopyThatCantBeUpdatedIsUndone() throws {
+        defer { cleanUp() }
+        let old = DatabaseSpec.owned(migrations: Self.notes)
+        try withDatabase(old) { try #require($0.sql).run("INSERT INTO notes VALUES ('old')") }
+        let copy = try files.backUp(old, of: "acme")
+        let spec = DatabaseSpec.owned(migrations: Self.notes + [SQLMigration(2) { db in
+            if try db.count("notes") > 1 { throw CancellationError() }
+        }])
+        // The copy has two rows by now, which the second step refuses.
+        try SQLDatabase(url: copy).run("INSERT INTO notes VALUES ('another')")
+        let database = ExtensionDatabase(try files.open(spec, of: "acme"))
+        #expect(throws: (any Error).self) { try files.restore(copy, spec, of: "acme", current: database) }
+        #expect(database.counts().map(\.rows) == [1])
+        #expect(try database.sql?.version == 2)
+    }
+
+    @Test func goingBackToAnOlderExtensionWorksWithItsCopy() throws {
+        defer { cleanUp() }
+        let old = DatabaseSpec.owned(version: 1, models: [Before.Entry.self]), new = DatabaseSpec.owned(version: 2, models: [After.Entry.self])
+        try withDatabase(old) { $0.context.insert(Before.Entry("one")) }
+        try withDatabase(new) { $0.context.insert(After.Entry("two")) }
+        #expect(throws: DatabaseError.newer(stored: 2, supported: 1)) { try files.open(old, of: "acme") }
+        let copy = try #require(files.backups(old, of: "acme").first)
+        #expect(try files.restore(copy.url, old, of: "acme", current: nil))
+        try withDatabase(old) { try #expect($0.context.fetch(FetchDescriptor<Before.Entry>()).map(\.title) == ["one"]) }
+        // And the newer one's copy is still refused to it.
+        let newer = try #require(files.backups(old, of: "acme").first { $0.url.lastPathComponent.contains("before-restore") })
+        #expect(throws: DatabaseError.newer(stored: 2, supported: 1)) { try files.restore(newer.url, old, of: "acme", current: nil) }
+    }
+
     @Test func restoringASwiftDataCopyWaitsForTheNextLaunch() throws {
         defer { cleanUp() }
         let spec = DatabaseSpec.owned(models: [Before.Entry.self])
@@ -234,9 +295,9 @@ struct DatabaseFilesTests {
 
     // MARK: Emptying
 
-    @Test func erasingAnOwnedDatabaseLeavesACopyInTheTrash() throws {
+    @Test func erasingAnOwnedDatabaseLeavesACopyInTheTrash() async throws {
         defer { cleanUp() }
-        var trashed: [Int] = []
+        let trashed = Mutex<[Int]>([])
         let models = DatabaseSpec.owned("a", models: [Author.self, Book.self])
         let database = ExtensionDatabase(try files.open(models, of: "acme"))
         let author = Author("Ada"), book = Book("Notes")
@@ -244,25 +305,25 @@ struct DatabaseFilesTests {
         database.context.insert(book)
         book.author = author
         try database.context.save()
-        try files.erase(models, of: "acme", current: database) { trashed.append(try SQLDatabase(url: $0, readOnly: true).count("ZBOOK")) }
+        try await files.erase(models, of: "acme", current: database) { url in try trashed.withLock { $0.append(try SQLDatabase(url: url, readOnly: true).count("ZBOOK")) } }
         #expect(database.counts().map(\.rows) == [0, 0])
 
         let sql = DatabaseSpec.owned("b", migrations: Self.notes)
         let notes = ExtensionDatabase(try files.open(sql, of: "acme"))
         try notes.sql?.run("INSERT INTO notes VALUES ('a')")
-        try files.erase(sql, of: "acme", current: notes) { trashed.append(try SQLDatabase(url: $0, readOnly: true).count("notes")) }
-        #expect(trashed == [1, 1])
+        try await files.erase(sql, of: "acme", current: notes) { url in try trashed.withLock { $0.append(try SQLDatabase(url: url, readOnly: true).count("notes")) } }
+        #expect(trashed.withLock { $0 } == [1, 1])
         // Empty, and usable at once.
         try notes.sql?.run("INSERT INTO notes VALUES ('b')")
         #expect(notes.counts().map(\.rows) == [1])
     }
 
-    @Test func nothingIsErasedWhenTheCopyFails() throws {
+    @Test func nothingIsErasedWhenTheCopyFails() async throws {
         defer { cleanUp() }
         let spec = DatabaseSpec.owned(migrations: Self.notes)
         let database = ExtensionDatabase(try files.open(spec, of: "acme"))
         try database.sql?.run("INSERT INTO notes VALUES ('a')")
-        #expect(throws: CancellationError.self) { try files.erase(spec, of: "acme", current: database) { _ in throw CancellationError() } }
+        await #expect(throws: CancellationError.self) { try await files.erase(spec, of: "acme", current: database) { _ in throw CancellationError() } }
         #expect(database.counts().map(\.rows) == [1])
     }
 
@@ -341,6 +402,49 @@ struct DatabaseFilesTests {
         try withDatabase(spec) { _ in }
         try SQLDatabase(url: shared).run("DELETE FROM ZBOOK WHERE Z_PK = 1")
         #expect(!files.hasSettled(spec, of: "acme", from: shared))
+    }
+
+    @Test func anEditedRowInTheSharedStoreIsNotForgotten() throws {
+        defer { cleanUp() }
+        let shared = try sharedStore(), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        try files.adopt(spec, of: "acme", from: [shared])
+        try withDatabase(spec) { _ in }
+        #expect(files.hasSettled(spec, of: "acme", from: shared))
+        try autoreleasepool {
+            let schema = Schema([Author.self, Book.self, Unrelated.self])
+            let context = ModelContext(try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: shared)))
+            try context.fetch(FetchDescriptor<Book>()).first?.title = "edited by an older Dash"
+            try context.save()
+        }
+        // As many rows as before, but not the same.
+        #expect(!files.hasSettled(spec, of: "acme", from: shared))
+    }
+
+    /// Drops the tables of `Author` and `Book`, as a launch without their extension does, then
+    /// makes them again, empty.
+    func loseTables(of shared: URL) throws {
+        for models in [[Unrelated.self], [Author.self, Book.self, Unrelated.self]] as [[any PersistentModel.Type]] {
+            try autoreleasepool {
+                let schema = Schema(models)
+                _ = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: shared))
+            }
+        }
+    }
+
+    @Test func tablesMadeAgainEmptyDontHideTheCopy() throws {
+        defer { cleanUp() }
+        let shared = try sharedStore(authors: 4), copy = root.appending(path: "copy.store"), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        try SQLDatabase(url: shared, readOnly: true).copy(to: copy)
+        try loseTables(of: shared)
+        #expect(try files.adopt(spec, of: "acme", from: [shared, copy])?["Book"] == 4)
+    }
+
+    @Test func rowsTheUserDeletedDontComeBackFromACopy() throws {
+        defer { cleanUp() }
+        let shared = try sharedStore(authors: 4), copy = root.appending(path: "copy.store"), spec = DatabaseSpec.owned(models: [Author.self, Book.self])
+        try SQLDatabase(url: shared, readOnly: true).copy(to: copy)
+        try SQLDatabase(url: shared).execute("DELETE FROM ZBOOK; DELETE FROM ZAUTHOR")
+        #expect(try files.adopt(spec, of: "acme", from: [shared, copy]) == nil)
     }
 
     @Test func aBackupStandsInWhenTheSharedStoreLostTheTables() throws {

@@ -13,6 +13,8 @@ final class DatabaseCenter {
     @ObservationIgnored let files: DatabaseFiles?
     /// Where databases were before they were declared, by "<extension>/<name>": moved at first opening.
     @ObservationIgnored private let formerFiles: [String: URL]
+    /// Dash's own store, where a new database's rows may still be. nil in tests without one.
+    @ObservationIgnored private let shared: SharedStore?
     /// Why a database isn't open, by "<extension>/<name>". Its file is kept.
     private(set) var failures: [String: String] = [:]
     /// Databases that get a copy put back when Dash restarts.
@@ -20,14 +22,17 @@ final class DatabaseCenter {
     /// Bumped by what Settings can change, so its counts refresh.
     private(set) var revision = 0
     @ObservationIgnored private var open: [String: ExtensionDatabase] = [:]
+    /// Bumped when a database opens: views drawn before then take its container.
+    private var openings = 0
     @ObservationIgnored private var readers: [String: ExtensionDatabase] = [:]
 
     /// Where integrations kept their tables before DashKit 2.8 ("<extension>.store"). They're
     /// copies of what was fetched, so once an integration's mirror is open its old file goes.
     @ObservationIgnored private let formerMirrors: URL?
 
-    init(files: DatabaseFiles?, formerFiles: [String: URL] = [:], formerMirrors: URL? = nil) {
+    init(files: DatabaseFiles?, shared: SharedStore? = nil, formerFiles: [String: URL] = [:], formerMirrors: URL? = nil) {
         self.files = files
+        self.shared = shared
         self.formerFiles = formerFiles
         self.formerMirrors = formerMirrors
     }
@@ -43,8 +48,8 @@ final class DatabaseCenter {
         for item in items {
             let owner = item.id
             for spec in item.databases where open[Self.key(spec.name, item)] == nil {
-                let former = formerFiles[Self.key(spec.name, item)]
-                let result = await Task.detached(priority: .userInitiated) { Result { try Self.open(spec, of: owner, in: files, former: former) } }.value
+                let former = formerFiles[Self.key(spec.name, item)], shared = shared
+                let result = await Task.detached(priority: .userInitiated) { Result { try Self.open(spec, of: owner, in: files, former: former, shared: shared) } }.value
                 // Asked for meanwhile, so already open.
                 if open[Self.key(spec.name, item)] == nil { _ = try? register(result, spec, of: item) }
             }
@@ -59,12 +64,15 @@ final class DatabaseCenter {
         }
         // Tried once: what failed at launch fails again until something is done about it (`retry`).
         if let failure = failures[key] { throw ToolError(failure) }
-        return try register(Result { try Self.open(spec, of: owner.id, in: files, former: formerFiles[key]) }, spec, of: owner)
+        return try register(Result { try Self.open(spec, of: owner.id, in: files, former: formerFiles[key], shared: shared) }, spec, of: owner)
     }
 
-    private nonisolated static func open(_ spec: DatabaseSpec, of owner: String, in files: DatabaseFiles?, former: URL?) throws -> OpenedDatabase {
+    private nonisolated static func open(_ spec: DatabaseSpec, of owner: String, in files: DatabaseFiles?, former: URL?, shared: SharedStore?) throws -> OpenedDatabase {
         guard let files else { return try DatabaseFiles.openInMemory(spec, of: owner) }
         if let former { try files.relocate(spec, of: owner, from: former) }
+        // When its rows can't be moved it isn't opened: an empty database in their place would
+        // hide them, and stop the next launch from trying again.
+        if let shared { try files.adopt(spec, of: owner, from: shared.sources) }
         return try files.open(spec, of: owner)
     }
 
@@ -73,6 +81,7 @@ final class DatabaseCenter {
         do {
             let database = ExtensionDatabase(try result.get())
             open[key] = database
+            openings += 1
             failures[key] = nil
             restoring.remove(key)
             // A mirror made again replaced the file readers had open.
@@ -99,6 +108,7 @@ final class DatabaseCenter {
 
     /// The open database with SwiftData models an extension's views query (`@Query`): its first.
     func container(for owner: any DashExtension) -> ModelContainer? {
+        _ = openings
         for spec in owner.databases where !spec.models.isEmpty {
             if let container = open[Self.key(spec.name, owner)]?.container { return container }
         }
@@ -170,29 +180,27 @@ final class DatabaseCenter {
     }
 
     /// Puts a copy back, now when it can be done with the database open, else at the next launch.
-    func restore(_ backup: DatabaseFiles.Backup, _ spec: DatabaseSpec, of owner: any DashExtension) throws {
+    func restore(_ backup: DatabaseFiles.Backup, _ spec: DatabaseSpec, of owner: any DashExtension) async throws {
         guard let files else { return }
-        let key = Self.key(spec.name, owner)
+        let key = Self.key(spec.name, owner), current = open[key], id = owner.id
         try save(spec, of: owner)
-        if try files.restore(backup.url, spec, of: owner.id, current: open[key]) {
-            if open[key] == nil { retry(owner) }
+        defer { revision += 1 }
+        if try await Task.detached(operation: { try files.restore(backup.url, spec, of: id, current: current) }).value {
+            if current == nil { retry(owner) }
         } else {
             restoring.insert(key)
         }
-        revision += 1
     }
 
     /// Empties a database. An owned one's content goes to the Trash first.
-    func erase(_ spec: DatabaseSpec, of owner: any DashExtension) throws {
-        let key = Self.key(spec.name, owner)
+    func erase(_ spec: DatabaseSpec, of owner: any DashExtension) async throws {
+        let current = open[Self.key(spec.name, owner)], id = owner.id, files = files ?? DatabaseFiles()
+        // In memory and not open: there's nothing.
+        guard current != nil || self.files != nil else { return }
         try save(spec, of: owner)
-        if let files {
-            try files.erase(spec, of: owner.id, current: open[key])
-        } else if let database = open[key] {
-            try DatabaseFiles().erase(spec, of: owner.id, current: database)
-        }
-        if open[key] == nil { retry(owner) }
-        revision += 1
+        defer { revision += 1 }
+        try await Task.detached { try await files.erase(spec, of: id, current: current) }.value
+        if current == nil { retry(owner) }
     }
 
     /// Tries again to open what failed (after a restore, or when the extension is turned on).

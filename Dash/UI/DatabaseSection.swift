@@ -35,13 +35,13 @@ struct DatabaseSection: View {
                 actions(status)
                     .task(id: host.databases.revision) { tables = await host.databases.tables(spec, of: item) }
                     .confirmationDialog("Delete everything in “\(spec.name)”?", isPresented: $confirmDelete) {
-                        Button("Delete", role: .destructive) { attempt("Deleted.") { try host.databases.erase(spec, of: item) } }
+                        Button("Delete", role: .destructive) { change("Deleted.") { try await host.databases.erase(spec, of: item) } }
                     } message: {
                         Text(spec.kind == .owned ? "\(item.name) starts over with an empty database. A copy goes to the Trash."
                                                  : "It's filled again as \(item.name) fetches.")
                     }
                     .confirmationDialog("Restore this copy?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring) { backup in
-                        Button("Restore") { attempt("Restored.") { try host.databases.restore(backup, spec, of: item) } }
+                        Button("Restore") { change("Restored.") { try await host.databases.restore(backup, spec, of: item) } }
                     } message: { backup in
                         Text("\(item.name) goes back to \(backup.date.formatted(date: .long, time: .shortened)). What it holds now is kept as another copy.")
                     }
@@ -106,15 +106,14 @@ struct DatabaseSection: View {
         run("Exported to \(destination.lastPathComponent).") { try await host.databases.export(spec, of: item, to: destination) }
     }
 
-    private func attempt(_ done: String, _ action: () throws -> Void) {
+    /// Restores or empties the database. The extension starts again when it was running without
+    /// it, or on what a SQL one held: what it made of its tables (indexes, caches) is gone.
+    private func change(_ done: String, _ action: @escaping () async throws -> Void) {
         let failed = host.databases.failures[DatabaseCenter.key(spec.name, item)] != nil
-        do {
-            try action()
-            message = done
-            // It started without this database: now it can use it.
-            if failed, host.databases.failures[DatabaseCenter.key(spec.name, item)] == nil { host.restart(item) }
-        } catch {
-            message = "That didn't work: \(error.localizedDescription)"
+        run(done) {
+            try await action()
+            let opens = host.databases.failures[DatabaseCenter.key(spec.name, item)] == nil
+            if opens, failed || spec.models.isEmpty { host.restart(item) }
         }
     }
 

@@ -119,8 +119,8 @@ final class ExtensionHost: ExtensionContext {
         self.settings = settings
         self.extensions = extensions
         self.inMemory = inMemory
-        databases = inMemory ? DatabaseCenter(files: nil) : DatabaseCenter(
-            files: DatabaseFiles(), formerFiles: ["knowledge/graph": KnowledgeExtension.formerURL],
+        databases = try inMemory ? DatabaseCenter(files: nil) : DatabaseCenter(
+            files: DatabaseFiles(), shared: Self.sharedStore(), formerFiles: ["knowledge/graph": KnowledgeExtension.formerURL],
             formerMirrors: URL.applicationSupportDirectory.appending(path: "Dash/Ingest", directoryHint: .isDirectory))
         container = try Self.makeContainer(models: extensions.flatMap(\.models), extensions: extensions, inMemory: inMemory)
         if !inMemory { DatabaseVault.shared.attach(container) }
@@ -139,18 +139,14 @@ final class ExtensionHost: ExtensionContext {
 
     /// The store with Dash's own models plus those of extensions that keep theirs in it. Adding
     /// models to an existing store is a lightweight migration, so hot-installed plugins can grow
-    /// the schema. `extensions`: those whose rows may have to move out of it.
+    /// the schema. `extensions`: those whose rows it may still hold (`SharedStore`).
     static func makeContainer(models: [any PersistentModel.Type], extensions: [any DashExtension] = [], atLaunch: Bool = true, inMemory: Bool) throws -> ModelContainer {
-        var models = ownModels + models
-        if inMemory {
-            let schema = Schema(models)
-            return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
-        }
-        let url = try storeURL()
-        models = SharedStore(store: url, files: DatabaseFiles()).prepare(models: models, extensions: extensions, atLaunch: atLaunch)
-        let schema = Schema(models)
-        return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
+        guard inMemory else { return try sharedStore().open(models: ownModels + models, extensions: extensions, atLaunch: atLaunch) }
+        let schema = Schema(ownModels + models)
+        return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     }
+
+    private static func sharedStore() throws -> SharedStore { SharedStore(store: try storeURL(), files: DatabaseFiles()) }
 
     /// Ids of the extensions that ship inside Dash (not plugins).
     static let builtInIDs: Set<String> = ["basics", "home", "notes", "knowledge", "agents-studio", "marketplace", "git", "jj"]
@@ -322,10 +318,6 @@ final class ExtensionHost: ExtensionContext {
             permissionCenter.store = container.mainContext
             if !inMemory { DatabaseVault.shared.attach(container) }
             DashLog.info("Store schema grown for \(items.map(\.id).joined(separator: ", "))", category: "plugins")
-        } else if let files = databases.files, let url = try? Self.storeURL() {
-            // Installed again after its rows left Dash.store: a copy of the store may still have them.
-            let shared = SharedStore(store: url, files: files)
-            for item in items { for spec in item.databases { shared.move(spec, of: item) } }
         }
         extensions += items
         disableNewPlugins(items)

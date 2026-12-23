@@ -101,6 +101,8 @@ final class KnowledgeExtension: DashExtension {
             // The graph is the source of truth: a repository it indexed stays listed even if the
             // preference lost it (only removing a repository drops it from both).
             await restoreRepositories()
+            // Started again after a restore: what was loaded from the graph is from before.
+            revision += 1
             counts = (try? await store?.counts()) ?? [:]
         }
         loop?.cancel()

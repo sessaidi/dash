@@ -15,6 +15,15 @@ import Testing
     init(_ amount: Int) { self.amount = amount }
 }
 
+/// `ShelfBook` with a property its old rows have no value for: SwiftData can't add it by itself.
+enum Changed {
+    @Model final class ShelfBook {
+        var title = ""
+        var pages: Int
+        init(pages: Int) { self.pages = pages }
+    }
+}
+
 /// The databases extensions declare, as Dash runs them: rows moving out of Dash.store at launch,
 /// databases that can't be opened, and features reading what an extension shares.
 @MainActor
@@ -43,10 +52,8 @@ struct ExtensionDatabaseTests {
     /// What a launch does: prepares Dash.store for these extensions, opens it, then their databases.
     func launch(_ extensions: [any DashExtension], _ body: (ModelContext, DatabaseCenter) throws -> Void = { _, _ in }) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let models = shared.prepare(models: [LedgerLine.self] + extensions.flatMap(\.models), extensions: extensions)
-        let schema = Schema(models)
-        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: store))
-        let center = DatabaseCenter(files: files)
+        let container = try shared.open(models: [LedgerLine.self] + extensions.flatMap(\.models), extensions: extensions)
+        let center = DatabaseCenter(files: files, shared: shared)
         await center.openAll(of: extensions)
         try body(container.mainContext, center)
         try container.mainContext.save()
@@ -119,6 +126,61 @@ struct ExtensionDatabaseTests {
         try #expect(SQLDatabase(url: store, readOnly: true).count("ZSHELFBOOK") == 1)
     }
 
+    @Test func aMoveThatFailsIsTriedAgain() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        let updated = Shelf(databases: [Self.owned])
+        // Nowhere to write its database: as on a full disk.
+        let place = files.folder(of: "shelf")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: place.path(percentEncoded: false))
+        try await launch([updated]) { _, center in
+            #expect(center.failures["shelf/main"] != nil)
+            // Asking again doesn't make an empty one either.
+            center.retry(updated)
+            #expect(throws: (any Error).self) { try center.database("main", of: updated) }
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: place.path(percentEncoded: false))
+        try await launch([updated]) { _, center in try #expect(titles(center, updated) == ["one"]) }
+    }
+
+    @Test func nothingIsDroppedWhenTheStoreCantBeCopied() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        // A file where the copies go.
+        try Data().write(to: URL(filePath: String(shared.backupsFolder.path(percentEncoded: false).dropLast())))
+        #expect(throws: SharedStore.NotCopied.self) { try shared.open(models: [LedgerLine.self], extensions: []) }
+        #expect(try SQLDatabase(url: store, readOnly: true).count("ZSHELFBOOK") == 1)
+        // With rows that moved, it opens and keeps them another launch.
+        let updated = Shelf(databases: [Self.owned])
+        try await launch([updated])
+        try await launch([updated])
+        #expect(try SQLDatabase(url: store, readOnly: true).count("ZSHELFBOOK") == 1)
+    }
+
+    @Test func modelsThatCantTakeTheirOldRowsDontStopDash() async throws {
+        defer { cleanUp() }
+        try await launch([Shelf(models: [ShelfBook.self])]) { context, _ in context.insert(ShelfBook("one")) }
+        let updated = Shelf(databases: [.owned(models: [Changed.ShelfBook.self])])
+        try await launch([updated]) { _, center in #expect(center.failures["shelf/main"] != nil) }
+        let copy = try #require(shared.backups.first)
+        #expect(try SQLDatabase(url: copy.url, readOnly: true).count("ZSHELFBOOK") == 1)
+        // The update that can read them gets them back.
+        let fixed = Shelf(databases: [Self.owned])
+        try await launch([fixed]) { _, center in try #expect(titles(center, fixed) == ["one"]) }
+    }
+
+    @Test func viewsTakeADatabaseThatOpensAfterThem() throws {
+        defer { cleanUp() }
+        let item = Shelf(databases: [Self.owned]), center = DatabaseCenter(files: files)
+        nonisolated(unsafe) var changed = false
+        let before = withObservationTracking { center.container(for: item) } onChange: { changed = true }
+        #expect(before == nil)
+        _ = try center.database("main", of: item)
+        #expect(changed)
+        #expect(center.container(for: item) != nil)
+    }
+
     @Test func aModelStillInTheStoreIsNotDeclaredTwice() async throws {
         defer { cleanUp() }
         let both = Shelf(models: [ShelfBook.self], databases: [Self.owned])
@@ -132,9 +194,8 @@ struct ExtensionDatabaseTests {
         let updated = Shelf(databases: [Self.owned])
         try await launch([updated])
         // A plugin installed while Dash runs: the rows that moved leave at the next launch, not now.
-        let models = shared.prepare(models: [LedgerLine.self], extensions: [updated], atLaunch: false)
-        #expect(models.contains { $0 == ShelfBook.self })
-        #expect(shared.prepare(models: [LedgerLine.self], extensions: [updated]).count == 1)
+        #expect(try shared.open(models: [LedgerLine.self], extensions: [updated], atLaunch: false).schema.entities.map(\.name).sorted() == ["LedgerLine", "ShelfBook"])
+        #expect(try shared.open(models: [LedgerLine.self], extensions: [updated]).schema.entities.map(\.name) == ["LedgerLine"])
     }
 
     // MARK: The center
@@ -158,7 +219,7 @@ struct ExtensionDatabaseTests {
         await center.openAll(of: [damaged])
         let status = try #require(center.status(of: damaged).first)
         #expect(status.failure != nil)
-        try center.restore(try #require(status.backups.first), other, of: damaged)
+        try await center.restore(try #require(status.backups.first), other, of: damaged)
         #expect(center.failures.isEmpty)
         #expect(center.status(of: damaged).first?.rows == 1)
     }
@@ -172,7 +233,7 @@ struct ExtensionDatabaseTests {
         try #expect(SQLDatabase(url: destination, readOnly: true).count("ZSHELFBOOK") == 1)
     }
 
-    @Test func aHostHandsOutDatabasesAndReaders() throws {
+    @Test func aHostHandsOutDatabasesAndReaders() async throws {
         let item = Shelf(databases: [Self.owned])
         let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "dash-tests-\(UUID())")!), extensions: [item], inMemory: true)
         let database = try host.database(of: item)
@@ -185,7 +246,7 @@ struct ExtensionDatabaseTests {
         #expect(host.reading("shelf", versions: 1...1) == nil)
         database.context.insert(ShelfBook("one"))
         #expect(host.databases.status(of: item).first?.rows == 1)
-        try host.databases.erase(Self.owned, of: item)
+        try await host.databases.erase(Self.owned, of: item)
         #expect(host.databases.status(of: item).first?.rows == 0)
     }
 
@@ -249,5 +310,10 @@ struct ExtensionDatabaseTests {
         #expect(try await store.node("repo:/r")?.summary == "Understood.")
         #expect(try await store.search("understood").map(\.id) == ["repo:/r"])
         #expect(files.backups(knowledge.databases[0], of: "knowledge").count == 1)
+        // Emptied, then started again: everything it searches with is made again.
+        try await files.erase(knowledge.databases[0], of: "knowledge", current: center.database("graph", of: knowledge)) { _ in }
+        try await store.prepare()
+        try await store.upsert([KnowledgeNode(id: "repo:/new", kind: "repo", name: "fresh")])
+        #expect(try await store.search("fresh").map(\.id) == ["repo:/new"])
     }
 }
