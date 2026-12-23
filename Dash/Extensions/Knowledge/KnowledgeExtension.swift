@@ -49,6 +49,9 @@ final class KnowledgeExtension: DashExtension {
     /// Search vectors, loaded once per graph revision (tens of MB): dropped when memory is short.
     @ObservationIgnored var vectorCache: (revision: Int, items: [(id: String, vector: [Int8])]) = (-1, [])
     @ObservationIgnored private var memoryPressure: ActivitySubscription?
+    /// Repositories removed while a refresh runs: its indexing may still write them back, so
+    /// they're removed again when it ends.
+    @ObservationIgnored private var removedDuringRefresh: Set<String> = []
 
     static var defaultURL: URL {
         if NSClassFromString("XCTestCase") != nil {
@@ -125,6 +128,8 @@ final class KnowledgeExtension: DashExtension {
         await followWatchedRepositories()
         var historyRead = false, codeChanged = false
         for path in repositories {
+            // Removed since the loop started.
+            guard repositories.contains(path) else { continue }
             status = "Indexing \((path as NSString).lastPathComponent)…"
             do {
                 if let remote = Self.remote(at: path) {
@@ -139,6 +144,8 @@ final class KnowledgeExtension: DashExtension {
             }
             revision += 1
         }
+        for path in removedDuringRefresh where !repositories.contains(path) { try? await store.removeRepo("repo:" + path) }
+        removedDuringRefresh = []
         await fetchDocs()
         status = "Linking tickets, PRs, docs and notes…"
         let ingested = await ingestEntities()
@@ -479,6 +486,7 @@ final class KnowledgeExtension: DashExtension {
 
     func removeRepository(_ path: String) {
         repositories.removeAll { $0 == path }
+        if isWorking { removedDuringRefresh.insert(path) }
         // A mirror is Dash's own copy: it goes too (a checkout is left alone).
         if Self.remote(at: path) != nil { try? FileManager.default.removeItem(atPath: path) }
         Task {

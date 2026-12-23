@@ -140,4 +140,21 @@ extension KnowledgeUpkeepTests {
         #expect(await knowledge.ingestEntities())
         #expect(try await store.node("ticket:OPS-7")?.name == "Rotate keys")
     }
+
+    @MainActor
+    @Test func aRepositoryRemovedWhileItIsIndexedStaysRemoved() async throws {
+        let root = try makeRepo()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let knowledge = KnowledgeExtension(defaults: UserDefaults(suiteName: "upkeep-\(UUID())")!, url: nil)
+        let store = try #require(knowledge.store)
+        knowledge.readHistory = false
+        knowledge.repositories = [root.path]
+        let refresh = Task { await knowledge.refresh() }
+        while !knowledge.status.hasPrefix("Indexing") { await Task.yield() }
+        knowledge.removeRepository(root.path)
+        await refresh.value
+        #expect(try await store.node("repo:" + root.path) == nil)
+        #expect(try await store.repositoryPaths().isEmpty)
+        #expect(try await store.meta("indexed:repo:" + root.path) == nil)
+    }
 }
