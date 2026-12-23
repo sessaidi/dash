@@ -47,7 +47,7 @@ struct NotesBoardView<CardMenu: View>: View {
                     .buttonStyle(.borderless)
             }
             .padding(.horizontal, 4)
-            ForEach(group.rows) { row in card(row, columnKey: key) }
+            ForEach(group.rows) { row in card(row, columnKey: key, column: group.value) }
             Button { newNote(key: key, value: group.value) } label: {
                 Label("New note", systemImage: "plus").font(.callout).foregroundStyle(.secondary)
             }
@@ -58,16 +58,27 @@ struct NotesBoardView<CardMenu: View>: View {
         .padding(10)
         .frame(width: large ? 280 : 220, alignment: .top)
         .background(target == group.id ? AnyShapeStyle(color.opacity(0.12)) : AnyShapeStyle(.quinary), in: .rect(cornerRadius: 12))
-        .dropDestination(for: String.self) { paths, _ in
-            guard let path = paths.first, let row = model.rows.first(where: { $0.note.url.path == path }) else { return false }
-            if row.value(key)?.text != group.value { model.set(key, group.value.map { .text($0) }, on: row.note) }
+        .dropDestination(for: String.self) { payloads, _ in
+            guard let payload = payloads.first.map(Self.dragged), let row = model.rows.first(where: { $0.note.url.path == payload.path }) else { return false }
+            model.move(row, key: key, from: payload.column, to: group.value)
             return true
         } isTargeted: { inside in
             target = inside ? group.id : (target == group.id ? nil : target)
         }
     }
 
-    private func card(_ row: NoteRow, columnKey: String) -> some View {
+    /// What a dragged card carries: the note's path, then the column it's dragged from.
+    static func payload(_ note: NoteFile, column: String?) -> String {
+        note.url.path + "\n" + (column.map { "=" + $0 } ?? "")
+    }
+
+    static func dragged(_ payload: String) -> (path: String, column: String?) {
+        let parts = payload.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let column = parts.count > 1 && parts[1].hasPrefix("=") ? String(parts[1].dropFirst()) : nil
+        return (String(parts.first ?? ""), column)
+    }
+
+    private func card(_ row: NoteRow, columnKey: String, column: String?) -> some View {
         let badgeKey = model.definitions.first { $0.type == .select && $0.key != columnKey }?.key
         let owner = model.definitions.first { $0.type == .person }.flatMap { row.value($0.key)?.items.first }
         let link = model.definitions.first { [.ticket, .pr].contains($0.type) }
@@ -109,7 +120,7 @@ struct NotesBoardView<CardMenu: View>: View {
         .contentShape(.rect)
         .onTapGesture { open(row.note) }
         .contextMenu { menu(row.note) }
-        .draggable(row.note.url.path) {
+        .draggable(Self.payload(row.note, column: column)) {
             Text(row.note.title).font(.callout.weight(.semibold)).padding(8).background(.background, in: .rect(cornerRadius: 8))
         }
     }

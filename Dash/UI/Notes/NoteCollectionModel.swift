@@ -149,6 +149,28 @@ final class NoteCollectionModel {
         reload()
     }
 
+    /// A board card dragged from the `source` column to the `target` one (nil: "No value").
+    func move(_ row: NoteRow, key: String, from source: String?, to target: String?) {
+        guard source != target else { return }
+        set(key, Self.value(row.value(key), movedFrom: source, to: target, type: definition(key)?.type), on: row.note)
+    }
+
+    /// The value after a card moves between columns. A note with several values sits in several
+    /// columns, so only the column it left is swapped for the one it joined; a single value is
+    /// replaced.
+    static func value(_ value: NoteFrontMatter.Value?, movedFrom source: String?, to target: String?,
+                      type: NotePropertyType?) -> NoteFrontMatter.Value? {
+        let isList: Bool
+        if case .list = value { isList = true } else { isList = [.multiSelect, .person, .ticket, .service, .pr].contains(type) }
+        guard isList else { return target.map { .text($0) } }
+        var items = value?.items ?? []
+        if let source { items.removeAll { $0 == source } }
+        if let target, !items.contains(target) { items.append(target) }
+        if items.isEmpty { return nil }
+        if case .list = value { return .list(items) }
+        return items.count == 1 ? .text(items[0]) : .list(items)
+    }
+
     /// A new note in the collection's folder, with the given properties in its front matter.
     func newNote(_ properties: [String: NoteFrontMatter.Value] = [:]) throws -> NoteFile {
         var matter = NoteFrontMatter()

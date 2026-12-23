@@ -190,4 +190,30 @@ struct NotesFixesTests {
         NoteTextEditor.replaceText(of: textView, with: "short")
         #expect(textView.string == "short" && textView.undoManager?.canUndo == false)
     }
+
+    // MARK: Board drops and folder picks (M22, LOW)
+
+    @Test func boardDropsSwapOneValueOfAList() throws {
+        let value = NoteCollectionModel.value
+        #expect(value(.list(["api", "web"]), "api", "infra", .multiSelect) == .list(["web", "infra"]))
+        #expect(value(.list(["api", "web"]), "api", nil, .multiSelect) == .list(["web"]))
+        #expect(value(.list(["api"]), "api", nil, .multiSelect) == nil)
+        #expect(value(nil, nil, "api", .multiSelect) == .text("api"))
+        #expect(value(.text("ada"), "ada", "sam", .person) == .text("sam"))
+        #expect(value(.text("Open"), "Open", "Done", .select) == .text("Done"))
+        #expect(value(.text("Open"), "Open", nil, .select) == nil)
+
+        let payload = NotesBoardView<EmptyView>.payload(NoteFile(url: URL(fileURLWithPath: "/v/A.md"), modified: .now, folder: ""), column: "Open")
+        #expect(NotesBoardView<EmptyView>.dragged(payload) == ("/v/A.md", "Open"))
+        #expect(NotesBoardView<EmptyView>.dragged(NotesBoardView<EmptyView>.payload(NoteFile(url: URL(fileURLWithPath: "/v/A.md"), modified: .now, folder: ""), column: nil)) == ("/v/A.md", nil))
+
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        try store.create(title: "Card", markdown: "---\ntags: [api, web]\n---\n", folder: "Board")
+        let model = NoteCollectionModel(store: store, collection: .folder("Board"))
+        let row = try #require(model.rows.first)
+        model.move(row, key: "tags", from: "api", to: "infra")
+        let card = try #require(store.note(titled: "Card"))
+        #expect(store.row(card).value("tags") == .list(["web", "infra"]))
+    }
 }
