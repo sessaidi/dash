@@ -362,7 +362,7 @@ struct NotesView: View {
     private func delete(_ note: NoteFile) {
         attempt {
             try store.delete(note)
-            if selection == note { selection = nil; buffer = NoteBuffer() }
+            if selection == note { selection = nil; buffer = NoteBuffer(); notes.openNote = nil }
         }
     }
 
@@ -373,6 +373,7 @@ struct NotesView: View {
             let renamed = try store.rename(note, to: title)
             selection = renamed
             title = renamed.title
+            notes.openNote = renamed.title
         } catch {
             self.error = error.localizedDescription
             title = note.title
