@@ -141,7 +141,7 @@ struct CodeIndexer: Sendable {
             let (fileGraph, kept) = autoreleasepool { () -> (KnowledgeStore.FileGraph, ChangedFile) in
                 let text = prepared.text
                 let parsed = CodeParser.parse(text, language: language)
-                var (nodes, edges, symbolIDs) = graph(for: path, parsed: parsed, hash: hash, goModule: goModule, files: files)
+                var (nodes, edges, symbolIDs) = graph(for: path, parsed: parsed, hash: hash, goModule: goModule, paths: context.paths())
                 let extra = configAndDecisions(text, path: path, language: language, files: files)
                 nodes += extra.nodes
                 edges += extra.edges
@@ -456,7 +456,7 @@ struct CodeIndexer: Sendable {
     func fileID(_ path: String) -> String { "file:" + root.path + "/" + path }
     func directoryID(_ path: String) -> String { "dir:" + root.path + "/" + path }
 
-    private func graph(for path: String, parsed: ParsedFile, hash: String, goModule: String?, files: [String])
+    private func graph(for path: String, parsed: ParsedFile, hash: String, goModule: String?, paths: (files: Set<String>, directories: Set<String>))
         -> (nodes: [KnowledgeNode], edges: [KnowledgeEdge], symbolIDs: [String]) {
         let file = fileID(path)
         let directory = (path as NSString).deletingLastPathComponent
@@ -478,7 +478,7 @@ struct CodeIndexer: Sendable {
             edges.append(KnowledgeEdge(src: owner?.id ?? file, dst: id, kind: "defines", source: "code"))
         }
         for name in parsed.imports {
-            if let target = resolveImport(name, from: directory, language: parsed.language, goModule: goModule, files: files) {
+            if let target = resolveImport(name, from: directory, language: parsed.language, goModule: goModule, paths: paths) {
                 edges.append(KnowledgeEdge(src: file, dst: target, kind: "imports", source: "code"))
             } else {
                 let package = "pkg:\(parsed.language):\(name)"
@@ -491,7 +491,8 @@ struct CodeIndexer: Sendable {
 
     /// Imports that point inside the repository: relative JS/TS paths, and Go packages under
     /// the module in go.mod.
-    private func resolveImport(_ name: String, from directory: String, language: String, goModule: String?, files: [String]) -> String? {
+    private func resolveImport(_ name: String, from directory: String, language: String, goModule: String?,
+                               paths: (files: Set<String>, directories: Set<String>)) -> String? {
         if language == "go", let goModule, name == goModule || name.hasPrefix(goModule + "/") {
             let path = String(name.dropFirst(goModule.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return path.isEmpty ? repoID : directoryID(path)
@@ -499,16 +500,14 @@ struct CodeIndexer: Sendable {
         // Relative paths: Markdown links, Terraform module sources, Makefile includes.
         if ["markdown", "terraform", "makefile"].contains(language), !name.hasPrefix("/"), !name.contains("://") {
             guard let joined = SourceScan.join(directory, name.removingPercentEncoding ?? name) else { return nil }
-            if files.contains(joined) { return fileID(joined) }
-            if files.contains(where: { $0.hasPrefix(joined + "/") }) { return directoryID(joined) }
-            return nil
+            if paths.files.contains(joined) { return fileID(joined) }
+            return paths.directories.contains(joined) ? directoryID(joined) : nil
         }
         if ["typescript", "javascript", "vue"].contains(language), name.hasPrefix(".") {
             guard let joined = SourceScan.join(directory, name) else { return nil }
             let index = joined.isEmpty ? "index." : joined + "/index."
             let candidates = [joined] + ["ts", "tsx", "js", "jsx", "mjs", "vue"].flatMap { [joined + "." + $0, index + $0] }
-            let known = Set(files)
-            if let match = candidates.first(where: known.contains) { return fileID(match) }
+            if let match = candidates.first(where: paths.files.contains) { return fileID(match) }
         }
         return nil
     }
