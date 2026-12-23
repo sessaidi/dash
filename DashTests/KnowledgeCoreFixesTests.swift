@@ -49,4 +49,21 @@ struct KnowledgeCoreFixesTests {
         #expect(try await store.search("subscription video").isEmpty)
         #expect(KnowledgeWords.subject(of: ["Where", "is", "it"]) == ["Where", "is", "it"])
     }
+
+    // MARK: Impact
+
+    @Test func theImportersOfAGoFileAreItsPackages() async throws {
+        let root = try makeRoot([
+            "go.mod": "module example.com/app\n",
+            "store/store.go": "package store\n\nfunc Load() int { return 1 }\n",
+            "api/api.go": "package api\n\nimport \"example.com/app/store\"\n\nfunc Get() int { return store.Load() }\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let knowledge = makeKnowledge()
+        _ = try await KnowledgeExtension.index(root.path, store: try #require(knowledge.store), history: false)
+        for id in ["file:\(root.path)/store/store.go", "sym:\(root.path)/store/store.go#Load"] {
+            let impact = try await tool("knowledge_impact", knowledge).run(["id": .string(id)])
+            #expect(impact["importers"]?.array?.compactMap { $0["path"]?.string } == ["api/api.go"])
+        }
+    }
 }

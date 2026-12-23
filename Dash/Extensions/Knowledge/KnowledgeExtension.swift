@@ -880,7 +880,7 @@ final class KnowledgeExtension: DashExtension {
             },
             DashiiTool(
                 name: "knowledge_impact",
-                description: "What a change to a symbol or file would affect: callers (three hops), files importing it, the tests covering it and its callers, files that usually change with it, and who knows it best. Use before changing or reviewing code.",
+                description: "What a change to a symbol or file would affect: callers (three hops), files importing it (for Go and Terraform, its package or module), the tests covering it and its callers, files that usually change with it, and who knows it best. Use before changing or reviewing code.",
                 properties: ["id": JSONSchema.string("Symbol or file id from knowledge_search.")], required: ["id"]
             ) { [weak self] input in
                 guard let self, let store else { return nil }
@@ -985,6 +985,13 @@ final class KnowledgeExtension: DashExtension {
                 default: break
                 }
             }
+        }
+        // Go and Terraform import a folder, not its files.
+        if let file = try await store.node(fileID), ["go", "terraform"].contains(file.language) {
+            let folder = (file.path as NSString).deletingLastPathComponent
+            let package = folder.isEmpty ? file.repo : "dir:" + String(file.repo.dropFirst(5)) + "/" + folder
+            importers += try await store.neighbors(package, kinds: ["imports"], limit: 200)
+                .filter { $0.incoming && $0.node.language == file.language }.map { Self.json($0.node) }
         }
         // Tests of the callers' files too: they exercise this code indirectly.
         var indirectTests = Set<String>()
