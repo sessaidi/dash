@@ -213,4 +213,28 @@ struct ExtensionDatabaseTests {
         #expect(result.json["rows"]?.array?.first?["book"]?.string == "two" || result.json.jsonString().contains("two"))
         #expect(!result.json.jsonString().contains("one"))
     }
+
+    // MARK: Knowledge
+
+    @Test func theGraphMovesToItsPlaceWithItsContent() async throws {
+        defer { cleanUp() }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let former = folder.appending(path: "knowledge.sqlite")
+        do {
+            let store = try KnowledgeStore(url: former)
+            try await store.upsert([KnowledgeNode(id: "repo:/r", kind: "repo", name: "r")])
+            try await store.setSummary("repo:/r", "Understood.")
+            // As before DashKit 2.8: no version of its tables.
+            try await store.exec("PRAGMA user_version = 0")
+        }
+        let knowledge = KnowledgeExtension(), center = DatabaseCenter(files: files, formerFiles: ["knowledge/graph": former])
+        await center.openAll(of: [knowledge])
+        #expect(center.failures.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: former.path(percentEncoded: false)))
+        let store = try KnowledgeStore(try #require(center.database("graph", of: knowledge).sql))
+        try await store.prepare()
+        #expect(try await store.node("repo:/r")?.summary == "Understood.")
+        #expect(try await store.search("understood").map(\.id) == ["repo:/r"])
+        #expect(files.backups(knowledge.databases[0], of: "knowledge").count == 1)
+    }
 }

@@ -368,6 +368,7 @@ struct KnowledgeSettings: View {
                         EmptyView()
                     }
                 }
+                SettingsRow("Database", "Its size and copies, to restore, export or empty it.") { DatabasesButton(item: knowledge) }
                 HStack {
                     if let error = knowledge.lastError {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).lineLimit(2)

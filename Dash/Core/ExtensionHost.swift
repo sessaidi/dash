@@ -119,7 +119,7 @@ final class ExtensionHost: ExtensionContext {
         self.settings = settings
         self.extensions = extensions
         self.inMemory = inMemory
-        databases = DatabaseCenter(files: inMemory ? nil : DatabaseFiles())
+        databases = DatabaseCenter(files: inMemory ? nil : DatabaseFiles(), formerFiles: ["knowledge/graph": KnowledgeExtension.formerURL])
         container = try Self.makeContainer(models: extensions.flatMap(\.models), extensions: extensions, inMemory: inMemory)
         if !inMemory { DatabaseVault.shared.attach(container) }
         dashboard = DashboardStore(host: self)

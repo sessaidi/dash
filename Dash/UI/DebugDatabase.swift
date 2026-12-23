@@ -168,7 +168,7 @@ struct DatabasePane: View {
 
         @MainActor static var dash: Source { Source(name: "Dash store", url: try? ExtensionHost.storeURL()) }
         @MainActor static func all(_ host: ExtensionHost) -> [Source] {
-            [dash, Source(name: "Knowledge graph", url: KnowledgeExtension.defaultURL)] + host.extensions.flatMap { item in
+            [dash] + host.extensions.flatMap { item in
                 item.databases.compactMap { spec in
                     host.databases.files.map { Source(name: "\(item.name) · \(spec.name)", url: $0.url(spec, of: item.id)) }
                 }

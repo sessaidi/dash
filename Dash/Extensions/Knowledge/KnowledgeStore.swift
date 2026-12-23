@@ -1,3 +1,4 @@
+@_spi(DashHost) import DashKit
 import Foundation
 import SQLite3
 
@@ -60,27 +61,20 @@ struct KnowledgeNeighbor: Sendable, Hashable {
 /// summaries). Separate from the SwiftData store because a large repository makes hundreds of
 /// thousands of rows, written in bulk off the main thread.
 actor KnowledgeStore {
-    nonisolated(unsafe) private var db: OpaquePointer?
-    let url: URL?
+    private let database: SQLDatabase
+    /// SQLite's handle: the store prepares its own statements.
+    private var db: OpaquePointer? { database.handle }
 
     enum StoreError: LocalizedError {
         case sqlite(String)
         var errorDescription: String? { if case .sqlite(let message) = self { message } else { nil } }
     }
 
-    /// `url` nil keeps everything in memory (tests).
-    init(url: URL?) throws {
-        self.url = url
-        if let url { try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url?.path ?? ":memory:", &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            throw StoreError.sqlite("Couldn't open the knowledge database.")
-        }
-        db = handle
-        try Self.exec(handle, """
-            PRAGMA auto_vacuum = INCREMENTAL;
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
+    /// The graph's tables. Dash copies the database before running a new one (add one per change
+    /// of the tables). What's computed from the tables (the search index, vectors) has versions of
+    /// its own and is brought up to date by `prepare`.
+    static let migrations = [
+        SQLMigration(1, """
             CREATE TABLE IF NOT EXISTS nodes(
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified TEXT, repo TEXT, path TEXT,
                 line INTEGER, end_line INTEGER, language TEXT, signature TEXT, summary TEXT, url TEXT, hash TEXT,
@@ -99,15 +93,28 @@ actor KnowledgeStore {
             CREATE TABLE IF NOT EXISTS repo_keys(id INTEGER PRIMARY KEY, repo TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS calls(repo INTEGER NOT NULL, src TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(repo, src, name)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS calls_name ON calls(repo, name);
-            \(Self.symbolCallsView);
+            \(KnowledgeStore.symbolCallsView);
             CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, repo TEXT, hash TEXT, vector BLOB);
             CREATE TABLE IF NOT EXISTS refs(file TEXT NOT NULL, repo TEXT NOT NULL, src TEXT NOT NULL, kind TEXT NOT NULL, names TEXT NOT NULL, line INTEGER);
             CREATE INDEX IF NOT EXISTS refs_file ON refs(file);
             CREATE INDEX IF NOT EXISTS refs_repo ON refs(repo);
-            """)
+            """),
+    ]
+
+    /// A database Dash opened, its tables made.
+    init(_ database: SQLDatabase) throws {
+        self.database = database
         // A new database gets its current layout at once; an existing one is brought up to date
         // by `prepare()`, off the main thread (rebuilding a large graph's index takes seconds).
-        if Self.isEmpty(handle) { try Self.migrate(handle) }
+        if Self.isEmpty(database.handle) { try Self.migrate(database.handle) }
+    }
+
+    /// Opens a file of its own (tests); nil keeps everything in memory.
+    init(url: URL?) throws {
+        if let url { try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        let database = try SQLDatabase(url: url)
+        try database.migrate(Self.migrations)
+        try self.init(database)
     }
 
     /// Brings an existing database's layout up to date (search index, vector format). Run it
@@ -129,8 +136,6 @@ actor KnowledgeStore {
         guard sqlite3_prepare_v2(db, "SELECT 1 FROM nodes LIMIT 1", -1, &statement, nil) == SQLITE_OK else { return false }
         return sqlite3_step(statement) != SQLITE_ROW
     }
-
-    deinit { sqlite3_close_v2(db) }
 
     // MARK: Writing
 

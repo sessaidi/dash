@@ -39,9 +39,19 @@ final class KnowledgeExtension: DashExtension {
     /// Bumped after every write, so views reload.
     private(set) var revision = 0
 
-    let store: KnowledgeStore?
+    /// The graph, once Dash opened its database (at start).
+    private(set) var store: KnowledgeStore?
+    let databases: [DatabaseSpec] = [
+        // One copy: a large graph takes hundreds of megabytes.
+        .owned("graph", migrations: KnowledgeStore.migrations, summary: "The code, tickets, docs and people Dash knows, and what Dashii understood and learned.").keeping(copies: 1),
+    ]
     /// What Dashii learns from its conversations, kept in this graph.
-    @ObservationIgnored private(set) lazy var memory: DashiiMemory? = store.map { store in DashiiMemory(store: store) { [weak self] in self?.host } }
+    var memory: DashiiMemory? {
+        if let learned { return learned }
+        learned = store.map { store in DashiiMemory(store: store) { [weak self] in self?.host } }
+        return learned
+    }
+    @ObservationIgnored private var learned: DashiiMemory?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private(set) weak var host: (any ExtensionContext)?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -53,17 +63,18 @@ final class KnowledgeExtension: DashExtension {
     /// they're removed again when it ends.
     @ObservationIgnored private var removedDuringRefresh: Set<String> = []
 
-    static var defaultURL: URL {
-        if NSClassFromString("XCTestCase") != nil {
-            return FileManager.default.temporaryDirectory.appending(path: "dash-knowledge-\(UUID().uuidString).sqlite")
-        }
-        return URL.applicationSupportDirectory.appending(path: "Dash/knowledge.sqlite")
-    }
+    /// Where the graph was before DashKit 2.8; Dash moves it to its place among the databases.
+    static var formerURL: URL { URL.applicationSupportDirectory.appending(path: "Dash/knowledge.sqlite") }
 
-    /// `url` nil keeps the graph in memory (tests).
-    init(defaults: UserDefaults = DashDefaults.shared, url: URL? = KnowledgeExtension.defaultURL) {
+    /// Its graph opens at start, from the host.
+    convenience init() { self.init(defaults: DashDefaults.shared, store: nil) }
+
+    /// With a graph of its own (tests); `url` nil keeps it in memory.
+    convenience init(defaults: UserDefaults, url: URL?) { self.init(defaults: defaults, store: try? KnowledgeStore(url: url)) }
+
+    private init(defaults: UserDefaults, store: KnowledgeStore?) {
         self.defaults = defaults
-        store = try? KnowledgeStore(url: url)
+        self.store = store
         repositories = defaults.stringArray(forKey: "knowledge.repos") ?? []
         refreshMinutes = defaults.object(forKey: "knowledge.refreshMinutes") as? Int ?? 30
         readHistory = defaults.object(forKey: "knowledge.history") as? Bool ?? true
@@ -76,6 +87,9 @@ final class KnowledgeExtension: DashExtension {
 
     func start(host: any ExtensionContext) {
         self.host = host
+        if store == nil {
+            do { store = try host.database("graph", of: self).sql.map(KnowledgeStore.init) } catch { lastError = error.localizedDescription }
+        }
         memoryPressure?.cancel()
         memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.vectorCache = (-1, []) }
         Task {
