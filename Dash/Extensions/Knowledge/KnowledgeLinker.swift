@@ -7,12 +7,37 @@ import Foundation
 enum KnowledgeLinker {
     private static let ticketPattern = try! NSRegularExpression(pattern: #"\b([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,6})\b"#)
 
+    /// Prefixes of standards, algorithms and versions written like a ticket key ("UTF-8",
+    /// "SHA-256", "ISO-8601", "RFC-7231", "CVE-2024"): each would become a phantom ticket that
+    /// links everything mentioning it.
+    static let notTicketPrefixes: Set<String> = [
+        "UTF", "UCS", "SHA", "ISO", "AES", "RSA", "RFC", "TLS", "HTTP", "IPV", "ECMA",
+        "ANSI", "IEEE", "CVE", "CWE", "UTC", "GMT", "JSR", "WCAG", "GPT", "COVID",
+    ]
+
+    /// Short prefixes that are also plausible project keys ("PS-123", "ES-42"): not a ticket only
+    /// with the numbers the standard uses ("PS-256", "MD-5", "ES-2015", "SSL-3").
+    static let standardNumbers: [String: Set<Int>] = [
+        "PS": [256, 384, 512], "RS": [256, 384, 512], "HS": [256, 384, 512], "ES": Set([5, 6, 256, 384, 512] + Array(2015...2035)),
+        "MD": [2, 4, 5], "SSL": [2, 3], "DES": [3], "PEP": [8, 20, 257, 484],
+    ]
+
+    /// Whether a key-shaped word names a standard or an algorithm rather than a ticket.
+    static func isStandard(_ key: String) -> Bool {
+        let parts = key.split(separator: "-", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return false }
+        if notTicketPrefixes.contains(parts[0]) { return true }
+        return Int(parts[1]).map { standardNumbers[parts[0]]?.contains($0) == true } ?? false
+    }
+
     /// Jira-style keys ("PROJ-123") in a text, in order, without repeats.
     static func ticketKeys(in text: String) -> [String] {
         var seen = Set<String>()
         return ticketPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
             Range(match.range(at: 1), in: text).map { String(text[$0]) }
-        }.filter { seen.insert($0).inserted }
+        }.filter { key in
+            !isStandard(key) && seen.insert(key).inserted
+        }
     }
 
     /// Replaces everything `source` (an extension id) handed in before with `entities`. With

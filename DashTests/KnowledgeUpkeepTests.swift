@@ -71,4 +71,12 @@ struct KnowledgeUpkeepTests {
         #expect(try await store.node("ticket:KAN-123")?.name == "Refund total is off")
         #expect(try await store.neighbors("ticket:KAN-123", kinds: ["mentions"]).count == 1)
     }
+
+    @Test func standardsAreNotTickets() {
+        let text = "Use UTF-8, SHA-256 and AES-256; dates are ISO-8601 (RFC-3339, see RFC-7231); fixes CVE-2024 and KAN-12, MD-5, TLS-13."
+        #expect(KnowledgeLinker.ticketKeys(in: text) == ["KAN-12"])
+        #expect(KnowledgeLinker.ticketKeys(in: "ESC-4 and OPS-3") == ["ESC-4", "OPS-3"])
+        // Short prefixes are tickets unless the number is the standard's.
+        #expect(KnowledgeLinker.ticketKeys(in: "PS-123, ES-42, MD-12 and PEP-1001; PS-256, ES-2015, SSL-3, PEP-8") == ["PS-123", "ES-42", "MD-12", "PEP-1001"])
+    }
 }
