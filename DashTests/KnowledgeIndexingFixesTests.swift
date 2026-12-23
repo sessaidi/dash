@@ -127,4 +127,33 @@ struct KnowledgeIndexingFixesTests {
         #expect(CodeIndexer.isUnresolvedRelative("pkg:typescript:./util") && !CodeIndexer.isUnresolvedRelative("pkg:typescript:react"))
         #expect(!CodeIndexer.isUnresolvedRelative("pkg:markdown:https://example.com") && !CodeIndexer.isUnresolvedRelative("pkg:go:fmt"))
     }
+
+    // MARK: Diffs
+
+    @MainActor
+    @Test func changesIgnoreTheUsersDiffSettings() async throws {
+        let root = try makeFixtureRepo([
+            "cmd/serve.go": "package main\n\nfunc Serve() {\n}\n",
+            "notes/read me.md": "# Notes\n",
+            "café.go": "package main\n\nfunc Brew() {\n}\n",
+        ], git: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Settings that change git diff's output.
+        for (key, value) in [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("core.quotePath", "true"), ("diff.external", "/usr/bin/false")] {
+            _ = CodeIndexer.git(root, ["config", key, value])
+        }
+        let knowledge = KnowledgeExtension(defaults: UserDefaults(suiteName: "indexing-fixes-\(UUID())")!, url: nil)
+        let store = try #require(knowledge.store)
+        knowledge.repositories = [root.path]
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+
+        try "package main\n\nfunc Serve() {\n\tprintln(1)\n}\n".write(to: root.appending(path: "cmd/serve.go"), atomically: true, encoding: .utf8)
+        try "# Notes\n\nMore.\n".write(to: root.appending(path: "notes/read me.md"), atomically: true, encoding: .utf8)
+        try "package main\n\nfunc Brew() {\n\tprintln(2)\n}\n".write(to: root.appending(path: "café.go"), atomically: true, encoding: .utf8)
+        let tool = try #require(knowledge.tools.first { $0.name == "knowledge_changes" })
+        let changes = try await tool.run(["repository": .string(root.path)])
+        #expect(changes["files_changed"]?.double == 3)
+        #expect(Set(changes["files"]?.array?.compactMap { $0["file"]?.string } ?? []) == ["cmd/serve.go", "notes/read me.md", "café.go"])
+        #expect(changes["files"]?.array?.first { $0["file"] == "cmd/serve.go" }?["symbols"]?[0]?["symbol"] == "Serve")
+    }
 }

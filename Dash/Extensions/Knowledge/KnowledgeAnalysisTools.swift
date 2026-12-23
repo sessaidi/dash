@@ -181,11 +181,15 @@ extension KnowledgeExtension {
         let root = URL(fileURLWithPath: repo.path)
         guard Self.remote(at: repo.path) == nil else { throw ToolError("\(repo.path) is read through an integration, without a checkout: there's no local diff.") }
         let safeBase = base.filter { $0.isLetter || $0.isNumber || "-_./~^".contains($0) }
-        guard let diff = CodeIndexer.git(root, ["diff", "-U0", "--no-color", safeBase]) else { throw ToolError("git diff \(safeBase) failed in \(repo.path).") }
+        // The user's diff settings (an external tool, other or no prefixes, quoted names) would
+        // change the output read below: each is set here.
+        guard let diff = CodeIndexer.git(root, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
+                                                "-U0", "--no-color", safeBase]) else { throw ToolError("git diff \(safeBase) failed in \(repo.path).") }
         var ranges: [String: [ClosedRange<Int>]] = [:]
         var current: String?
         for line in diff.split(separator: "\n") {
-            if line.hasPrefix("+++ ") { current = line.hasPrefix("+++ b/") ? String(line.dropFirst(6)) : nil; continue }
+            // A name with spaces ends with a tab.
+            if line.hasPrefix("+++ ") { current = line.hasPrefix("+++ b/") ? String(line.dropFirst(6)).trimmingCharacters(in: CharacterSet(charactersIn: "\t")) : nil; continue }
             guard line.hasPrefix("@@"), let current, let plus = line.split(separator: " ").first(where: { $0.hasPrefix("+") }) else { continue }
             let parts = plus.dropFirst().split(separator: ",")
             let start = Int(parts[0]) ?? 0, count = parts.count > 1 ? Int(parts[1]) ?? 1 : 1
