@@ -103,10 +103,15 @@ extension JSONValue {
     public func strings(_ path: String) -> [String] { at(path)?.array?.compactMap(\.string) ?? [] }
 }
 
-/// An integration's own database file, holding its tables: `<folder>/<name>.store`, apart from
-/// Dash's database. When it can't be opened (a model changed in a way SwiftData can't migrate,
-/// a damaged file) it's deleted and made again empty; `isNew` says the tables need rebuilding
-/// from the cache (`Ingestor.syncTables()` does it).
+/// The database an integration's ingestor fills. Since DashKit 2.8 it's one the integration
+/// declares as a mirror, which Dash opens:
+///
+///     var databases: [DatabaseSpec] { [.mirror(version: AcmeSchema.version, models: AcmeSchema.models, shared: true)] }
+///     // start(host:): database = IngestDatabase(try host.database("mirror", of: self))
+///
+/// When it can't be opened (a model changed in a way SwiftData can't migrate, a damaged file)
+/// it's made again empty; `isNew` says the tables need rebuilding from the cache
+/// (`Ingestor.syncTables()` does it).
 @MainActor
 public final class IngestDatabase {
     public let name: String
@@ -119,11 +124,35 @@ public final class IngestDatabase {
 
     public var context: ModelContext { container.mainContext }
 
-    /// ~/Library/Application Support/Dash/Ingest
+    /// Where its file is; nil in memory.
+    public let url: URL?
+
+    /// A database Dash opened: the integration's own mirror, or another's that `host.reading`
+    /// gave a feature. It has to be one declared with SwiftData models.
+    public init(_ database: ExtensionDatabase) {
+        guard let container = database.container else { preconditionFailure("\(database.owner)/\(database.name) has no SwiftData models.") }
+        name = database.name
+        self.container = container
+        url = database.url
+        isNew = database.isNew
+        isReadOnly = database.isReadOnly
+        replacedBecause = database.replacedBecause
+    }
+
+    /// What an integration puts in its `exports` under "database", for features built before
+    /// DashKit 2.8 (`reading(name:models:folder:)`); later ones ask `host.reading`. nil in memory.
+    public func export(version: Int) -> JSONValue? {
+        guard let url else { return nil }
+        return ["name": .string(name), "folder": .string(url.deletingLastPathComponent().path(percentEncoded: false)), "schema": .number(Double(version))]
+    }
+
+    /// ~/Library/Application Support/Dash/Ingest: where these files were before DashKit 2.8.
     public static var folder: URL { URL.applicationSupportDirectory.appending(path: "Dash/Ingest") }
 
+    /// Opens a file of its own, without Dash's help. Declare the database instead (see above).
     public init(name: String, models: [any PersistentModel.Type], folder: URL? = nil, inMemory: Bool = false) throws {
         self.name = name
+        self.url = inMemory ? nil : (folder ?? Self.folder).appending(path: name + ".store")
         isReadOnly = false
         let schema = Schema(models)
         if inMemory {
@@ -147,8 +176,9 @@ public final class IngestDatabase {
         }
     }
 
-    private init(name: String, readOnly container: ModelContainer) {
+    private init(name: String, url: URL, readOnly container: ModelContainer) {
         self.name = name
+        self.url = url
         self.container = container
         isNew = false
         isReadOnly = true
@@ -165,7 +195,7 @@ public final class IngestDatabase {
         guard let container = try? ModelContainer(for: schema, configurations: ModelConfiguration(name, schema: schema, url: url, allowsSave: false))
         else { return nil }
         container.mainContext.autosaveEnabled = false
-        return IngestDatabase(name: name, readOnly: container)
+        return IngestDatabase(name: name, url: url, readOnly: container)
     }
 
     /// How many rows the table of `Row` has.

@@ -3,6 +3,7 @@ import DashKitTesting
 import Foundation
 import Ingestor
 import SwiftData
+import SwiftUI
 import Testing
 
 @Model
@@ -286,6 +287,37 @@ struct IngestTableTests {
         let reopened = try IngestDatabase(name: "acme", models: [AcmePull.self], folder: folder)
         #expect(!reopened.isNew && reopened.replacedBecause == nil)
         #expect(try rows(reopened).map(\.title) == ["Fix the invoice total (v2)", "Retry webhooks"])
+    }
+
+    /// An integration whose tables are a database it declares (DashKit 2.8).
+    final class AcmeIntegration: DashExtension {
+        let id = "acme", name = "Acme", systemImage = "shippingbox"
+        var databases: [DatabaseSpec] { [.mirror(version: 3, models: [AcmePull.self], shared: true)] }
+        func settingsView() -> AnyView { AnyView(EmptyView()) }
+        func start(host: any ExtensionContext) {}
+        func stop() {}
+    }
+
+    @Test func anIngestorFillsADatabaseTheIntegrationDeclares() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "data \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let acme = AcmeIntegration(), host = try TestHost([acme])
+        #expect(IngestDatabase(try host.database("mirror", of: acme)).export(version: 3) == nil)
+        let onDisk = try TestHost([acme])
+        onDisk.databaseFolder = folder
+        let database = IngestDatabase(try onDisk.database("mirror", of: acme))
+        #expect(database.isNew)
+        service.pulls["acme/billing-api"] = [["number": 7, "title": "Fix the invoice total"]]
+        try await ingestor(database).fetch(resources[0], ["repo": "acme/billing-api"])
+
+        // A feature reads it through the host, or (built before 2.8) through the exported place.
+        let reader = IngestDatabase(try #require(onDisk.reading("acme", "mirror", models: [AcmePull.self], versions: 3...3)))
+        #expect(reader.isReadOnly)
+        #expect(try rows(reader).map(\.title) == ["Fix the invoice total"])
+        let export = try #require(database.export(version: 3))
+        #expect(export["schema"]?.int == 3)
+        let older = try #require(IngestDatabase.reading(name: export["name"]?.string ?? "", models: [AcmePull.self], folder: URL(filePath: export["folder"]?.string ?? "")))
+        #expect(try rows(older).map(\.title) == ["Fix the invoice total"])
     }
 
     @Test func rowsFetchThroughTheIntegrationOnlyWhenMissingOrStale() async throws {
