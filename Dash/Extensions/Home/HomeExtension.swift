@@ -42,8 +42,15 @@ final class HomeExtension: DashExtension {
     private(set) var brief: Brief?
     private(set) var isWritingBrief = false
     private(set) var briefError: String?
-    /// Suggestions the user dismissed today.
-    private(set) var dismissed: Set<String>
+    /// Suggestions the user dismissed on `dismissedDay`.
+    private var dismissedIDs: Set<String>
+    /// The local day `dismissedIDs` belong to.
+    private var dismissedDay: String?
+    /// The current local day; tests set it to cross midnight.
+    @ObservationIgnored var currentDay: @MainActor () -> String = { HomeExtension.today }
+    /// Suggestions the user dismissed today: a set kept from an earlier day is empty, so
+    /// yesterday's dismissals don't hide today's suggestions after midnight.
+    var dismissed: Set<String> { dismissedDay == currentDay() ? dismissedIDs : [] }
 
     init(defaults: UserDefaults = DashDefaults.shared) {
         self.defaults = defaults
@@ -54,8 +61,8 @@ final class HomeExtension: DashExtension {
         showsBrief = defaults.object(forKey: "home.brief") as? Bool ?? true
         autoBrief = defaults.object(forKey: "home.autoBrief") as? Bool ?? false
         brief = defaults.data(forKey: "home.lastBrief").flatMap { try? JSONDecoder().decode(Brief.self, from: $0) }
-        let dismissedDay = defaults.string(forKey: "home.dismissedDay")
-        dismissed = dismissedDay == Self.today ? Set(defaults.stringArray(forKey: "home.dismissed") ?? []) : []
+        dismissedDay = defaults.string(forKey: "home.dismissedDay")
+        dismissedIDs = Set(defaults.stringArray(forKey: "home.dismissed") ?? [])
     }
 
     /// "ESSAÏDI Sadik" or "Sadik Essaïdi" → "Sadik": the given name, in normal case.
@@ -87,9 +94,12 @@ final class HomeExtension: DashExtension {
     // MARK: Suggestions
 
     func dismiss(_ suggestion: Suggestion) {
-        dismissed.insert(suggestion.id)
-        defaults.set(Array(dismissed), forKey: "home.dismissed")
-        defaults.set(Self.today, forKey: "home.dismissedDay")
+        // Starts from today's set only, so an earlier day's dismissals aren't saved under today.
+        let day = currentDay()
+        dismissedIDs = dismissed.union([suggestion.id])
+        dismissedDay = day
+        defaults.set(Array(dismissedIDs), forKey: "home.dismissed")
+        defaults.set(day, forKey: "home.dismissedDay")
     }
 
     // MARK: Daily brief

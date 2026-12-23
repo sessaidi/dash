@@ -275,6 +275,25 @@ struct HomeTests {
         #expect(!host.homeSuggestions.contains { $0.id == urgent.id })
     }
 
+    @Test func dismissalsLastOnlyUntilMidnight() {
+        let defaults = UserDefaults(suiteName: "dash-tests-\(UUID())")!
+        let home = HomeExtension(defaults: defaults)
+        home.currentDay = { "2026-12-22" }
+        home.dismiss(Suggestion(id: "yesterday", title: "Old"))
+        #expect(home.dismissed == ["yesterday"])
+        // Past midnight yesterday's dismissal no longer hides anything...
+        home.currentDay = { "2026-12-23" }
+        #expect(home.dismissed.isEmpty)
+        // ...and isn't saved again under the new day.
+        home.dismiss(Suggestion(id: "today", title: "New"))
+        #expect(home.dismissed == ["today"])
+        #expect(defaults.stringArray(forKey: "home.dismissed") == ["today"] && defaults.string(forKey: "home.dismissedDay") == "2026-12-23")
+        // A Dash left running overnight: what it read at launch from an earlier day hides nothing.
+        let relaunched = HomeExtension(defaults: defaults)
+        relaunched.currentDay = { "2026-12-24" }
+        #expect(relaunched.dismissed.isEmpty)
+    }
+
     @Test func greetsByGivenName() {
         #expect(HomeExtension.givenName("ESSAÏDI Sadik") == "Sadik")
         #expect(HomeExtension.givenName("Ada Lovelace") == "Ada")
