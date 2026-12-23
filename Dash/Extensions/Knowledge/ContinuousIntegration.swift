@@ -185,12 +185,16 @@ struct CIExtractor: CodeExtractor {
         return more ? short + " …" : short
     }
 
-    /// Every scalar under a node, "key: value" in mappings.
+    /// Settings saying when a job runs, after what and with which rights, not what it does: a job
+    /// that `needs: deploy` doesn't deploy.
+    static let conditions: Set<String> = ["needs", "requires", "dependencies", "permissions", "if"]
+
+    /// Every scalar under a node, "key: value" in mappings, but its conditions.
     static func scalars(_ node: YAMLNode, depth: Int = 0) -> [String] {
         guard depth < 8 else { return [] }
         if let string = node.string { return [string] }
         return node.items.flatMap { scalars($0, depth: depth + 1) }
-            + node.entries.flatMap { key, value in value.string.map { [key + ": " + $0] } ?? scalars(value, depth: depth + 1) }
+            + node.entries.filter { !conditions.contains($0.key) }.flatMap { key, value in value.string.map { [key + ": " + $0] } ?? scalars(value, depth: depth + 1) }
     }
 
     static func deploys(_ job: Job) -> Bool {

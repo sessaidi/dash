@@ -262,4 +262,46 @@ struct KnowledgeInfraExtractorFixesTests {
         #expect(try found(FeatureFlagExtractor(), "web/theme.ts") == ["flag:theme"])
         #expect(try found(ConfigKeyExtractor(), "cmd/root.go") == ["config:server.port", "config:server.host"])
     }
+
+    // MARK: CI
+
+    @Test func aJobWaitingForADeployDoesNotDeploy() async throws {
+        let root = try makeFixtureRepo([
+            "charts/billing/Chart.yaml": "apiVersion: v2\nname: billing\n",
+            ".github/workflows/ci.yml": """
+                on: push
+                jobs:
+                  deploy:
+                    runs-on: ubuntu-latest
+                    steps:
+                      - run: helm upgrade billing charts/billing
+                  smoke:
+                    needs: [deploy]
+                    if: needs.deploy.result == 'success'
+                    permissions:
+                      deployments: read
+                    runs-on: ubuntu-latest
+                    steps:
+                      - if: github.job != 'deploy'
+                        run: go test ./charts/billing
+                """,
+            ".circleci/config.yml": """
+                workflows:
+                  main:
+                    jobs:
+                      - notify:
+                          requires: [deploy]
+                """,
+        ], git: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        let repo = try await index(root, store: store).repoID
+        let billing = ServiceExtractor.id(repo: repo, name: "billing")
+        #expect(try await targets(CIExtractor.id(repo: repo, workflow: "ci", job: "deploy"), "deploys", store: store) == [billing])
+        let smoke = try #require(try await store.node(CIExtractor.id(repo: repo, workflow: "ci", job: "smoke")))
+        #expect(smoke.signature == "GitHub Actions job smoke in ci · on push · runs on ubuntu-latest · needs deploy")
+        #expect(try await targets(smoke.id, "deploys", store: store).isEmpty)
+        #expect(try await targets(smoke.id, "about", store: store) == [billing])
+        #expect(try await store.node(CIExtractor.id(repo: repo, workflow: "main", job: "notify"))?.signature == "CircleCI job notify in main · needs deploy")
+    }
 }
