@@ -200,6 +200,19 @@ struct ExtensionDatabaseTests {
         #expect(center.reading(item.databases[0], of: item, models: [], versions: 2...2) == nil)
     }
 
+    @Test func anIntegrationsOldTablesGoOnceItsMirrorIsOpen() throws {
+        defer { cleanUp() }
+        let ingest = folder.appending(path: "Ingest", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: ingest, withIntermediateDirectories: true)
+        for name in ["shelf.store", "shelf.store-wal", "other.store"] { try Data("x".utf8).write(to: ingest.appending(path: name)) }
+        let center = DatabaseCenter(files: files, formerMirrors: ingest)
+        let owned = Shelf(databases: [Self.owned]), mirrored = Shelf(databases: [.mirror(models: [ShelfBook.self])])
+        _ = try center.database("main", of: owned)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: ingest.path(percentEncoded: false)).count == 3)
+        _ = try center.database("mirror", of: mirrored)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: ingest.path(percentEncoded: false)) == ["other.store"])
+    }
+
     // MARK: DashQL
 
     @Test func sharedSQLTablesCanBeQueried() async throws {

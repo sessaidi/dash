@@ -454,6 +454,10 @@ public struct DatabaseFiles: Sendable {
     static func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
 
     static func remove(_ url: URL) { SQLDatabase.removeFiles(at: url) }
+
+    /// Deletes a database file for good, with what SQLite keeps beside it. For copies of data
+    /// that lives elsewhere.
+    public static func delete(_ url: URL) { remove(url) }
 }
 
 extension DatabaseSpec {

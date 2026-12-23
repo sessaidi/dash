@@ -22,9 +22,14 @@ final class DatabaseCenter {
     @ObservationIgnored private var open: [String: ExtensionDatabase] = [:]
     @ObservationIgnored private var readers: [String: ExtensionDatabase] = [:]
 
-    init(files: DatabaseFiles?, formerFiles: [String: URL] = [:]) {
+    /// Where integrations kept their tables before DashKit 2.8 ("<extension>.store"). They're
+    /// copies of what was fetched, so once an integration's mirror is open its old file goes.
+    @ObservationIgnored private let formerMirrors: URL?
+
+    init(files: DatabaseFiles?, formerFiles: [String: URL] = [:], formerMirrors: URL? = nil) {
         self.files = files
         self.formerFiles = formerFiles
+        self.formerMirrors = formerMirrors
     }
 
     static func key(_ name: String, _ owner: any DashExtension) -> String { "\(owner.id)/\(name)" }
@@ -72,6 +77,7 @@ final class DatabaseCenter {
             restoring.remove(key)
             // A mirror made again replaced the file readers had open.
             readers = readers.filter { !$0.key.hasPrefix(key + "|") }
+            if spec.kind == .mirror, let formerMirrors { DatabaseFiles.delete(formerMirrors.appending(path: owner.id + ".store")) }
             return database
         } catch {
             failures[key] = error.localizedDescription
