@@ -95,6 +95,41 @@ struct KnowledgeCodeExtractorFixesTests {
 
     // MARK: Comments and literals
 
+    @Test func stepsOverCommentsAndRegularExpressions() throws {
+        #expect(try calls("jobs/orders.py", """
+            import requests
+
+            def order():
+                requests.post(
+                    BASE + "/orders",  # don't retry
+                    timeout=limit // 2,
+                )
+            """) == ["order → POST /orders"])
+        #expect(try routes("web/server.ts", """
+            import express from 'express'
+
+            const app = express()
+            app.post('/orders', async (req, res) => {
+              /* don't cache :( */
+              res.send(1)
+            })
+            app.get('/search', (req, res) => {
+              res.send(req.query.q.replace(/['"(]/g, '') + total / 2)
+            })
+            app.get('/health', health)
+            """) == ["POST /orders": "", "GET /search": "", "GET /health": "health"])
+
+        func arguments(_ text: String, _ language: String?) -> [String]? {
+            SourceScan.arguments(Array(text.utf16), at: 0, limit: 1000, language: language)?.ranges.map { (text as NSString).substring(with: $0) }
+        }
+        #expect(arguments("{\n  # it's here\n  name = \"events\"\n}", "terraform") == ["name = \"events\""])
+        #expect(arguments("(a, `#`, b # c)", "go") == ["a", "`#`", "b # c"])
+        #expect(arguments("(\"\"\"it's\n(\"\"\", 7 // 2)", "python") == ["\"\"\"it's\n(\"\"\"", "7 // 2"])
+        #expect(arguments("(a / b, c / d)", "typescript") == ["a / b", "c / d"])
+        // Without a language, a string may span lines, as in SQL.
+        #expect(arguments("('a\n)', b)", nil) == ["'a\n)'", "b"])
+    }
+
     @Test func readsGoConstantSumsQuickly() {
         let sum = (0..<40).map { "field\($0)" }.joined(separator: " + ")
         let clock = ContinuousClock()

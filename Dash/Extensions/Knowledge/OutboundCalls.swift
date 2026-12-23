@@ -164,7 +164,7 @@ extension ExtractionInput {
             return pieces.flatMap { $0.isExpression ? urlParts($0.text, at: offset, depth: depth + 1) : [URLPart.text($0.text)] }
         }
         if let literal = SourceScan.literal(expression) { return [.text(literal)] }
-        if let call = SourceScan.call(expression) {
+        if let call = SourceScan.call(expression, language: language) {
             switch call.callee {
             case "fmt.Sprintf", "fmt.Sprint":
                 guard let format = call.arguments.first.flatMap(SourceScan.literal) else { break }
@@ -275,11 +275,11 @@ extension SourceScan {
 
     /// A call expression filling the whole term: `fmt.Sprintf("x", a)` → ("fmt.Sprintf", ["\"x\"", "a"]),
     /// `new URL(p, base)` → ("new URL", …).
-    static func call(_ term: String) -> (callee: String, arguments: [String])? {
+    static func call(_ term: String, language: String? = nil) -> (callee: String, arguments: [String])? {
         guard let match = matches(#"^(new\s+)?([A-Za-z_$][\w$.]*)\s*\("#, in: term).first else { return nil }
         let units = Array(term.utf16)
         let open = (match[0] as NSString).length - 1
-        guard let arguments = arguments(units, at: open, limit: units.count), arguments.end == units.count else { return nil }
+        guard let arguments = arguments(units, at: open, limit: units.count, language: language), arguments.end == units.count else { return nil }
         let string = term as NSString
         return ((match[1].isEmpty ? "" : "new ") + match[2], arguments.ranges.map { string.substring(with: $0) })
     }

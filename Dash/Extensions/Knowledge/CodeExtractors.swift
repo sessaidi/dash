@@ -334,7 +334,7 @@ final class ExtractionInput {
 
     /// The offset of the bracket closing the one at `open` (`(`, `[` or `{`).
     func closing(at open: Int) -> Int? {
-        SourceScan.arguments(units, at: open, limit: 200_000).map { $0.end - 1 }
+        arguments(at: open).map { $0.end - 1 }
     }
 
     /// The first declaration starting on or within a few lines after `line` (what a decorator decorates).
@@ -348,7 +348,7 @@ final class ExtractionInput {
     /// and the offset just past its ")". Nil when it doesn't close within `limit` characters (a
     /// handler or a group's routes written in place can be long).
     func arguments(at open: Int, limit: Int = 200_000) -> (ranges: [NSRange], end: Int)? {
-        SourceScan.arguments(units, at: open, limit: limit)
+        SourceScan.arguments(units, at: open, limit: limit, language: language)
     }
 
     // MARK: String expressions
@@ -512,53 +512,134 @@ enum SourceScan {
         return parts
     }
 
-    /// See `ExtractionInput.arguments(at:limit:)`; also reads `[…]` and `{…}` (their items split at commas).
-    static func arguments(_ units: [unichar], at open: Int, limit: Int) -> (ranges: [NSRange], end: Int)? {
+    /// See `ExtractionInput.arguments(at:limit:)`; also reads `[…]` and `{…}` (their items split at
+    /// commas). With the file's `language`, its comments, triple-quoted strings and (JS/TS) regular
+    /// expressions are read as such, and a quoted string ends with its line; without one, only `//`
+    /// comments are, and strings may span lines (SQL).
+    static func arguments(_ units: [unichar], at open: Int, limit: Int, language: String? = nil) -> (ranges: [NSRange], end: Int)? {
         guard open < units.count, let closer: unichar = [40: 41, 91: 93, 123: 125][units[open]] else { return nil }
+        let syntax = Syntax(language)
         var ranges: [NSRange] = []
         var depth = 0
         var start = open + 1
         var index = open + 1
-        var quote: unichar?
-        var escaped = false
-        func add(_ end: Int) {
-            var low = start, high = end
-            while low < high, isSpace(units[low]) { low += 1 }
-            while high > low, isSpace(units[high - 1]) { high -= 1 }
-            if high > low { ranges.append(NSRange(location: low, length: high - low)) }
+        // Past the last character that isn't a space or a comment.
+        var codeEnd = open + 1
+        func add() {
+            var low = start
+            while low < codeEnd, isSpace(units[low]) { low += 1 }
+            if codeEnd > low { ranges.append(NSRange(location: low, length: codeEnd - low)) }
         }
         let end = min(units.count, open + limit)
         while index < end {
             let unit = units[index]
-            if let open = quote {
-                if escaped { escaped = false } else if unit == 92 && open != 96 { escaped = true } else if unit == open { quote = nil }
-                index += 1
+            if isSpace(unit) { index += 1; continue }
+            if let after = syntax.comment(units, at: index, end: end) {
+                // A comment before an argument, or after it, isn't part of it.
+                if codeEnd <= start { start = after }
+                index = after
+                continue
+            }
+            if let after = syntax.literal(units, at: index, end: end, previous: codeEnd - 1) {
+                index = after
+                codeEnd = after
                 continue
             }
             switch unit {
-            case 34, 39, 96: quote = unit
-            case 47 where index + 1 < end && units[index + 1] == 47:
-                // A line comment inside the arguments; one before an argument isn't part of it.
-                let leading = (start..<index).allSatisfy { isSpace(units[$0]) }
-                while index < end, units[index] != 10 { index += 1 }
-                if leading { start = index }
-                continue
             case 40, 91, 123: depth += 1
             case 41, 93, 125:
                 if depth == 0 {
                     guard unit == closer else { return nil }
-                    add(index)
+                    add()
                     return (ranges, index + 1)
                 }
                 depth -= 1
             case 44 where depth == 0:
-                add(index)
+                add()
                 start = index + 1
             default: break
             }
             index += 1
+            codeEnd = index
         }
         return nil
+    }
+
+    /// What a language's comments and literals look like, to step over them.
+    struct Syntax {
+        private let hash: Bool, slashes: Bool, blocks: Bool, triple: Bool, regex: Bool, multiline: Bool
+
+        init(_ language: String?) {
+            hash = language == "python" || language == "terraform"
+            slashes = language != "python"
+            blocks = slashes && language != nil
+            triple = language == "python" || language == "swift"
+            regex = ["typescript", "javascript", "vue"].contains(language)
+            multiline = language == nil
+        }
+
+        /// Past the comment starting at `index` (a line comment's newline not included), nil when none does.
+        func comment(_ units: [unichar], at index: Int, end: Int) -> Int? {
+            let next = index + 1 < end ? units[index + 1] : 0
+            var index = index
+            if (hash && units[index] == 35) || (slashes && units[index] == 47 && next == 47) {
+                while index < end, units[index] != 10 { index += 1 }
+                return index
+            }
+            guard blocks, units[index] == 47, next == 42 else { return nil }
+            index += 2
+            while index < end, !(units[index] == 42 && index + 1 < end && units[index + 1] == 47) { index += 1 }
+            return min(index + 2, end)
+        }
+
+        /// Past the string or regular expression starting at `index`, nil when none does; `previous`
+        /// is the last character of code before it.
+        func literal(_ units: [unichar], at index: Int, end: Int, previous: Int) -> Int? {
+            let quote = units[index]
+            if quote == 47 { return regex ? expression(units, at: index, end: end, previous: previous) : nil }
+            guard quote == 34 || quote == 39 || quote == 96 else { return nil }
+            func tripled(_ index: Int) -> Bool { index + 2 < end && units[index] == quote && units[index + 1] == quote && units[index + 2] == quote }
+            var index = index
+            let long = triple && quote != 96 && tripled(index)
+            index += long ? 3 : 1
+            while index < end {
+                let unit = units[index]
+                if unit == 92 && quote != 96 { index += 2; continue }
+                if unit == 10 && !multiline && !long && quote != 96 { return index }
+                if unit == quote && (!long || tripled(index)) { return index + (long ? 3 : 1) }
+                index += 1
+            }
+            return end
+        }
+
+        /// `/…/` where a value is expected: after an operator, an opening bracket or `return`, not after
+        /// a name, a number or a closing bracket (a division), and not in `</a>` or `<b />`.
+        private func expression(_ units: [unichar], at index: Int, end: Int, previous: Int) -> Int? {
+            guard index + 1 < end, units[index + 1] != 62 else { return nil }
+            if isIdentifier(units[previous]) {
+                var start = previous
+                while start > 0, isIdentifier(units[start - 1]) { start -= 1 }
+                guard ["return", "typeof", "case"].contains(String(utf16CodeUnits: Array(units[start...previous]), count: previous - start + 1)) else { return nil }
+            } else if units[previous] == 62 {
+                // `=> /x/`, not JSX text.
+                guard previous > 0, units[previous - 1] == 61 else { return nil }
+            } else if !"(,=:[!&|?{;+-*%~".utf16.contains(units[previous]) {
+                return nil
+            }
+            var index = index + 1
+            var inClass = false
+            while index < end, units[index] != 10 {
+                switch units[index] {
+                case 92: index += 1
+                case 91: inClass = true
+                case 93: inClass = false
+                case 47 where !inClass: return index + 1
+                default: break
+                }
+                index += 1
+            }
+            return nil
+        }
     }
 
     static func isSpace(_ unit: unichar) -> Bool { unit == 32 || unit == 9 || unit == 10 || unit == 13 }
