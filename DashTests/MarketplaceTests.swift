@@ -35,6 +35,33 @@ struct MarketplaceTests {
         #expect(MarketplaceFeature.tone(ofLabel: "Community") == .success && MarketplaceFeature.tone(ofLabel: "Acme") == .accent)
     }
 
+    @Test func installPicksTheRegistryDeliberately() async throws {
+        typealias Feature = MarketplaceFeature
+        #expect(try Feature.installSource(of: "zoom", listedBy: ["acme/registry"], asked: nil, installedFrom: nil) == "acme/registry")
+        // Several list it: the one it's installed from, else the one asked for, never dictionary order.
+        #expect(try Feature.installSource(of: "zoom", listedBy: ["b/reg", "a/reg"], asked: nil, installedFrom: "b/reg") == "b/reg")
+        #expect(try Feature.installSource(of: "zoom", listedBy: ["b/reg", "a/reg"], asked: "a/reg", installedFrom: "b/reg") == "a/reg")
+        #expect(throws: ToolError("Several registries list zoom: a/reg, b/reg. Say which one with registry.")) {
+            try Feature.installSource(of: "zoom", listedBy: ["b/reg", "a/reg"], asked: nil, installedFrom: nil)
+        }
+        #expect(throws: ToolError("c/reg doesn't list zoom; it's in a/reg, b/reg.")) {
+            try Feature.installSource(of: "zoom", listedBy: ["b/reg", "a/reg"], asked: "c/reg", installedFrom: nil)
+        }
+        #expect(throws: ToolError("No extension zoom in the registries.")) { try Feature.installSource(of: "zoom", listedBy: [], asked: nil, installedFrom: nil) }
+
+        // The tool: ambiguous without a registry; with one, the install goes to that registry.
+        let json = #"{"format": 2, "name": "T", "extensions": [{"id": "zoomx-test", "name": "Zoom", "version": "1.0.0", "plugin": {"download": "z.zip"}}]}"#
+        let index = try JSONDecoder().decode(RegistryIndex.self, from: Data(json.utf8))
+        let marketplace = MarketplaceFeature()
+        marketplace.setCatalog(index, label: "test/one")
+        marketplace.setCatalog(index, label: "test/two")
+        let tool = try #require(marketplace.tools.first { $0.name == "marketplace_install" })
+        await #expect(throws: ToolError("Several registries list zoomx-test: test/one, test/two. Say which one with registry.")) {
+            try await tool.run(["id": "zoomx-test"])
+        }
+        await #expect(throws: ToolError("Unknown registry test/two.")) { try await tool.run(["id": "zoomx-test", "registry": "test/two"]) }
+    }
+
     @Test func localRegistriesAreFolderPaths() {
         let marketplace = MarketplaceFeature()
         let saved = marketplace.registriesText

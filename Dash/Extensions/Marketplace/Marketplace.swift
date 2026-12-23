@@ -466,7 +466,29 @@ final class MarketplaceFeature: DashExtension {
         ]
     }
 
-    private struct InstallInput: Decodable { let id: String }
+    private struct InstallInput: Decodable {
+        let id: String
+        let registry: String?
+    }
+
+    /// The registry an install comes from: the one asked for, else the one the extension is
+    /// installed from (an update), else the only one listing it. When several list it and none
+    /// was named it's an error, so a look-alike in another registry is never picked by chance.
+    static func installSource(of id: String, listedBy labels: [String], asked: String?, installedFrom: String?) throws -> String {
+        let sorted = labels.sorted()
+        if let asked = asked?.trimmingCharacters(in: .whitespacesAndNewlines), !asked.isEmpty {
+            guard sorted.contains(asked) else {
+                throw ToolError(sorted.isEmpty ? "No extension \(id) in the registries." : "\(asked) doesn't list \(id); it's in \(sorted.joined(separator: ", ")).")
+            }
+            return asked
+        }
+        if let installedFrom, sorted.contains(installedFrom) { return installedFrom }
+        guard let first = sorted.first else { throw ToolError("No extension \(id) in the registries.") }
+        guard sorted.count == 1 else {
+            throw ToolError("Several registries list \(id): \(sorted.joined(separator: ", ")). Say which one with registry.")
+        }
+        return first
+    }
 
     var tools: [DashiiTool] {
         [
@@ -480,16 +502,20 @@ final class MarketplaceFeature: DashExtension {
             },
             DashiiTool(
                 name: "marketplace_install",
-                description: "Install or update an extension from a registry. Its own permission prompt follows.",
-                properties: ["id": JSONSchema.string("Extension id from marketplace_list.")], required: ["id"], requiresApproval: true
+                description: "Install or update an extension from a registry. Always pass registry (the \"registry\" of the marketplace_list item) so the user approves where it comes from; it's required when several registries list the id.",
+                properties: ["id": JSONSchema.string("Extension id from marketplace_list."),
+                             "registry": JSONSchema.string("The registry to install from, as marketplace_list gives it. Default: the one it's installed from, else the only one listing it.")],
+                required: ["id"], requiresApproval: true
             ) { [weak self] input in
                 guard let self else { return nil }
-                let id = try input.toolInput(InstallInput.self).id
-                guard let (label, entry) = catalogs.lazy.compactMap({ label, catalog in catalog.index.extensions.first { $0.id == id }.map { (label, $0) } }).first else {
-                    throw ToolError("No extension \(id) in the registries.")
+                let request = try input.toolInput(InstallInput.self)
+                let listing = catalogs.compactMap { label, catalog in catalog.index.extensions.contains { $0.id == request.id } ? label : nil }
+                let label = try Self.installSource(of: request.id, listedBy: listing, asked: request.registry, installedFrom: installed(request.id)?.registry)
+                guard let entry = catalogs[label]?.index.extensions.first(where: { $0.id == request.id }) else {
+                    throw ToolError("No extension \(request.id) in \(label).")
                 }
                 try await install(entry, from: label)
-                return .string("installed \(entry.name) \(entry.version)")
+                return .string("installed \(entry.name) \(entry.version) from \(label)")
             },
         ]
     }
