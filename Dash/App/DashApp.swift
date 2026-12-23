@@ -22,6 +22,8 @@ struct DashApp: App {
         }
         // Under XCTest the app is only a test host: no real store, no polling of real accounts.
         let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        // Relaunching opens this Dash before the old one has quit: its last changes come first.
+        if !testing { Self.waitForOtherInstances() }
         // Preferences live in the database (in memory under tests): before any extension reads one.
         DashStorage.use(DashDefaults.shared)
         // Secrets: before any extension reads one. Tests use a throwaway file, never the real store.
@@ -58,6 +60,15 @@ struct DashApp: App {
     }
 
     private let testing: Bool
+
+    /// Waits for Dash's other processes to end, ten seconds at most.
+    private static func waitForOtherInstances() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier).filter { $0 != getpid() && $0 > 0 }
+        let deadline = Date.now.addingTimeInterval(10)
+        // Asked of the system: `isTerminated` only changes while the run loop turns.
+        while others.contains(where: { kill($0, 0) == 0 }), Date.now < deadline { usleep(100_000) }
+    }
 
     var body: some Scene {
         WindowGroup {
