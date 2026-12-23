@@ -156,8 +156,8 @@ struct ActionsView: View {
             if record.status == .failed {
                 Button("Retry") { run(record.id) { await queue.retry($0) } }.disabled(working.contains(record.id))
             }
-            if record.canUndo {
-                Button("Undo") { run(record.id) { try? await queue.undo($0) } }.disabled(working.contains(record.id))
+            if record.canUndo, !Self.hasReversal(record, in: queue.records) {
+                Button("Undo") { undo(record.id) }.disabled(working.contains(record.id))
             }
             RelativeTime(record.finishedAt ?? record.createdAt).font(.caption).foregroundStyle(.secondary)
         }
@@ -186,6 +186,29 @@ struct ActionsView: View {
             working.remove(id)
             if let record = queue.record(id), record.status == .failed { error = record.error }
         }
+    }
+
+    /// Runs the reversal and shows why when it fails: the original stays undoable then.
+    private func undo(_ id: UUID) {
+        working.insert(id)
+        error = nil
+        Task {
+            do {
+                let reversal = try await queue.undo(id)
+                if reversal.status == .failed { error = reversal.error ?? "The undo failed." }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            working.remove(id)
+        }
+    }
+
+    /// Whether a reversal of this record was queued after it and hasn't failed (it may be waiting,
+    /// running, or a retried one that worked): undoing again would reverse it twice.
+    static func hasReversal(_ record: ActionRecord, in records: [ActionRecord]) -> Bool {
+        guard record.undo != nil else { return false }
+        // The queue links a reversal to what it undoes (`undoes`, DashKit 2.7).
+        return records.contains { $0.undoes == record.id && $0.status != .failed }
     }
 
     private var groupedCatalog: [(integration: String, executors: [ActionExecutor])] {

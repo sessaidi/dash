@@ -146,4 +146,21 @@ struct ActionsQueueTests {
         #expect(try HookEngine.parseInput(#"{"rows": "{{rows}}"}"#, ["rows": "a: 1\nb: \"2\""]) == ["rows": "a: 1\nb: \"2\""])
         host.context.delete(hook)
     }
+
+    @Test func undoHidesOnlyWhileAReversalStands() {
+        var original = ActionRecord(action: "acme.issue.assign", input: ["key": "KAN-1"], target: "KAN-1", summary: "Assign KAN-1",
+                                    requester: .user, cause: nil, effect: .remoteWrite, risk: .low, status: .done, maxAttempts: 1)
+        original.finishedAt = .now
+        original.undo = ActionUndo(action: "acme.issue.unassign", input: ["key": "KAN-1"])
+        var reversal = ActionRecord(action: "acme.issue.unassign", input: ["key": "KAN-1"], target: "KAN-1", summary: "Unassign KAN-1",
+                                    requester: .user, cause: "Undo of Assign KAN-1", effect: .remoteWrite, risk: .low, status: .failed,
+                                    maxAttempts: 1, createdAt: .now.addingTimeInterval(1))
+        reversal.undoes = original.id
+        // A failed reversal leaves the original undoable; a retried one that worked doesn't.
+        #expect(!ActionsView.hasReversal(original, in: [original, reversal]))
+        reversal.status = .done
+        #expect(ActionsView.hasReversal(original, in: [original, reversal]))
+        reversal.status = .running
+        #expect(ActionsView.hasReversal(original, in: [original, reversal]))
+    }
 }
