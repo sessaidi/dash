@@ -216,4 +216,17 @@ struct NotesFixesTests {
         let card = try #require(store.note(titled: "Card"))
         #expect(store.row(card).value("tags") == .list(["web", "infra"]))
     }
+
+    @Test func pickingTheFolderANoteIsInDoesNotMoveIt() throws {
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        let parent = try store.create(title: "Plan", markdown: "", folder: "Projects")
+        let child = try store.createChild(of: parent, title: "Step", markdown: "")
+        let model = NoteCollectionModel(store: store, collection: .all)
+        model.set("folder", .text("Projects"), on: child)
+        #expect(store.note(titled: "Step")?.folder == "Projects/Plan")
+        // Another folder still moves it.
+        model.set("folder", .text("Archive"), on: child)
+        #expect(store.note(titled: "Step")?.folder == "Archive")
+    }
 }

@@ -136,6 +136,10 @@ final class NoteCollectionModel {
     /// Sets a property on a note (a board move, a cell edit) and refreshes the rows. Folder moves
     /// the file (with its sub-notes) to that top-level folder; created and edited can't be set.
     func set(_ key: String, _ value: NoteFrontMatter.Value?, on note: NoteFile) {
+        // The folder it's already in: moving would take a sub-note out of its parent.
+        if key == NotePropertyDefinition.folder.key, (value?.text ?? "") == (note.folder.split(separator: "/").first.map(String.init) ?? "") {
+            return
+        }
         do {
             switch key {
             case NotePropertyDefinition.folder.key: try store.move(note, toFolder: value?.text ?? "", at: Int.max)

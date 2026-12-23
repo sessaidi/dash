@@ -171,7 +171,8 @@ struct NoteEditableValue: View {
             shown
         } else if definition.type == .select, !definition.options.isEmpty {
             Menu {
-                ForEach(definition.options, id: \.self) { option in Button(option) { set(.text(option)) } }
+                // Picking the value it already has does nothing (for Folder, it would take a sub-note out of its parent).
+                ForEach(definition.options, id: \.self) { option in Button(option) { if value?.text != option { set(.text(option)) } } }
                 Divider()
                 Button(definition.key == NotePropertyDefinition.folder.key ? "Top Level" : "Clear") { set(nil) }
             } label: { shown }
