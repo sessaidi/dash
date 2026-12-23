@@ -28,7 +28,7 @@ extension KnowledgeExtension {
         [
             DashiiTool(
                 name: "knowledge_changes",
-                description: "What a change touches: the working tree's diff against a base (default HEAD, or a branch like main) mapped to the symbols it edits, whether each one's signature or only its body changed, their callers, the flows they're part of and the tests covering them. Use before reviewing or committing.",
+                description: "What a change touches: the working tree's diff against a base (default HEAD, or a branch like main) mapped to the symbols it edits, whether each one was added, removed or moved to another file (deleted files too), or its signature or only its body changed, their callers, the flows they're part of and the tests covering them. Use before reviewing or committing.",
                 properties: ["repository": JSONSchema.string("A local checkout (name or path)."), "base": JSONSchema.string("Commit or branch to compare with (default HEAD).")],
                 required: ["repository"]
             ) { [weak self] input in
@@ -177,6 +177,58 @@ extension KnowledgeExtension {
 
     // MARK: Changes
 
+    /// A file of a diff: its path before and after (nil when it's new or deleted) and the lines edited.
+    struct FileDiff: Equatable {
+        var old: String?
+        var new: String?
+        /// Lines written, in the file as it is now.
+        var written: [ClosedRange<Int>] = []
+        /// Lines after which only a removal happened, in the file as it is now (0: before the first).
+        var cuts: [Int] = []
+
+        /// Whether an edit falls in these lines. A removal does when it's between two of them:
+        /// what went right after a function's last line wasn't part of it.
+        func touches(_ lines: ClosedRange<Int>) -> Bool {
+            written.contains { $0.overlaps(lines) } || cuts.contains { $0 >= lines.lowerBound && $0 < lines.upperBound }
+        }
+    }
+
+    /// Reads `git diff -U0` (prefixes a/ and b/).
+    nonisolated static func parseDiff(_ diff: String) -> [FileDiff] {
+        var files: [FileDiff] = []
+        var old: String?
+        // Lines left in the hunk: one of them can look like a header ("--- a/x" is the SQL comment "-- a/x" removed).
+        var pending = 0
+        // By byte: "\r\n" is one Character, which a split at "\n" would miss.
+        for bytes in diff.utf8.split(separator: UInt8(ascii: "\n")) {
+            let line = String(decoding: bytes, as: UTF8.self)
+            if pending > 0 {
+                if line.hasPrefix("+") || line.hasPrefix("-") { pending -= 1 }
+                continue
+            }
+            // A name with spaces ends with a tab.
+            func path(_ prefix: String) -> String? {
+                line.hasPrefix(prefix) ? String(line.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "\t")) : nil
+            }
+            if line.hasPrefix("--- ") { old = path("--- a/"); continue }
+            if line.hasPrefix("+++ ") { files.append(FileDiff(old: old, new: path("+++ b/"))); continue }
+            guard line.hasPrefix("@@"), !files.isEmpty else { continue }
+            // "@@ -6,3 +5,0 @@": where, and how many lines (1 when left out), before and after.
+            func side(_ sign: String) -> (start: Int, count: Int) {
+                let parts = line.split(separator: " ").first { $0.hasPrefix(sign) }?.dropFirst().split(separator: ",") ?? []
+                return (parts.first.flatMap { Int($0) } ?? 0, parts.count > 1 ? Int(parts[1]) ?? 1 : 1)
+            }
+            let removed = side("-"), added = side("+")
+            pending = removed.count + added.count
+            if added.count > 0 {
+                files[files.count - 1].written.append(added.start...(added.start + added.count - 1))
+            } else {
+                files[files.count - 1].cuts.append(added.start)
+            }
+        }
+        return files
+    }
+
     func changes(repo: (id: String, path: String), base: String, store: KnowledgeStore) async throws -> JSONValue {
         let root = URL(fileURLWithPath: repo.path)
         guard Self.remote(at: repo.path) == nil else { throw ToolError("\(repo.path) is read through an integration, without a checkout: there's no local diff.") }
@@ -185,51 +237,79 @@ extension KnowledgeExtension {
         // change the output read below: each is set here.
         guard let diff = CodeIndexer.git(root, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
                                                 "-U0", "--no-color", safeBase]) else { throw ToolError("git diff \(safeBase) failed in \(repo.path).") }
-        var ranges: [String: [ClosedRange<Int>]] = [:]
-        var current: String?
-        for line in diff.split(separator: "\n") {
-            // A name with spaces ends with a tab.
-            if line.hasPrefix("+++ ") { current = line.hasPrefix("+++ b/") ? String(line.dropFirst(6)).trimmingCharacters(in: CharacterSet(charactersIn: "\t")) : nil; continue }
-            guard line.hasPrefix("@@"), let current, let plus = line.split(separator: " ").first(where: { $0.hasPrefix("+") }) else { continue }
-            let parts = plus.dropFirst().split(separator: ",")
-            let start = Int(parts[0]) ?? 0, count = parts.count > 1 ? Int(parts[1]) ?? 1 : 1
-            ranges[current, default: []].append(start...max(start, start + max(count, 1) - 1))
-        }
-        var files: [JSONValue] = []
+        let edits = Self.parseDiff(diff).filter { $0.old != nil || $0.new != nil }.sorted { ($0.new ?? $0.old ?? "") < ($1.new ?? $1.old ?? "") }
+        func qualified(_ symbol: ParsedFile.Symbol) -> String { symbol.container.isEmpty ? symbol.name : "\(symbol.container).\(symbol.name)" }
+        var changed: [(file: [String: JSONValue], symbols: [[String: JSONValue]])] = []
         var totalSymbols = 0
-        for (path, edits) in ranges.sorted(by: { $0.key < $1.key }) {
-            let symbols = try await store.symbols(repo: repo.id, path: path)
-            let touched = symbols.filter { symbol in edits.contains { $0.overlaps(symbol.line...max(symbol.line, symbol.endLine)) } }
-            // Signatures before the change, to tell an API change from a body change.
-            var before: [String: String] = [:]
-            if let language = CodeParser.language(of: path), let old = CodeIndexer.git(root, ["show", "\(safeBase):\(path)"]) {
-                for symbol in CodeParser.parse(old, language: language).symbols {
-                    before[symbol.container.isEmpty ? symbol.name : "\(symbol.container).\(symbol.name)"] = symbol.signature
+        for edit in edits {
+            guard let path = edit.new ?? edit.old else { continue }
+            // The file as it is now and as it was, not as it was last indexed: lines and signatures are exact.
+            var now: [ParsedFile.Symbol] = [], before: [String: [ParsedFile.Symbol]] = [:]
+            if let language = CodeParser.language(of: path) {
+                if let new = edit.new, let text = try? String(contentsOf: root.appending(path: new), encoding: .utf8) {
+                    now = CodeParser.parse(text, language: language).symbols
+                }
+                if let old = edit.old, let text = CodeIndexer.git(root, ["show", "\(safeBase):\(old)"]) {
+                    before = Dictionary(grouping: CodeParser.parse(text, language: language).symbols, by: qualified)
                 }
             }
-            var entries: [JSONValue] = []
-            for symbol in touched.prefix(40) {
-                let callers = try await store.trace(symbol.id, kinds: ["calls"], reverse: true, depth: 2, minWeight: 0.5)
-                let flows = try await store.neighbors(symbol.id, kinds: ["step"], limit: 20).filter(\.incoming).map { JSONValue.string($0.node.name) }
-                let change = before[symbol.qualified] == nil ? "added" : before[symbol.qualified] == symbol.signature ? "body" : "signature"
-                entries.append(["id": .string(symbol.id), "symbol": .string(symbol.qualified), "lines": .string("\(symbol.line)-\(symbol.endLine)"),
+            // The graph's ids: of two symbols with one name, the closest by line.
+            var indexed: [String: [KnowledgeNode]] = [:]
+            for source in Set([edit.old, edit.new].compactMap { $0 }) {
+                for node in try await store.symbols(repo: repo.id, path: source) { indexed[node.qualified, default: []].append(node) }
+            }
+            func id(_ symbol: ParsedFile.Symbol, in file: String) -> String {
+                indexed[qualified(symbol)]?.min { abs($0.line - symbol.line) < abs($1.line - symbol.line) }?.id
+                    ?? "sym:\(repo.path)/\(file)#\(qualified(symbol))"
+            }
+            let touched = now.filter { edit.touches($0.line...max($0.line, $0.endLine)) }
+            let kept = Set(now.map(qualified))
+            let removed = before.filter { !kept.contains($0.key) }.compactMap(\.value.first).sorted { $0.line < $1.line }
+            var entries: [[String: JSONValue]] = []
+            // What went first: it's what breaks callers.
+            for (symbol, isRemoved) in removed.map({ ($0, true) }) + touched.map({ ($0, false) }) {
+                guard entries.count < 40 else { break }
+                let id = id(symbol, in: (isRemoved ? edit.old : edit.new) ?? path)
+                var callers = try await store.trace(id, kinds: ["calls"], reverse: true, depth: 2, minWeight: 0.5).map(\.node)
+                // Already gone from the graph: who still calls its name, when nothing else has it.
+                if isRemoved && callers.isEmpty { callers = try await store.danglingCallers(repo: repo.id, name: symbol.name) }
+                let flows = try await store.neighbors(id, kinds: ["step"], limit: 20).filter(\.incoming).map { JSONValue.string($0.node.name) }
+                let earlier = before[qualified(symbol)] ?? []
+                let change = isRemoved ? "removed" : earlier.isEmpty ? "added" : earlier.contains { $0.signature == symbol.signature } ? "body" : "signature"
+                entries.append(["id": .string(id), "symbol": .string(qualified(symbol)), "lines": .string("\(symbol.line)-\(symbol.endLine)"),
                                 "change": .string(change), "callers": .number(Double(callers.count)),
-                                "caller_files": .array(Array(Set(callers.map(\.node.path))).sorted().prefix(10).map { .string($0) }),
+                                "caller_files": .array(Array(Set(callers.map(\.path))).sorted().prefix(10).map { .string($0) }),
                                 "flows": .array(flows)])
             }
-            totalSymbols += touched.count
-            let tests = try await store.neighbors("file:\(repo.path)/\(path)", kinds: ["tests"], limit: 20).filter(\.incoming).map { JSONValue.string($0.node.path) }
-            files.append(["file": .string(path), "symbols": .array(entries), "tests": .array(tests)])
+            totalSymbols += removed.count + touched.count
+            var tests = Set<String>()
+            for source in Set([edit.old, edit.new].compactMap { $0 }) {
+                tests.formUnion(try await store.neighbors("file:\(repo.path)/\(source)", kinds: ["tests"], limit: 20).filter(\.incoming).map(\.node.path))
+            }
+            var file: [String: JSONValue] = ["file": .string(path), "tests": .array(tests.sorted().map { .string($0) })]
+            if edit.new == nil { file["deleted"] = true }
+            if let old = edit.old, let new = edit.new, old != new { file["renamed_from"] = .string(old) }
+            changed.append((file, entries))
+        }
+        // Gone from one file and new in another of the diff: moved, so nothing is missing.
+        let added = Set(changed.flatMap(\.symbols).filter { $0["change"] == "added" }.compactMap { $0["symbol"]?.string })
+        let files: [JSONValue] = changed.map { file, symbols in
+            .object(file.merging(["symbols": .array(symbols.map { symbol in
+                symbol["change"] == "removed" && added.contains(symbol["symbol"]?.string ?? "") ? .object(symbol.merging(["change": "moved"]) { $1 }) : .object(symbol)
+            })]) { $1 })
         }
         let symbols: [JSONValue] = files.flatMap { $0["symbols"]?.array ?? [] }
-        let risky: [JSONValue] = symbols.filter { $0["change"] == "signature" && ($0["callers"]?.double ?? 0) > 0 }.map { $0["symbol"] ?? JSONValue.null }
+        func called(_ change: String) -> JSONValue {
+            .array(symbols.filter { $0["change"]?.string == change && ($0["callers"]?.double ?? 0) > 0 }.map { $0["symbol"] ?? JSONValue.null })
+        }
         var result: [String: JSONValue] = [:]
         result["base"] = .string(safeBase)
-        result["files_changed"] = .number(Double(ranges.count))
+        result["files_changed"] = .number(Double(edits.count))
         result["symbols_touched"] = .number(Double(totalSymbols))
-        result["signature_changes_with_callers"] = .array(risky)
+        result["signature_changes_with_callers"] = called("signature")
+        result["removed_with_callers"] = called("removed")
         result["files"] = .array(files)
-        result["note"] = "Edits outside any symbol (imports, config) are listed per file without symbols. Re-index after big changes for exact lines."
+        result["note"] = "Edits outside any symbol (imports, config) are listed per file without symbols. A removed symbol's lines are those it had. Callers are as last indexed."
         return .object(result)
     }
 

@@ -66,4 +66,68 @@ struct KnowledgeCoreFixesTests {
             #expect(impact["importers"]?.array?.compactMap { $0["path"]?.string } == ["api/api.go"])
         }
     }
+
+    // MARK: Changes
+
+    @Test func removedFunctionsAndFilesAreReported() async throws {
+        let root = try makeRoot([
+            "go.mod": "module example.com/app\n",
+            "a.go": "package app\n\nfunc Keep() int {\n\treturn 1\n}\nfunc Gone() int {\n\treturn 2\n}\n",
+            "b.go": "package app\n\nfunc Other() int {\n\treturn 3\n}\n",
+            "c.go": "package app\n\nfunc Use() int {\n\treturn Gone() + Other()\n}\n",
+            "d.go": "package app\n\nfunc Moving() int {\n\treturn 4\n}\n\nfunc Stays() {}\n",
+        ], commit: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let knowledge = makeKnowledge()
+        let store = try #require(knowledge.store)
+        knowledge.repositories = [root.path]
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        try write("package app\n\nfunc Keep() int {\n\treturn 1\n}\n", to: "a.go", in: root)
+        try FileManager.default.removeItem(at: root.appending(path: "b.go"))
+        try write("package app\n\nfunc Use() int {\n\treturn Gone() + Other()\n}\n\nfunc Moving() int {\n\treturn 4\n}\n", to: "c.go", in: root)
+        try write("package app\n\nfunc Stays() {}\n", to: "d.go", in: root)
+
+        // Before the graph saw the change, and after it dropped what went.
+        for indexed in [false, true] {
+            if indexed {
+                _ = CodeIndexer.git(root, ["add", "-A"])
+                _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+            }
+            let changes = try await tool("knowledge_changes", knowledge).run(["repository": .string(root.path)])
+            func symbols(_ file: String) -> [String: String] {
+                let entry = changes["files"]?.array?.first { $0["file"]?.string == file }
+                return Dictionary((entry?["symbols"]?.array ?? []).map { ($0["symbol"]?.string ?? "", $0["change"]?.string ?? "") }, uniquingKeysWith: { a, _ in a })
+            }
+            #expect(changes["files_changed"] == 4)
+            #expect(symbols("a.go") == ["Gone": "removed"])
+            #expect(symbols("b.go") == ["Other": "removed"])
+            #expect(symbols("c.go") == ["Moving": "added"])
+            #expect(symbols("d.go") == ["Moving": "moved"])
+            #expect(changes["files"]?.array?.first { $0["file"] == "b.go" }?["deleted"] == true)
+            #expect(changes["removed_with_callers"]?.array?.compactMap(\.string) == ["Gone", "Other"], "indexed: \(indexed)")
+        }
+    }
+
+    @Test func aSignatureChangeIsSeenBeforeTheNextIndex() async throws {
+        let root = try makeRoot(["go.mod": "module example.com/app\n", "a.go": "package app\n\nfunc A() {}\n\nfunc B(x int) {\n\tA()\n}\n"], commit: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let knowledge = makeKnowledge()
+        knowledge.repositories = [root.path]
+        _ = try await KnowledgeExtension.index(root.path, store: try #require(knowledge.store), history: false)
+        try write("package app\n\n// One\n// Two\n// Three\n\nfunc A() {}\n\nfunc B(x string) {\n\tA()\n}\n", to: "a.go", in: root)
+        let changes = try await tool("knowledge_changes", knowledge).run(["repository": .string(root.path)])
+        let symbols = changes["files"]?[0]?["symbols"]?.array ?? []
+        #expect(symbols.map { $0["symbol"]?.string } == ["B"] && symbols.first?["change"] == "signature")
+    }
+
+    @Test func diffsAreReadByHunk() {
+        let diff = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -2 +2 @@\n--- a/old comment\r\n+++ b/new comment\r\n@@ -9,2 +8,0 @@ x\n-a\n-b\n"
+            + "diff --git a/gone.go b/gone.go\n--- a/gone.go\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n"
+        #expect(KnowledgeExtension.parseDiff(diff) == [
+            .init(old: "q.sql", new: "q.sql", written: [2...2], cuts: [8]),
+            .init(old: "gone.go", new: nil, written: [], cuts: [0]),
+        ])
+        let cut = KnowledgeExtension.FileDiff(old: "a", new: "a", cuts: [5])
+        #expect(!cut.touches(3...5) && cut.touches(3...6) && cut.touches(5...8) && !cut.touches(6...8))
+    }
 }

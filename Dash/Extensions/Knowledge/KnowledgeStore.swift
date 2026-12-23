@@ -426,6 +426,12 @@ actor KnowledgeStore {
         return result
     }
 
+    /// Symbols that call a name no symbol of the repository has any more.
+    func danglingCallers(repo: String, name: String) throws -> [KnowledgeNode] {
+        guard try strings("SELECT 1 FROM nodes WHERE name = ?1 AND repo = ?2 AND kind = 'symbol' LIMIT 1", [name, repo]).isEmpty else { return [] }
+        return try nodes(ids: symbolCalls(repo: repo, calling: [name]).keys.sorted())
+    }
+
     /// The small number standing for a repository in `calls` (made the first time with `create`).
     func repoKey(_ repo: String, create: Bool) throws -> Int64? {
         if create { try run("INSERT OR IGNORE INTO repo_keys(repo) VALUES (?1)", [repo]) }
