@@ -141,7 +141,25 @@ struct SQLDatabaseTests {
         #expect(throws: DatabaseError.self) { try db.migrate([Self.second, Self.first]) }
     }
 
-    // MARK: Readers
+    // MARK: Copies and readers
+
+    @Test func aCopyHoldsWhatWasWrittenAndIsPrivate() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = try SQLDatabase(url: folder.appending(path: "t.sqlite"))
+        try db.migrate([Self.first])
+        try db.run("INSERT INTO notes(title) VALUES ('one')")
+        let copyURL = folder.appending(path: "copies/t.sqlite")
+        try db.copy(to: copyURL)
+        try db.run("INSERT INTO notes(title) VALUES ('two')")
+        let copy = try SQLDatabase(url: copyURL, readOnly: true)
+        #expect(try copy.count("notes") == 1)
+        #expect(try copy.version == 1)
+        let permissions = try FileManager.default.attributesOfItem(atPath: copyURL.path(percentEncoded: false))[.posixPermissions] as? Int
+        #expect(permissions == 0o600)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "copies").path(percentEncoded: false)) == ["t.sqlite"])
+        #expect(throws: SQLError.self) { try copy.run("DELETE FROM notes") }
+    }
 
     @Test func aRestrictedReaderSeesOnlyWhatIsShared() throws {
         let folder = try temporaryFolder()
