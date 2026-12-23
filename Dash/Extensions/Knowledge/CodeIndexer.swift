@@ -498,16 +498,15 @@ struct CodeIndexer: Sendable {
         }
         // Relative paths: Markdown links, Terraform module sources, Makefile includes.
         if ["markdown", "terraform", "makefile"].contains(language), !name.hasPrefix("/"), !name.contains("://") {
-            let joined = ((directory as NSString).appendingPathComponent(name.removingPercentEncoding ?? name) as NSString).standardizingPath
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let joined = SourceScan.join(directory, name.removingPercentEncoding ?? name) else { return nil }
             if files.contains(joined) { return fileID(joined) }
             if files.contains(where: { $0.hasPrefix(joined + "/") }) { return directoryID(joined) }
             return nil
         }
         if ["typescript", "javascript", "vue"].contains(language), name.hasPrefix(".") {
-            let joined = ((directory as NSString).appendingPathComponent(name) as NSString).standardizingPath
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let candidates = [joined] + ["ts", "tsx", "js", "jsx", "mjs", "vue"].flatMap { [joined + "." + $0, joined + "/index." + $0] }
+            guard let joined = SourceScan.join(directory, name) else { return nil }
+            let index = joined.isEmpty ? "index." : joined + "/index."
+            let candidates = [joined] + ["ts", "tsx", "js", "jsx", "mjs", "vue"].flatMap { [joined + "." + $0, index + $0] }
             let known = Set(files)
             if let match = candidates.first(where: known.contains) { return fileID(match) }
         }

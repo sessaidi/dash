@@ -176,4 +176,15 @@ struct KnowledgeCoreFixesTests {
         _ = try await KnowledgeExtension.index(moved.path, store: store, history: false)
         #expect(try await store.neighbors("endpoint:GET /users", kinds: ["handled_by"]).map(\.node.id) == ["sym:\(moved.path)/app.py#users"])
     }
+
+    @Test func importsThroughAParentFolderResolve() async throws {
+        let root = try makeRoot(["web/app.ts": "import { a } from '../lib/a'\nimport { b } from '..'\nimport { c } from '../../outside'\n", "lib/a.ts": "export const a = 1\n",
+                                 "index.ts": "export const b = 1\n", "docs/guide.md": "# Guide\n\nSee [the code](../lib/a.ts) and [all of it](../lib).\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        let imports = try await store.importTargets(repo: "repo:" + root.path)
+        #expect(imports["file:\(root.path)/web/app.ts"] == ["file:\(root.path)/lib/a.ts", "file:\(root.path)/index.ts", "pkg:typescript:../../outside"])
+        #expect(imports["file:\(root.path)/docs/guide.md"] == ["file:\(root.path)/lib/a.ts", "dir:\(root.path)/lib"])
+    }
 }
