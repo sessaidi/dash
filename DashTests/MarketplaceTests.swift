@@ -76,6 +76,39 @@ struct MarketplaceTests {
         }
     }
 
+    @Test func openingTheMarketplaceFindsVersionsPublishedSince() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "registry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func publish(_ version: String) throws {
+            let index = #"{"format": 2, "name": "Test", "extensions": [{"id": "acme", "name": "Acme", "kind": "integration", "version": "\#(version)"}]}"#
+            try Data(index.utf8).write(to: folder.appending(path: "registry.json"))
+        }
+        let marketplace = MarketplaceFeature()
+        let saved = marketplace.registriesText
+        defer { marketplace.registriesText = saved }
+        marketplace.registriesText = folder.path(percentEncoded: false)
+        func offered() -> String? { marketplace.catalogs.values.first?.index.extensions.first?.version }
+
+        try publish("1.0.0")
+        await marketplace.refreshIfStale()
+        #expect(offered() == "1.0.0")
+        try publish("1.1.0")
+        // Shown again at once: the list was just read.
+        await marketplace.refreshIfStale()
+        #expect(offered() == "1.0.0")
+        await marketplace.refreshIfStale(now: .now.addingTimeInterval(120))
+        #expect(offered() == "1.1.0")
+
+        // A source that can't be read is tried again right away, and keeps what it offered.
+        try Data("not json".utf8).write(to: folder.appending(path: "registry.json"))
+        await marketplace.refresh()
+        #expect(offered() == "1.1.0" && !marketplace.errors.isEmpty)
+        try publish("1.2.0")
+        await marketplace.refreshIfStale()
+        #expect(offered() == "1.2.0" && marketplace.errors.isEmpty)
+    }
+
     @Test func unpacksAZippedPluginAndReadsItsID() throws {
         // A minimal bundle: Info.plist with the plugin keys and an "executable".
         let work = FileManager.default.temporaryDirectory.appending(path: "dash-plugin-test-\(UUID())")

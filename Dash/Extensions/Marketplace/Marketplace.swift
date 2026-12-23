@@ -80,6 +80,8 @@ final class MarketplaceFeature: DashExtension {
     func setCatalog(_ index: RegistryIndex, label: String) { catalogs[label] = (index, "test") }
     private(set) var errors: [String: String] = [:]
     private(set) var isLoading = false
+    /// When every source was last read.
+    @ObservationIgnored private var refreshedAt: Date?
     /// A loaded plugin was updated or removed: that takes effect after a relaunch.
     private(set) var needsRelaunch = false
 
@@ -261,6 +263,16 @@ final class MarketplaceFeature: DashExtension {
             }
         }
         for label in catalogs.keys where !registries.map(\.label).contains(label) { catalogs[label] = nil }
+        // One that couldn't be read is tried again the next time.
+        refreshedAt = registries.allSatisfy { errors[$0.label] == nil } ? .now : nil
+    }
+
+    /// Reads the sources again unless that was done within the last minute. The Marketplace asks
+    /// when it's shown: Dash can run for days, and an old list would offer, and install, old versions.
+    func refreshIfStale(now: Date = .now) async {
+        if isLoading { return }
+        if let refreshedAt, now.timeIntervalSince(refreshedAt) < 60 { return }
+        await refresh()
     }
 
     // MARK: Install state
@@ -583,6 +595,8 @@ private struct MarketplaceView: View {
             plugins(grouped, all: all)
             sources
         }
+        // Not `.task`: leaving the page would cancel it halfway and show that as an error.
+        .onAppear { if !DashDefaults.isTesting { Task { await marketplace.refreshIfStale() } } }
         .sheet(item: $adding) { kind in AddRegistrySheet(kind: kind) { marketplace.add($0) } }
         .sheet(item: $needs) { pending in DependenciesSheet(marketplace: marketplace, entry: pending.entry, registry: pending.registry) }
         .sheet(item: $details) { pending in
