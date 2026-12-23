@@ -582,7 +582,7 @@ enum SourceScan {
                 if let match = declaration.firstMatch(in: line, range: range) {
                     let name = (line as NSString).substring(with: match.range(at: 1))
                     let expression = (line as NSString).substring(with: match.range(at: 2))
-                    if expression.contains("\"") || expression.contains("`") || expression.range(of: #"^[A-Za-z_][\w.]*(\s*\+\s*[\w."` ]+)*$"#, options: .regularExpression) != nil {
+                    if expression.contains("\"") || expression.contains("`") || expression.range(of: #"^[A-Za-z_][\w.]*(?:\s*\+\s*[\w.]+)*$"#, options: .regularExpression) != nil {
                         if result[name] == nil { result[name] = expression }
                     }
                 }

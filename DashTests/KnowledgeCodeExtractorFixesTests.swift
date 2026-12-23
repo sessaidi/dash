@@ -82,4 +82,14 @@ struct KnowledgeCodeExtractorFixesTests {
             """, "javascript")
         #expect(common == ["getUser": ["json", "find"], "remove": ["drop"], "Store": [], "Store.load": ["fetchAll"]])
     }
+
+    // MARK: Comments and literals
+
+    @Test func readsGoConstantSumsQuickly() {
+        let sum = (0..<40).map { "field\($0)" }.joined(separator: " + ")
+        let clock = ContinuousClock()
+        var constants: [String: String] = [:]
+        #expect(clock.measure { constants = SourceScan.goConstants("package a\n\nconst size = field0 + field1 + field2 + field3 + field4 + field5 + field6 + field7 + 2*n\nconst all = \(sum)\n") } < .milliseconds(200))
+        #expect(constants == ["all": sum])
+    }
 }
