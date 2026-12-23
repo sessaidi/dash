@@ -220,12 +220,16 @@ extension KnowledgeStore {
         return result
     }
 
-    /// (dependent, dependency) repositories: one depends on a package a manifest of the other declares.
+    /// (dependent, dependency) repositories: one depends on a package a manifest of the other
+    /// declares. An npm package is one package, whether its id says typescript or javascript (which
+    /// depends on the tsconfig.json of the folder naming it).
     func repositoryDependencies() throws -> [(src: String, dst: String)] {
         try pairs("""
             SELECT DISTINCT CASE WHEN a.kind = 'repo' THEN a.id ELSE a.repo END, f.repo
             FROM edges d JOIN nodes a ON a.id = d.src
-            JOIN edges def ON def.src = d.dst AND def.kind = 'defined_in'
+            JOIN edges def ON def.src IN (d.dst, CASE substr(d.dst, 1, 15)
+              WHEN 'pkg:javascript:' THEN 'pkg:typescript:' || substr(d.dst, 16)
+              WHEN 'pkg:typescript:' THEN 'pkg:javascript:' || substr(d.dst, 16) END) AND def.kind = 'defined_in'
             JOIN nodes f ON f.id = def.dst
             WHERE d.kind = 'depends_on' AND d.dst >= 'pkg:' AND d.dst < 'pkg;' AND f.repo != ''
             """, []).filter { $0.src != $0.dst && !$0.src.isEmpty }

@@ -304,4 +304,17 @@ struct KnowledgeInfraExtractorFixesTests {
         #expect(try await targets(smoke.id, "about", store: store) == [billing])
         #expect(try await store.node(CIExtractor.id(repo: repo, workflow: "main", job: "notify"))?.signature == "CircleCI job notify in main · needs deploy")
     }
+
+    // MARK: Dependencies
+
+    @Test func joinsNPMPackagesAcrossJavaScriptAndTypeScript() async throws {
+        let library = try makeFixtureRepo(["package.json": #"{"name": "@acme/ui"}"#, "tsconfig.json": "{}", "index.ts": "export const a = 1\n"])
+        let app = try makeFixtureRepo(["package.json": #"{"name": "@acme/app", "dependencies": {"@acme/ui": "^1.0.0"}}"#, "index.js": "import '@acme/ui'\n"])
+        let admin = try makeFixtureRepo(["package.json": #"{"name": "admin", "dependencies": {"@acme/app": "^1.0.0"}}"#, "tsconfig.json": "{}"])
+        defer { for url in [library, app, admin] { try? FileManager.default.removeItem(at: url) } }
+        let store = try KnowledgeStore(url: nil)
+        for root in [library, app, admin] { _ = try await index(root, store: store) }
+        let pairs = try await store.repositoryDependencies().map { "\($0.src) \($0.dst)" }
+        #expect(Set(pairs) == ["repo:\(app.path) repo:\(library.path)", "repo:\(admin.path) repo:\(app.path)"] && pairs.count == 2)
+    }
 }
