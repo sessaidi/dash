@@ -125,6 +125,33 @@ struct VersionControlTests {
         #expect(diff.string?.isEmpty == false)
     }
 
+    @Test func ownerSlashNameOnlyResolvesToThatRepository() async throws {
+        let root = temp()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let other = root.appending(path: "work/api"), mine = root.appending(path: "acme/api")
+        func resolve(_ text: String) async throws -> String {
+            try await VCSRepository.resolve(text, host: nil, roots: [root]).resolvingSymlinksInPath().path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        func path(_ url: URL) -> String { url.resolvingSymlinksInPath().path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try await git(["init", "-q"], in: other)
+        try await git(["remote", "add", "origin", "git@github.com:other/api.git"], in: other)
+        // Only the other owner's checkout: "acme/api" must not land in it.
+        await #expect(throws: ToolError.self) { try await VCSRepository.resolve("acme/api", host: nil, roots: [root]) }
+        #expect(try await resolve("other/api") == path(other))
+        #expect(try await resolve("api") == path(other))
+        // A checkout without a matching origin counts when its path ends with owner/name.
+        try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+        try await git(["init", "-q"], in: mine)
+        #expect(try await resolve("acme/api") == path(mine))
+        #expect(try await resolve("other/api") == path(other))
+        await #expect(throws: ToolError.self) { try await VCSRepository.resolve("api", host: nil, roots: [root]) }
+        // Origins in every usual form; a longer owner that merely ends the same way doesn't match.
+        try await git(["remote", "set-url", "origin", "https://gitlab.example.com/platform/tools/api.git/"], in: other)
+        #expect(VCSRepository.isCheckout(other, of: "platform/tools/api") && VCSRepository.isCheckout(other, of: "tools/api"))
+        #expect(!VCSRepository.isCheckout(other, of: "ols/api"))
+    }
+
     @Test func messagesKeepTheUserAsSoleAuthor() {
         let message = """
             feat: add retries to the client

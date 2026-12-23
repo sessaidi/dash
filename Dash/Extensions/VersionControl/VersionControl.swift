@@ -164,7 +164,7 @@ enum VCSArgument {
 /// Turns what the user or Claude names ("dash", "~/code/acme/api", "acme/api") into a checkout.
 @MainActor
 enum VCSRepository {
-    static func resolve(_ text: String?, host: (any ExtensionContext)?) async throws -> URL {
+    static func resolve(_ text: String?, host: (any ExtensionContext)?, roots: [URL] = KnowledgeExtension.searchRoots) async throws -> URL {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             throw ToolError("Say which repository (a path or its folder name).")
         }
@@ -179,17 +179,40 @@ enum VCSRepository {
             throw ToolError("\(expanded) isn't inside a git or jj repository.")
         }
         let name = text.split(separator: "/").last.map(String.init) ?? text
+        // "owner/name": only a checkout of that repository will do, never another owner's "name".
+        let slug = text.contains("/") ? text.trimmingCharacters(in: CharacterSet(charactersIn: "/")) : nil
         let known = (host?.extensions.compactMap { $0 as? KnowledgeExtension }.first?.repositories ?? []).map { URL(fileURLWithPath: $0) }
-        if let match = known.first(where: { $0.lastPathComponent.lowercased() == name.lowercased() }) { return match }
-        let roots = KnowledgeExtension.searchRoots
+            .filter { $0.lastPathComponent.lowercased() == name.lowercased() }
+        if let match = known.first(where: { checkout in slug.map { isCheckout(checkout, of: $0) } ?? true }) { return match }
         let found = await Task.detached { KnowledgeExtension.findCheckouts(matching: name, roots: roots) }.value
             .filter { $0.lastPathComponent.lowercased() == name.lowercased() }
+        if let slug {
+            if let match = found.first(where: { isCheckout($0, of: slug) }) { return match }
+            if !found.isEmpty || !known.isEmpty {
+                throw ToolError("No checkout of \(slug): \((known + found).map(\.path).joined(separator: ", ")) \(known.count + found.count == 1 ? "is" : "are") another repository. Give the path.")
+            }
+        }
         if found.count == 1 { return found[0] }
         if found.count > 1 {
-            if text.contains("/"), let match = found.first(where: { (KnowledgeExtension.originURL($0) ?? "").lowercased().contains(text.lowercased()) }) { return match }
             throw ToolError("Several checkouts are named \(name): \(found.map(\.path).joined(separator: ", ")). Give the path.")
         }
         throw ToolError("No checkout named \(name). Give its path (knowledge_find_repos lists checkouts).")
+    }
+
+    /// Whether `checkout` is the repository `slug` ("owner/name", or "group/sub/name" on GitLab):
+    /// its origin URL ends with the slug (https://host/owner/name(.git), git@host:owner/name.git),
+    /// or, without an origin that says so, its folder path ends with it (~/code/owner/name).
+    nonisolated static func isCheckout(_ checkout: URL, of slug: String) -> Bool {
+        let wanted = slug.lowercased()
+        if let origin = KnowledgeExtension.originURL(checkout)?.lowercased() {
+            var trimmed = origin
+            while trimmed.hasSuffix("/") { trimmed.removeLast() }
+            if trimmed.hasSuffix(".git") { trimmed.removeLast(4) }
+            if trimmed == wanted || trimmed.hasSuffix("/" + wanted) || trimmed.hasSuffix(":" + wanted) { return true }
+        }
+        var path = checkout.standardizedFileURL.path.lowercased()
+        while path.hasSuffix("/") { path.removeLast() }
+        return path.hasSuffix("/" + wanted)
     }
 }
 
