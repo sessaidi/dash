@@ -395,6 +395,14 @@ final class NotesStore {
         return notes.filter { $0.title.localizedCaseInsensitiveContains(query) || read($0).localizedCaseInsensitiveContains(query) }
     }
 
+    /// Where a note is now: the same file, else the only note with its title (it was moved).
+    /// Nil when it's gone or its title is ambiguous.
+    func resolve(_ note: NoteFile) -> NoteFile? {
+        if let same = notes.first(where: { $0.url == note.url }) { return same }
+        let named = notes.filter { $0.title.caseInsensitiveCompare(note.title) == .orderedSame }
+        return named.count == 1 ? named[0] : nil
+    }
+
     func note(titled title: String) -> NoteFile? {
         notes.first { $0.title.caseInsensitiveCompare(title) == .orderedSame }
     }

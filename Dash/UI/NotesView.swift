@@ -15,7 +15,8 @@ struct NotesView: View {
     @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
     @State private var drafting: DocKind?
-    @State private var text = ""
+    /// The open note's text, and what its file held when last read or written.
+    @State private var buffer = NoteBuffer()
     @State private var title = ""
     @State private var preview = false
     @State private var saveTask: Task<Void, Never>?
@@ -47,7 +48,10 @@ struct NotesView: View {
         // Another collection picked in the sidebar, or the same one again: back to the collection.
         .onChange(of: notes.selectedCollection) { closeNote(); loadCollection() }
         .onChange(of: notes.collectionRequest) { closeNote(); model?.reload() }
-        .onChange(of: store.notes) { model?.reload() }
+        .onChange(of: store.notes) {
+            model?.reload()
+            syncOpenNote()
+        }
         // Claude asked to show a note.
         .task(id: notes.openRequest) {
             guard let title = notes.openRequest else { return }
@@ -77,6 +81,26 @@ struct NotesView: View {
         flush()
         selection = nil
         notes.openNote = nil
+    }
+
+    /// The vault changed (Dashii's notes_update, notes_append, an answer, a move): follow the open
+    /// note to where it is now and show its new text, unless there are edits not saved yet.
+    private func syncOpenNote() {
+        guard let selection else { return }
+        guard let current = store.resolve(selection) else {
+            // Trashed or renamed elsewhere: nothing left to show or save.
+            saveTask?.cancel()
+            self.selection = nil
+            notes.openNote = nil
+            buffer = NoteBuffer()
+            return
+        }
+        if current.url != selection.url {
+            self.selection = current
+            notes.openNote = current.title
+            title = current.title
+        }
+        buffer.diskChanged(store.read(current))
     }
 
     private func exportPDF(_ note: NoteFile?) {
@@ -193,7 +217,8 @@ struct NotesView: View {
                     ForEach(inserts, id: \.name) { component in
                         Button(component.name) {
                             preview = false
-                            text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : text.hasSuffix("\n") ? "\n" : "\n\n") + component.example + "\n"
+                            let text = buffer.text
+                            buffer.text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : text.hasSuffix("\n") ? "\n" : "\n\n") + component.example + "\n"
                             scheduleSave(note)
                         }
                     }
@@ -240,8 +265,8 @@ struct NotesView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
                             // Markdown plus components; task boxes and interactive components edit the note.
-                            NoteRenderer(source: text, noteTitle: note.title) { updated in
-                                text = updated
+                            NoteRenderer(source: buffer.text, noteTitle: note.title) { updated in
+                                buffer.text = updated
                                 save(updated, to: note)
                             }
                             backlinks(note)
@@ -266,10 +291,10 @@ struct NotesView: View {
                     })
                 }
             } else {
-                NoteTextEditor(text: $text, inserts: inserts) { action, selected in
+                NoteTextEditor(text: $buffer.text, inserts: inserts) { action, selected in
                     await apply(action, to: selected, in: note)
                 }
-                .onChange(of: text) { scheduleSave(note) }
+                .onChange(of: buffer.text) { scheduleSave(note) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -307,7 +332,7 @@ struct NotesView: View {
         flush()
         selection = note
         notes.openNote = note.title
-        text = store.read(note)
+        buffer.load(store.read(note))
         title = note.title
         error = nil
     }
@@ -335,7 +360,7 @@ struct NotesView: View {
     private func delete(_ note: NoteFile) {
         attempt {
             try store.delete(note)
-            if selection == note { selection = nil; text = "" }
+            if selection == note { selection = nil; buffer = NoteBuffer() }
         }
     }
 
@@ -365,12 +390,14 @@ struct NotesView: View {
         }
     }
 
+    /// Saves edits after a pause. Text that came from the file (a reload) isn't an edit and isn't written back.
     private func scheduleSave(_ note: NoteFile) {
         saveTask?.cancel()
-        let snapshot = text
+        guard buffer.isEdited else { return }
+        let snapshot = buffer.text
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, selection?.url == note.url, snapshot != buffer.saved else { return }
             save(snapshot, to: note)
         }
     }
@@ -380,11 +407,16 @@ struct NotesView: View {
         saveTask = nil
         // A note that was moved, renamed or trashed is no longer at its old path: don't recreate it there.
         guard let selection, FileManager.default.fileExists(atPath: selection.url.path(percentEncoded: false)) else { return }
-        if store.read(selection) != text { save(text, to: selection) }
+        if buffer.isEdited { save(buffer.text, to: selection) }
     }
 
     private func save(_ snapshot: String, to note: NoteFile) {
-        do { try store.write(snapshot, to: note) } catch { self.error = error.localizedDescription }
+        do {
+            try store.write(snapshot, to: note)
+            if selection?.url == note.url { buffer.didSave(snapshot) }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     /// The editor's right-click actions on selected text.
@@ -420,20 +452,20 @@ struct NotesView: View {
     private func run(_ action: NotesExtension.Action, on note: NoteFile) {
         working = action.title
         error = nil
-        let current = text
+        let current = buffer.text
         Task {
             defer { working = nil }
             do {
                 let result = try await notes.run(action, title: note.title, text: current)
                 // The user may have opened another note meanwhile: build on this note's own text.
-                let base = selection?.url == note.url ? text : store.read(note)
+                let base = selection?.url == note.url ? buffer.text : store.read(note)
                 let updated: String
                 switch action {
                 case .summarize: updated = "> [!summary]\n" + result.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n\n" + base
                 case .continueWriting: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + result + "\n"
                 case .actionItems: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + "## Action items\n" + result + "\n"
                 }
-                if selection?.url == note.url { text = updated }
+                if selection?.url == note.url { buffer.text = updated }
                 save(updated, to: note)
             } catch {
                 self.error = error.localizedDescription
@@ -445,6 +477,32 @@ struct NotesView: View {
         flush()
         chat.isPanelVisible = true
         chat.send("Read my note “\(note.title)” (notes_read) and tell me what stands out, what's missing, and what I should do next.")
+    }
+}
+
+/// The open note's text and what its file held when last read or written, so edits (what
+/// differs) are told apart from a newer version on disk.
+struct NoteBuffer: Equatable {
+    var text = ""
+    private(set) var saved = ""
+
+    /// There are changes the file doesn't have yet.
+    var isEdited: Bool { text != saved }
+
+    mutating func load(_ disk: String) {
+        text = disk
+        saved = disk
+    }
+
+    mutating func didSave(_ snapshot: String) { saved = snapshot }
+
+    /// The file has `disk` now: show it, unless there are edits not saved yet (they win, as before).
+    /// Returns whether the text changed.
+    @discardableResult
+    mutating func diskChanged(_ disk: String) -> Bool {
+        guard disk != saved, !isEdited else { return false }
+        load(disk)
+        return true
     }
 }
 

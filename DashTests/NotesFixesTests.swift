@@ -145,4 +145,36 @@ struct NotesFixesTests {
         // An unrelated name still works.
         #expect(try store.rename(draft, to: "Ideas").title == "Ideas")
     }
+
+    // MARK: The open note (H2)
+
+    @Test func theOpenNoteFollowsTheFileUnlessThereAreEdits() throws {
+        let store = store()
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        let note = try store.create(title: "Plan", markdown: "v1\n")
+        var buffer = NoteBuffer()
+        buffer.load(store.read(note))
+        #expect(!buffer.isEdited)
+
+        // Dashii rewrites the note: the editor takes the new text and has nothing to save.
+        try store.write("v2 from Dashii\n", to: note)
+        let reloaded = buffer.diskChanged(store.read(note))
+        #expect(reloaded)
+        #expect(buffer.text == "v2 from Dashii\n" && !buffer.isEdited)
+
+        // With edits not saved yet, the file doesn't overwrite them.
+        buffer.text = "my edit\n"
+        try store.write("v3 from Dashii\n", to: note)
+        let overwritten = buffer.diskChanged(store.read(note))
+        #expect(!overwritten && buffer.text == "my edit\n" && buffer.isEdited)
+        buffer.didSave("my edit\n")
+        #expect(!buffer.isEdited)
+
+        // A moved note is found again by its title; a trashed one isn't.
+        let moved = try store.move(note, toFolder: "Projects", at: 0)
+        #expect(store.resolve(note)?.url == moved.url)
+        try FileManager.default.removeItem(at: moved.url)
+        store.reload()
+        #expect(store.resolve(note) == nil)
+    }
 }
