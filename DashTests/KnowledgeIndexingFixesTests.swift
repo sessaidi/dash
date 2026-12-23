@@ -128,6 +128,28 @@ struct KnowledgeIndexingFixesTests {
         #expect(!CodeIndexer.isUnresolvedRelative("pkg:markdown:https://example.com") && !CodeIndexer.isUnresolvedRelative("pkg:go:fmt"))
     }
 
+    // MARK: Remotes
+
+    @Test func repositoryLinksKeepTheirHost() async throws {
+        #expect(CodeIndexer.parseRemote("git@gitlab.com:group/sub/app.git").map { "\($0.host ?? "-") \($0.slug)" } == "gitlab.com group/sub/app")
+        #expect(CodeIndexer.parseRemote("ssh://git@git.acme.test:2222/team/api.git").map { "\($0.host ?? "-") \($0.slug)" } == "git.acme.test team/api")
+        #expect(CodeIndexer.parseRemote("https://ada@github.com/acme/api").map { "\($0.host ?? "-") \($0.slug)" } == "github.com acme/api")
+        #expect(CodeIndexer.parseRemote("/srv/repos/api").map { "\($0.host ?? "-") \($0.slug)" } == "- /srv/repos/api")
+        // An SSH alias stands for the host its config names, else github.com.
+        #expect(CodeIndexer.isAlias("github-work") && !CodeIndexer.isAlias("gitlab.com") && !CodeIndexer.isAlias("localhost"))
+        #expect(CodeIndexer.sshHostName("user git\nhostname gitlab.acme.test\nport 22\n") == "gitlab.acme.test")
+        #expect(CodeIndexer.sshHostName("hostname github-work\n") == nil && CodeIndexer.sshHostName(nil) == nil)
+
+        let root = try makeFixtureRepo(["main.go": "package main\n\nfunc main() {}\n"], git: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = CodeIndexer.git(root, ["remote", "add", "origin", "git@gitlab.com:acme/billing-api.git"])
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        let node = try #require(try await store.node("repo:" + root.path))
+        #expect(node.qualified == "acme/billing-api" && node.url == "https://gitlab.com/acme/billing-api")
+        #expect(CodeIndexer.remoteSlug(root) == "acme/billing-api")
+    }
+
     // MARK: Diffs
 
     @MainActor

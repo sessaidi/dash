@@ -48,10 +48,12 @@ struct CodeIndexer: Sendable {
         var report = Report()
         // A mirror of a remote repository says where it comes from; a checkout has its origin.
         let mirror = RemoteRepository.marker(in: root)
-        let remote = mirror?.slug ?? Self.remoteSlug(root)
+        let origin = mirror == nil ? Self.remote(root) : nil
+        let remote = mirror?.slug ?? origin?.slug
+        // The page on the host the origin names (GitHub, GitLab, a company server), not always github.com.
         let repoNode = KnowledgeNode(id: repoID, kind: "repo", name: mirror.map { String($0.slug.split(separator: "/").last ?? "") } ?? root.lastPathComponent,
                                      qualified: remote ?? "", repo: repoID, path: "",
-                                     url: mirror?.webURL ?? remote.map { "https://github.com/\($0)" } ?? "", source: "code")
+                                     url: mirror?.webURL ?? origin.flatMap { origin in origin.host.map { "https://\($0)/\(origin.slug)" } } ?? "", source: "code")
         let files = listFiles()
         report.files = files.count
         // The file list as it was at the last index: directories and test links only follow it.
@@ -662,13 +664,63 @@ struct CodeIndexer: Sendable {
 
     /// "owner/name" from the origin remote (GitHub, GitLab, SSH or HTTPS).
     static func remoteSlug(_ root: URL) -> String? {
+        remote(root)?.slug
+    }
+
+    /// The origin remote's host and "owner/name".
+    static func remote(_ root: URL) -> (host: String?, slug: String)? {
         guard let remote = git(root, ["config", "--get", "remote.origin.url"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !remote.isEmpty else { return nil }
+              var parsed = parseRemote(remote) else { return nil }
+        // An SSH alias from ~/.ssh/config ("git@github-work:org/app") isn't a web host: use the
+        // host it stands for (`ssh -G` reads the config, nothing is contacted), else github.com,
+        // where such aliases nearly always point.
+        if let host = parsed.host, isAlias(host) {
+            parsed.host = sshHostName(sshConfig(host)) ?? "github.com"
+        }
+        return parsed
+    }
+
+    /// A host without a dot (other than localhost) is a name from the SSH config, not a domain.
+    static func isAlias(_ host: String) -> Bool { !host.contains(".") && host != "localhost" }
+
+    /// The `hostname` line of `ssh -G <alias>`, when it names a real domain.
+    static func sshHostName(_ config: String?) -> String? {
+        let line = config?.split(separator: "\n").first { $0.lowercased().hasPrefix("hostname ") }
+        let host = line.map { String($0.dropFirst("hostname ".count)).trimmingCharacters(in: .whitespaces) }
+        return host.flatMap { isAlias($0) ? nil : $0 }
+    }
+
+    /// What `ssh -G` resolves for a host (the config only; no connection is made).
+    static func sshConfig(_ host: String) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = ["-G", "--", host]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+    }
+
+    /// "git@gitlab.com:group/app.git", "ssh://git@host:2222/owner/name", "https://user@host/owner/name.git"
+    /// → the host (no user, no port) and the path. A local path has no host.
+    static func parseRemote(_ remote: String) -> (host: String?, slug: String)? {
         var path = remote
-        if let range = path.range(of: "://") { path = String(path[range.upperBound...]).split(separator: "/", maxSplits: 1).dropFirst().joined() }
-        else if let colon = path.firstIndex(of: ":") { path = String(path[path.index(after: colon)...]) }
+        var host: String?
+        if let range = path.range(of: "://") {
+            let rest = String(path[range.upperBound...])
+            host = rest.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
+            path = rest.split(separator: "/", maxSplits: 1).dropFirst().joined()
+        } else if let colon = path.firstIndex(of: ":") {
+            host = String(path[..<colon])
+            path = String(path[path.index(after: colon)...])
+        }
+        host = host.map { String($0.split(separator: "@").last ?? "").split(separator: ":").first.map(String.init) ?? "" }
+        if host?.isEmpty == true || host?.contains("/") == true { host = nil }
         if path.hasSuffix(".git") { path.removeLast(4) }
-        return path.isEmpty ? nil : path
+        return path.isEmpty ? nil : (host, path)
     }
 
     static func goModule(_ root: URL) -> String? {
