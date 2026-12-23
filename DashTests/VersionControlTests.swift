@@ -125,6 +125,24 @@ struct VersionControlTests {
         #expect(diff.string?.isEmpty == false)
     }
 
+    @Test func commitWithPathsCommitsOnlyThosePaths() async throws {
+        let preferences = VCSPreferences(defaults: UserDefaults(suiteName: "vcs-\(UUID())")!)
+        let git = GitIntegration(preferences: preferences)
+        await git.check()
+        let (_, clone) = try await divergedClone()
+        // a.txt is staged already; only b.txt is approved for this commit.
+        try "changed\n".write(to: clone.appending(path: "a.txt"), atomically: true, encoding: .utf8)
+        try await self.git(["add", "a.txt"], in: clone)
+        try "new\n".write(to: clone.appending(path: "b.txt"), atomically: true, encoding: .utf8)
+        let commit = try #require(git.tools.first { $0.name == "git_commit" })
+        _ = try await commit.run(["repo": .string(clone.path), "message": "add b", "paths": ["b.txt"]])
+        let files = try await self.git(["show", "--name-only", "--format=", "HEAD"], in: clone)
+        #expect(files.split(separator: "\n") == ["b.txt"])
+        // The other staged change is still staged, not committed.
+        let staged = try await self.git(["diff", "--cached", "--name-only"], in: clone)
+        #expect(staged.split(separator: "\n") == ["a.txt"])
+    }
+
     @Test func ownerSlashNameOnlyResolvesToThatRepository() async throws {
         let root = temp()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -250,7 +250,8 @@ final class GitIntegration: Integration {
                 let url = try await repository(input)
                 let paths = input["paths"]?.array?.compactMap(\.string) ?? []
                 _ = try await git(paths.isEmpty ? ["add", "-A"] : ["add", "--"] + paths, in: url)
-                _ = try await git(["commit", "-m", message], in: url)
+                // With paths, commit only those: whatever else was already staged stays staged, uncommitted.
+                _ = try await git(paths.isEmpty ? ["commit", "-m", message] : ["commit", "-m", message, "--"] + paths, in: url)
                 return .array(Self.parseLog(try await git(["log", "-1", "--format=\(Self.logFormat)"], in: url)))
             },
         ]
