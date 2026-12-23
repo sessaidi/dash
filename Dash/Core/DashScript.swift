@@ -450,9 +450,12 @@ struct DashArgs {
                 let end = Self.closingQuote(quote, in: body) ?? body.endIndex
                 raw = value[value.startIndex..<(end < body.endIndex ? body.index(after: end) : end)]
             case "[", "{":
-                var depth = 0, inQuote = false, end = value.endIndex
+                var depth = 0, inQuote = false, escaped = false, end = value.endIndex
                 for index in value.indices {
                     let character = value[index]
+                    // An escaped quote (`\"`) inside a string doesn't end it.
+                    if escaped { escaped = false; continue }
+                    if inQuote, character == "\\" { escaped = true; continue }
                     if character == "\"" { inQuote.toggle() }
                     guard !inQuote else { continue }
                     if character == "[" || character == "{" { depth += 1 }

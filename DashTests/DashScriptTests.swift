@@ -103,6 +103,14 @@ struct DashArgsEscapeTests {
         #expect(words.options() == ["w": 6])
     }
 
+    @Test func escapedQuotesInsideJSONValuesDontEndThem() {
+        var words = DashArgs(##"widget config={"text": "a \"} b"} w=4"##)
+        _ = words.word()
+        let options = words.options()
+        #expect(options["config"]?["text"] == "a \"} b")
+        #expect(options["w"] == 4)
+    }
+
     @Test func statementsDontSplitInsideEscapedQuotes() {
         let script = #"note create "A" text="x \"; y\" z""# + "\nsidebar"
         #expect(DashScript.statements(script).count == 2)
