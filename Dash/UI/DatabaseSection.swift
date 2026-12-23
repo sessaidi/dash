@@ -13,9 +13,10 @@ struct DatabaseSection: View {
     @State private var restoring: DatabaseFiles.Backup?
     @State private var working = false
     @State private var message: String?
+    @State private var tables: [(table: String, rows: Int)] = []
 
     var body: some View {
-        if let status = host.databases.status(of: item).first(where: { $0.spec.name == spec.name }) {
+        if let status = host.databases.status(of: item, counting: false).first(where: { $0.spec.name == spec.name }) {
             Section {
                 if let failure = status.failure {
                     Label("This database needs attention. \(failure)", systemImage: "exclamationmark.triangle")
@@ -27,10 +28,23 @@ struct DatabaseSection: View {
                         .foregroundStyle(.orange)
                 }
                 LabeledContent("Size", value: Int64(status.bytes).formatted(.byteCount(style: .file)))
-                ForEach(status.tables, id: \.table) { LabeledContent($0.table, value: "\($0.rows) rows") }
+                ForEach(tables, id: \.table) { LabeledContent($0.table, value: "\($0.rows) rows") }
                 if spec.kind == .owned, host.databases.files != nil { copies(status) }
                 if let message { Text(message).foregroundStyle(.secondary) }
+                // On one row: on the section, each row would get them.
                 actions(status)
+                    .task(id: host.databases.revision) { tables = await host.databases.tables(spec, of: item) }
+                    .confirmationDialog("Delete everything in “\(spec.name)”?", isPresented: $confirmDelete) {
+                        Button("Delete", role: .destructive) { attempt("Deleted.") { try host.databases.erase(spec, of: item) } }
+                    } message: {
+                        Text(spec.kind == .owned ? "\(item.name) starts over with an empty database. A copy goes to the Trash."
+                                                 : "It's filled again as \(item.name) fetches.")
+                    }
+                    .confirmationDialog("Restore this copy?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring) { backup in
+                        Button("Restore") { attempt("Restored.") { try host.databases.restore(backup, spec, of: item) } }
+                    } message: { backup in
+                        Text("\(item.name) goes back to \(backup.date.formatted(date: .long, time: .shortened)). What it holds now is kept as another copy.")
+                    }
             } header: {
                 HStack {
                     Text("Database “\(spec.name)”")
@@ -39,17 +53,6 @@ struct DatabaseSection: View {
                 }
             } footer: {
                 Text([spec.summary, explanation].filter { !$0.isEmpty }.joined(separator: " "))
-            }
-            .confirmationDialog("Delete everything in “\(spec.name)”?", isPresented: $confirmDelete) {
-                Button("Delete", role: .destructive) { attempt("Deleted.") { try host.databases.erase(spec, of: item) } }
-            } message: {
-                Text(spec.kind == .owned ? "\(item.name) starts over with an empty database. A copy goes to the Trash."
-                                         : "It's filled again as \(item.name) fetches.")
-            }
-            .confirmationDialog("Restore this copy?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring) { backup in
-                Button("Restore") { attempt("Restored.") { try host.databases.restore(backup, spec, of: item) } }
-            } message: { backup in
-                Text("\(item.name) goes back to \(backup.date.formatted(date: .long, time: .shortened)). What it holds now is kept as another copy.")
             }
         }
     }
@@ -88,7 +91,7 @@ struct DatabaseSection: View {
             }
             Spacer()
             Button("Delete Data…", role: .destructive) { confirmDelete = true }
-                .disabled(status.failure == nil && status.rows == 0)
+                .disabled(status.failure == nil && tables.allSatisfy { $0.rows == 0 })
         }
         .disabled(working)
     }

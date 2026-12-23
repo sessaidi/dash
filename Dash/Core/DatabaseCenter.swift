@@ -120,13 +120,22 @@ final class DatabaseCenter {
         var rows: Int { tables.reduce(0) { $0 + $1.rows } }
     }
 
-    func status(of owner: any DashExtension) -> [Status] {
+    /// `counting` false leaves the tables out: counting a large one takes a moment (`tables`).
+    func status(of owner: any DashExtension, counting: Bool = true) -> [Status] {
         _ = revision
         return owner.databases.map { spec in
             let key = Self.key(spec.name, owner), url = files?.url(spec, of: owner.id)
-            return Status(spec: spec, url: url, bytes: url.map(Self.size) ?? 0, tables: open[key]?.counts() ?? [],
+            return Status(spec: spec, url: url, bytes: url.map(Self.size) ?? 0, tables: counting ? open[key]?.counts() ?? [] : [],
                           backups: files?.backups(spec, of: owner.id) ?? [], failure: failures[key], restoresAtRestart: restoring.contains(key))
         }
+    }
+
+    /// A database's tables and their rows, counted off the main thread when it's a SQL one.
+    func tables(_ spec: DatabaseSpec, of owner: any DashExtension) async -> [(table: String, rows: Int)] {
+        guard let database = open[Self.key(spec.name, owner)] else { return [] }
+        guard let sql = database.sql else { return database.counts() }
+        let counted = try? await sql.perform { sql in try sql.tables().map { ($0, try sql.count($0)) } }
+        return (counted ?? []).map { (table: $0.0, rows: $0.1) }
     }
 
     /// The file and what SQLite keeps beside it.
