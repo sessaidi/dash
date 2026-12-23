@@ -2,7 +2,7 @@
 import Foundation
 import Testing
 
-/// The SQLite wrapper extensions get for SQL databases: values, transactions, readers.
+/// The SQLite wrapper extensions get for SQL databases: values, transactions, migrations, copies.
 struct SQLDatabaseTests {
     func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "dash-sql-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -86,6 +86,59 @@ struct SQLDatabaseTests {
         let counts = try db.rows("SELECT batch, COUNT(*) AS n FROM t GROUP BY batch ORDER BY batch")
         #expect(counts.compactMap { $0.int("batch") } == [0, 2, 4, 6])
         #expect(counts.allSatisfy { $0.int("n") == 50 })
+    }
+
+    // MARK: Migrations
+
+    static let first = SQLMigration(1, "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    static let second = SQLMigration(2) { db in
+        try db.execute("ALTER TABLE notes ADD COLUMN words INTEGER NOT NULL DEFAULT 0")
+        for row in try db.rows("SELECT id, title FROM notes") {
+            try db.run("UPDATE notes SET words = ? WHERE id = ?", row.string("title")?.split(separator: " ").count ?? 0, row.int("id"))
+        }
+    }
+
+    @Test func migrationsRunOnceInOrder() throws {
+        let db = try SQLDatabase(url: nil)
+        try db.migrate([Self.first])
+        try db.run("INSERT INTO notes(title) VALUES ('two words')")
+        try db.migrate([Self.first, Self.second])
+        #expect(try db.version == 2)
+        #expect(try db.row("SELECT words FROM notes")?.int("words") == 2)
+        try db.migrate([Self.first, Self.second])
+        #expect(try db.count("notes") == 1)
+    }
+
+    @Test func aFailedMigrationIsUndoneAndKeepsTheVersion() throws {
+        let db = try SQLDatabase(url: nil)
+        try db.migrate([Self.first])
+        try db.run("INSERT INTO notes(title) VALUES ('kept')")
+        let bad = SQLMigration(2, "ALTER TABLE notes ADD COLUMN words INTEGER; DELETE FROM notes; INSERT INTO nowhere VALUES (1);")
+        #expect(throws: DatabaseError.self) { try db.migrate([Self.first, bad]) }
+        #expect(try db.version == 1)
+        #expect(try db.count("notes") == 1)
+        #expect(try db.rows("SELECT name FROM pragma_table_info('notes')").count == 2)
+    }
+
+    @Test func aMigrationMayNotLeaveDanglingReferences() throws {
+        let db = try SQLDatabase(url: nil)
+        let tables = SQLMigration(1, """
+            CREATE TABLE folders(id INTEGER PRIMARY KEY);
+            CREATE TABLE notes(id INTEGER PRIMARY KEY, folder INTEGER REFERENCES folders(id));
+            INSERT INTO folders VALUES (1); INSERT INTO notes VALUES (1, 1);
+            """)
+        try db.migrate([tables])
+        #expect(throws: DatabaseError.self) { try db.migrate([tables, SQLMigration(2, "DELETE FROM folders")]) }
+        #expect(try db.count("folders") == 1)
+        // And they're enforced again afterwards.
+        #expect(throws: SQLError.self) { try db.run("DELETE FROM folders") }
+    }
+
+    @Test func aNewerDatabaseIsNotTouched() throws {
+        let db = try SQLDatabase(url: nil)
+        try db.migrate([Self.first, Self.second])
+        #expect(throws: DatabaseError.newer(stored: 2, supported: 1)) { try db.migrate([Self.first]) }
+        #expect(throws: DatabaseError.self) { try db.migrate([Self.second, Self.first]) }
     }
 
     // MARK: Readers
