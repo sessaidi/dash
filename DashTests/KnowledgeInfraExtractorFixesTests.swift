@@ -181,4 +181,46 @@ struct KnowledgeInfraExtractorFixesTests {
         // The table is alive: a bare name in code finds it.
         #expect(try await targets("sym:\(root.path)/db.go#Load", "reads_table", store: store) == ["table:app.users"])
     }
+
+    // MARK: SQL in code
+
+    @Test func tellsSQLFromEnglish() async throws {
+        for english in ["Update the user using the billing client.\n\nValues are read from the request, where present.\nlimit: max",
+                        "Select the best model from candidates and set it.", "Delete the document from the index, where name in the list = x",
+                        "Insert values into the table from cache", "with a timeout = 3 from config", "Select files from the disk * all of them"] {
+            #expect(!SQLInCode.looksLikeSQL(english), "\(english)")
+        }
+        for sql in ["select * from users", "select id, name from users", "select count(*) from users", "select u.id from users u join teams t on t.id = u.team_id",
+                    "select id from users where deleted_at is null", "select id from users where id in (?, ?)", "select id from users where lower(email) = :email",
+                    "Select id From users Where active and id = 3", "select id from users order by id", "select id from users limit 10",
+                    "insert into users (id, name) values (1, 'a')", "insert into users values (1)", "insert into archive select * from users",
+                    "update users set name = $1 where id = $2", "update users u set name = 'x'", "update only app.users set (a, b) = (1, 2)",
+                    "delete from users where id = %s", "delete from users where id like 'x%'", "with recent as (select 1) select * from recent",
+                    "merge into users u using staged s on s.id = u.id when matched then delete", "SELECT id FROM users"] {
+            #expect(SQLInCode.looksLikeSQL(sql), "\(sql)")
+        }
+
+        let root = try makeFixtureRepo(["app/users.py": #"""
+            """Select * from the_module where x = 1"""
+
+
+            def documented(cursor) -> None:  # noqa
+                """Select * from docs where x = 1"""
+                cursor.execute(
+                    """
+                    select id
+                    from accounts
+                    where id = %s
+                    """, (1,))
+
+
+            QUERIES = {
+                "all":
+                    "select * from invoices",
+            }
+            """#])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let refs = DatabaseExtractor().extract(try extractionInput(root, "app/users.py")).refs
+        #expect(refs.flatMap(\.names).sorted() == ["accounts", "invoices"])
+    }
 }
