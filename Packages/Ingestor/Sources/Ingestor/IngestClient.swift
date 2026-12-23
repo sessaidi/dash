@@ -39,11 +39,18 @@ public struct IngestClient {
 
     /// GET a path on the connection (or a full URL on its hosts) and parse the JSON.
     public func get(_ pathOrURL: String, headers: [String: String] = [:]) async throws -> IngestResponse {
+        try await get(pathOrURL, headers: headers, conditional: true)
+    }
+
+    /// `conditional`: false sends no ETag and keeps none, for answers whose stored copy can't be
+    /// used as is (its next-page token may have been cleaned away).
+    func get(_ pathOrURL: String, headers: [String: String], conditional: Bool) async throws -> IngestResponse {
         let url = try resolve(pathOrURL)
         try IngestRateLimit.check(service: service, scope: scope, now: clock())
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let store = conditional ? store : nil
         let etagKey = JSONValue.string(url.absoluteString).queryKey
         let cached = store?.record(kind: Self.etagKind, scope: scope, key: etagKey)
         if let etag = cached?.value["etag"]?.string { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -148,8 +155,12 @@ public struct IngestClient {
         var all: [JSONValue] = []
         var next: String? = pathOrURL
         var count = 0
+        // The stored copy of an answer is cleaned of secrets, and a next-page token or link in it
+        // can look like one: a 304 would page on with "[REDACTED]". Link headers are read from
+        // the answer itself, never from the stored copy, so they keep using ETags.
+        let conditional = if case .linkHeader = paging { true } else { false }
         while let current = next, count < maxPages, all.count < maxItems ?? .max {
-            let page = try await get(current, headers: headers)
+            let page = try await get(current, headers: headers, conditional: conditional)
             all += items(page.json) ?? []
             count += 1
             next = paging.next(after: page, request: current)

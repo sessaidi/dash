@@ -70,6 +70,28 @@ struct IngestClientTests {
         await #expect(throws: ToolError.self) { try await client.get("https://elsewhere.test/list") }
     }
 
+    @Test func pagingByTokenNeverReadsANextTokenFromTheCleanedCopy() async throws {
+        // A token shaped like a secret (a JWT-like cursor) is cleaned in the stored copy: a 304 on
+        // page 1 would page on with "[REDACTED]".
+        let token = "eyJwYWdlIjoyfQ.eyJvZmZzZXQiOjJ9.c2lnbmF0dXJlMTI"
+        StubHTTP.serve("cursor.acme.test") { request in
+            if request.value(forHTTPHeaderField: "If-None-Match") != nil { return (304, Data(), [:]) }
+            if request.url?.query()?.contains("pageToken=") == true {
+                return request.url?.query()?.contains("REDACTED") == true
+                    ? (400, Data(#"{"message":"bad page token"}"#.utf8), [:])
+                    : (200, Data(#"{"items":[3]}"#.utf8), ["ETag": #""p2""#])
+            }
+            return (200, Data(#"{"items":[1,2],"nextPageToken":"\#(token)"}"#.utf8), ["ETag": #""p1""#])
+        }
+        let client = client("cursor.acme.test", store: MemorySyncedStore())
+        let paging = IngestPaging.token(field: "nextPageToken", parameter: "pageToken")
+        for _ in 0..<2 {
+            #expect(try await client.pages("/items", paging: paging) { $0["items"]?.array } == [1, 2, 3])
+        }
+        let requests = StubHTTP.requests("cursor.acme.test")
+        #expect(requests.count == 4 && requests.allSatisfy { $0.value(forHTTPHeaderField: "If-None-Match") == nil })
+    }
+
     @Test func passingFailuresAreTriedAgainWithGrowingWaits() async throws {
         StubHTTP.serve("flaky.acme.test") { request in
             let tries = StubHTTP.requests("flaky.acme.test").filter { $0.url?.path() == request.url?.path() }.count
