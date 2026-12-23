@@ -140,4 +140,45 @@ struct KnowledgeInfraExtractorFixesTests {
         #expect(jobs.first?.steps == ["set -e …", "helm upgrade --install billing charts/billing"])
         #expect(jobs.first.map(CIExtractor.deploys) == true)
     }
+
+    // MARK: Migrations
+
+    @Test func leavesDownSectionsOutOfTheHistory() async throws {
+        let root = try makeFixtureRepo([
+            // goose, with two up/down pairs and a statement block.
+            "migrations/001_users.sql": """
+                -- +goose Up
+                CREATE TABLE app.users (id INT, email TEXT);
+                -- +goose StatementBegin
+                CREATE TABLE app.teams (id INT);
+                -- +goose StatementEnd
+
+                -- +goose Down
+                -- +goose StatementBegin
+                DROP TABLE app.teams;
+                -- +goose StatementEnd
+                DROP TABLE app.users;
+
+                -- +goose Up
+                CREATE TABLE app.roles (id INT);
+                -- +goose Down
+                DROP TABLE app.roles;
+                """,
+            "migrations/002_phone.sql": "-- migrate:up\nALTER TABLE app.users ADD COLUMN phone TEXT;\n-- migrate:down\nALTER TABLE app.users DROP COLUMN phone;\n",
+            "migrations/003_name.sql": "-- +migrate Up\nALTER TABLE app.users ADD COLUMN name TEXT;\n-- +migrate Down\nALTER TABLE app.users DROP COLUMN name;\n",
+            "migrations/004_legacy.sql": "DROP TABLE app.roles;\n",
+            "db.go": "package db\n\nfunc Load(db *sql.DB) {\n\tdb.Query(\"SELECT id FROM users WHERE id = $1\", 1)\n}\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await index(root, store: store)
+        try await ServiceLinks.link(store: store)
+        #expect(try await store.node("table:app.users")?.signature == "table app.users (id, email, phone, name)")
+        #expect(try await store.node("table:app.teams")?.signature == "table app.teams (id)")
+        #expect(try await store.node("table:app.teams")?.line == 4)
+        // A drop on the way up still counts.
+        #expect(try await store.node("table:app.roles")?.signature == "table app.roles, dropped in migrations/004_legacy.sql")
+        // The table is alive: a bare name in code finds it.
+        #expect(try await targets("sym:\(root.path)/db.go#Load", "reads_table", store: store) == ["table:app.users"])
+    }
 }

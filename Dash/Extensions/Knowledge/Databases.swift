@@ -254,6 +254,22 @@ enum SQLQuery {
 enum SQLScript {
     private static let name = "(" + SQLText.name + ")"
 
+    /// The script with the down sections of goose, sql-migrate (`-- +goose Down`, `-- +migrate Down`)
+    /// and dbmate (`-- migrate:down`) blanked: undoing a migration isn't part of the history. Same
+    /// length, so offsets and lines stay true; an up marker ends a down section.
+    static func withoutDownSections(_ text: String) -> String {
+        guard text.contains("+goose") || text.contains("+migrate") || text.contains("migrate:") else { return text }
+        let marker = SourceScan.regex(#"(?i)^\s*--\s*(?:\+(?:goose|migrate)\s+|migrate:)(up|down)\b"#)
+        var down = false
+        return text.components(separatedBy: "\n").map { line in
+            let string = line as NSString
+            if let match = marker.firstMatch(in: line, range: NSRange(location: 0, length: string.length)) {
+                down = string.substring(with: match.range(at: 1)).lowercased() == "down"
+            }
+            return down ? String(repeating: " ", count: string.length) : line
+        }.joined(separator: "\n")
+    }
+
     static func extract(_ file: ExtractionInput) -> Extraction {
         var result = Extraction()
         var schema: String?
@@ -278,7 +294,7 @@ enum SQLScript {
         }
         func first(_ pattern: String, _ sql: String) -> [String]? { SourceScan.matches("(?is)^" + pattern, in: sql).first }
 
-        for statement in SQLText.statements(file.text) {
+        for statement in SQLText.statements(withoutDownSections(file.text)) {
             line = file.line(at: statement.offset)
             let sql = SQLText.collapsed(String(statement.sql.prefix(200_000)))
             if let match = first(#"SET\s+(?:LOCAL\s+|SESSION\s+)?search_path\s*(?:TO|=)\s*(.+)$"#, sql) ?? first(#"SET\s+SCHEMA\s+(\S+)"#, sql) ?? first(#"USE\s+("# + SQLText.identifier + ")$", sql) {
