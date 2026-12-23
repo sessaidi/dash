@@ -119,6 +119,16 @@ struct ActionQueueTests {
         await #expect(throws: ToolError.self) { try await queue.undo(comment.id) }
     }
 
+    @Test func aNonIdempotentWriteIsNotRetriedAfterABadGateway() async throws {
+        let service = Service()
+        let queue = queue(service)
+        // A proxy's 502 can come after the service posted the comment: trying again could post it twice.
+        service.failures = [HTTPError(service: "Acme", status: 502, message: "bad gateway")]
+        let comment = try await queue.submit(ActionRequest(action: "acme.issue.comment.add", input: ["key": "KAN-123", "text": "Hi"], requester: .user))
+        #expect(comment.status == .failed && comment.attempts == 1 && service.calls == 1)
+        #expect(comment.error?.contains("may have gone through") == true)
+    }
+
     @Test func unknownActionsAreRefused() async {
         await #expect(throws: ToolError.self) {
             try await queue(Service()).submit(ActionRequest(action: "acme.issue.delete", requester: .user))

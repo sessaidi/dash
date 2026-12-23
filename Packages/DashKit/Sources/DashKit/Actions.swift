@@ -248,7 +248,7 @@ public final class MemoryActionStore: ActionStore {
 ///
 /// A run is tried up to `maxAttempts` times on passing errors (network, 5xx, rate limits), with
 /// growing waits. A write that isn't idempotent stops after an error that may mean it landed
-/// (a timeout, a dropped connection, 500, 504) rather than risk doing it twice.
+/// (a timeout, a dropped connection, 500, 502, 504) rather than risk doing it twice.
 @MainActor
 @Observable
 public final class ActionQueue {
@@ -432,7 +432,8 @@ public final class ActionQueue {
 
     /// Errors after which the request may have reached the service and done its work.
     public nonisolated static func mayHaveLanded(_ error: Error) -> Bool {
-        if let http = error as? HTTPError { return [0, 500, 504].contains(http.status) }
+        // A 502 is a proxy that lost the service's answer, not proof the request never arrived.
+        if let http = error as? HTTPError { return [0, 500, 502, 504].contains(http.status) }
         if let url = error as? URLError { return [.timedOut, .networkConnectionLost].contains(url.code) }
         return false
     }
