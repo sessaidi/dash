@@ -48,19 +48,14 @@ struct NoteFrontMatter: Equatable {
     /// The front matter and the body after it. A file without front matter has an empty one.
     static func parse(_ source: String) -> (frontMatter: NoteFrontMatter, body: String) {
         let lines = source.components(separatedBy: "\n")
-        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
-              let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else {
-            return (NoteFrontMatter(), source)
-        }
+        guard let end = closingLine(lines) else { return (NoteFrontMatter(), source) }
         var matter = NoteFrontMatter()
         var index = 1
         while index < end {
             let line = lines[index]
             index += 1
-            guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" "), !line.hasPrefix("-") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            guard let key = keyName(line), let colon = line.firstIndex(of: ":") else { continue }
             let raw = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty else { continue }
             if raw.hasPrefix("[") && raw.hasSuffix("]") {
                 matter.entries.append((key, .list(Self.items(String(raw.dropFirst().dropLast())))))
             } else if raw.isEmpty {
@@ -81,20 +76,65 @@ struct NoteFrontMatter: Equatable {
     /// The source with this front matter in front of `body` (none at all when it's empty).
     func render(body: String) -> String {
         guard !entries.isEmpty else { return body }
-        let lines = entries.map { entry in
-            switch entry.value {
-            case .text(let value): "\(entry.key): \(Self.quoted(value))"
-            case .list(let values): "\(entry.key): [\(values.map(Self.quoted).joined(separator: ", "))]"
-            }
-        }
-        return "---\n" + lines.joined(separator: "\n") + "\n---\n" + body
+        return "---\n" + entries.map { Self.line($0.key, $0.value) }.joined(separator: "\n") + "\n---\n" + body
     }
 
-    /// `source` with `key` set to `value` (nil removes it); everything else is kept.
+    /// `source` with `key` set to `value` (nil removes it). Only that key's lines change: other
+    /// lines (comments, nested maps, block text Dash doesn't model) stay as they were, since
+    /// another editor may own them.
     static func setting(_ key: String, _ value: Value?, in source: String) -> String {
-        var (matter, body) = parse(source)
-        matter.set(key, value)
-        return matter.render(body: body)
+        var lines = source.components(separatedBy: "\n")
+        let replacement = value.flatMap { $0.items.isEmpty ? nil : [line(key, $0)] } ?? []
+        let result: String
+        if let end = closingLine(lines) {
+            if let start = (1..<end).first(where: { keyName(lines[$0]) == key }) {
+                // The key's line and what belongs to it: indented or "- " lines, and blank lines between them.
+                var stop = start + 1
+                var scan = start + 1
+                while scan < end {
+                    let line = lines[scan]
+                    scan += 1
+                    if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                    guard line.hasPrefix(" ") || line.hasPrefix("\t") || line.hasPrefix("-") else { break }
+                    stop = scan
+                }
+                lines.replaceSubrange(start..<stop, with: replacement)
+            } else if !replacement.isEmpty {
+                lines.insert(contentsOf: replacement, at: end)
+            } else {
+                return source
+            }
+            // A block left with nothing in it goes away.
+            if let end = closingLine(lines), lines[1..<end].allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                lines.removeSubrange(0...end)
+            }
+            result = lines.joined(separator: "\n")
+        } else {
+            guard !replacement.isEmpty else { return source }
+            result = "---\n" + replacement.joined(separator: "\n") + "\n---\n" + source
+        }
+        return result
+    }
+
+    /// The index of the line closing a front matter block that opens on the first line.
+    private static func closingLine(_ lines: [String]) -> Int? {
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
+        return lines.indices.dropFirst().first { lines[$0].trimmingCharacters(in: .whitespaces) == "---" }
+    }
+
+    /// The key a top-level `key: value` line sets; nil for comments, list items and indented lines.
+    private static func keyName(_ line: String) -> String? {
+        guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("-"),
+              !line.hasPrefix("#") else { return nil }
+        let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+        return key.isEmpty ? nil : key
+    }
+
+    private static func line(_ key: String, _ value: Value) -> String {
+        switch value {
+        case .text(let text): "\(key): \(quoted(text))"
+        case .list(let values): "\(key): [\(values.map(quoted).joined(separator: ", "))]"
+        }
     }
 
     private static func items(_ text: String) -> [String] {
