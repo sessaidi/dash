@@ -349,6 +349,9 @@ public final class ActionQueue {
         guard var record = record(id), record.status == .failed, let executor = executor(record.action) else { return nil }
         record.attempts = 0
         record.error = nil
+        // The state may have changed since the first try: undo must restore what this run changes.
+        record.before = nil
+        record.undo = nil
         record.status = .queued
         update(record)
         return await run(record, with: executor)

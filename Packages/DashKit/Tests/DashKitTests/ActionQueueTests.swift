@@ -129,6 +129,18 @@ struct ActionQueueTests {
         #expect(comment.error?.contains("may have gone through") == true)
     }
 
+    @Test func aRetryTakesAFreshSnapshotForUndo() async throws {
+        let service = Service()
+        let queue = queue(service)
+        service.failures = [HTTPError(service: "Acme", status: 400, message: "bad")]
+        let failed = try await queue.submit(ActionRequest(action: "acme.issue.transition", input: ["key": "KAN-123", "status": "Done"], requester: .user))
+        #expect(failed.status == .failed && failed.before == ["status": "To Do"])
+        // Someone moves the issue before the retry: undo must go back there, not to the first snapshot.
+        service.status["KAN-123"] = "Doing"
+        let retried = await queue.retry(failed.id)
+        #expect(retried?.status == .done && retried?.before == ["status": "Doing"] && retried?.undo?.input["status"] == "Doing")
+    }
+
     @Test func unknownActionsAreRefused() async {
         await #expect(throws: ToolError.self) {
             try await queue(Service()).submit(ActionRequest(action: "acme.issue.delete", requester: .user))
