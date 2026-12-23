@@ -85,4 +85,11 @@ struct MascotAnswerTests {
         // The conversation was cleared meanwhile.
         #expect(MascotOverlay.answer(in: [entry(.text("x"))], since: 5) == nil)
     }
+
+    @Test func resetPositionForgetsTheSavedFrame() throws {
+        let defaults = try #require(UserDefaults(suiteName: "mascot-\(UUID())"))
+        defaults.set("10 10 420 600 0 0 1440 900 ", forKey: "NSWindow Frame \(DesktopMascot.frameName)")
+        DesktopMascot.shared.resetPosition(defaults: defaults)
+        #expect(defaults.object(forKey: "NSWindow Frame \(DesktopMascot.frameName)") == nil)
+    }
 }

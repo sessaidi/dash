@@ -84,12 +84,9 @@ final class DesktopMascot {
         hosting.sizingOptions = []
         panel.contentView = hosting
         // Restores the saved frame (if any) and saves every move from now on.
-        let restored = panel.setFrameUsingName("DashDesktopMascot")
-        panel.setFrameAutosaveName("DashDesktopMascot")
-        if !restored {
-            let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            panel.setFrameOrigin(NSPoint(x: screen.maxX - Self.expandedSize.width - 24, y: screen.minY + 24))
-        }
+        let restored = panel.setFrameUsingName(Self.frameName)
+        panel.setFrameAutosaveName(Self.frameName)
+        if !restored { panel.setFrameOrigin(Self.defaultOrigin) }
         // Older builds saved a compact frame: keep the mascot where it was (bottom-right corner), fixed size.
         if panel.frame.size != Self.expandedSize {
             let old = panel.frame
@@ -104,6 +101,26 @@ final class DesktopMascot {
         }
         panel.orderFrontRegardless()
         self.panel = panel
+    }
+
+    /// The panel's frame autosave name; AppKit keeps the frame in the standard defaults.
+    static let frameName = "DashDesktopMascot"
+
+    /// The bottom-right corner of the main screen.
+    static var defaultOrigin: NSPoint {
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return NSPoint(x: screen.maxX - expandedSize.width - 24, y: screen.minY + 24)
+    }
+
+    /// Settings' "Reset Position": forgets the saved frame and moves a shown mascot back to the
+    /// bottom-right corner (where it stays put until dragged or climbing again).
+    func resetPosition(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: "NSWindow Frame \(Self.frameName)")
+        guard let panel else { return }
+        panel.setFrameOrigin(Self.defaultOrigin)
+        freeOrigin = panel.frame.origin
+        position = center
+        velocity = .zero
     }
 
     // MARK: Geometry

@@ -140,7 +140,7 @@ struct AppPreferences: View {
                 Button("Reset Position") {
                     DashDefaults.shared.set(0.0, forKey: "mascot.offsetX")
                     DashDefaults.shared.set(0.0, forKey: "mascot.offsetY")
-                    DashDefaults.shared.removeObject(forKey: "NSWindow Frame DashDesktopMascot")
+                    DesktopMascot.shared.resetPosition()
                 }
             }
             SettingsSwitch("Global hot key", "\(GlobalHotKey.description) opens the ask bubble from any app.", isOn: $persona.hotKey)
