@@ -152,12 +152,17 @@ public enum Sanitizer {
 
     public static func isSecretName(_ name: String) -> Bool {
         // Judged on whole name parts: "token_count", "max_tokens", "author" aren't secrets;
-        // "account_password", "service_account_token", "refresh_tokens" are.
+        // "account_password", "service_account_token", "refresh_tokens" are; "next_page_token" isn't.
         let parts = nameParts(name)
         let lower = parts.joined(separator: "_")
         if ["author", "authors", "authored", "authored_at", "auth_type", "authorization_url"].contains(lower) { return false }
         if parts.contains(where: { ["count", "counts", "limit", "budget", "usage", "used"].contains($0) }) { return false }
         if parts.last == "tokens", parts.contains(where: { ["max", "input", "output", "total", "prompt", "completion", "cache"].contains($0) }) { return false }
+        // A paging cursor ("nextPageToken", "page_token", "continuationToken") must reach the
+        // next request as sent: masked, the next page is asked for with "[REDACTED]".
+        let paging = ["page", "next", "continuation", "cursor", "pagination"]
+        if let index = parts.firstIndex(where: { $0 == "token" || $0 == "tokens" }), index > 0, paging.contains(parts[index - 1]),
+           !parts.contains(where: { ["access", "refresh", "auth", "session", "id", "bearer", "api", "secret", "password"].contains($0) }) { return false }
         let secretParts = ["password", "passwd", "pwd", "secret", "token", "tokens", "apikey", "credential", "credentials", "dsn", "authorization"]
         if parts.contains(where: secretParts.contains) { return true }
         if lower.contains("api_key") || lower.contains("api-key") || lower.contains("private_key") || lower.contains("access_key")

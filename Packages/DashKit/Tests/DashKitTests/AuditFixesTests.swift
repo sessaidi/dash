@@ -32,6 +32,18 @@ struct AuditFixesTests {
         #expect(Sanitizer.nameParts("API_KEY") == ["api", "key"])
     }
 
+    @Test func pagingCursorsAreNotSecrets() {
+        // A masked cursor would ask for the next page with "[REDACTED]".
+        for name in ["nextPageToken", "pageToken", "next_page_token", "continuation_token", "continuationToken", "nextToken", "cursor_token"] {
+            #expect(!Sanitizer.isSecretName(name), "\(name)")
+        }
+        for name in ["accessToken", "refresh_token", "next_access_token", "token", "page_secret"] {
+            #expect(Sanitizer.isSecretName(name), "\(name)")
+        }
+        let cleaned = Sanitizer.clean(["items": [1], "nextPageToken": "CAoQAA", "accessToken": "abc"] as JSONValue)
+        #expect(cleaned["nextPageToken"] == "CAoQAA" && cleaned["accessToken"] == .string(Sanitizer.mask))
+    }
+
     @Test func hugeNumbersNeverTrap() async throws {
         #expect(DashDate.number(1e19) == "1e+19" && DashDate.number(42) == "42" && DashDate.number(1.5) == "1.5")
         let dataset = QueryDataset(name: "rows", summary: "") { _ in [["n": .number(1e19)], ["n": 2]] }
