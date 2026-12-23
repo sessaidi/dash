@@ -46,8 +46,9 @@ struct NoteFrontMatter: Equatable {
     }
 
     /// The front matter and the body after it. A file without front matter has an empty one.
+    /// Windows line endings are read as plain ones, so a CRLF file's block is still found.
     static func parse(_ source: String) -> (frontMatter: NoteFrontMatter, body: String) {
-        let lines = source.components(separatedBy: "\n")
+        let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         guard let end = closingLine(lines) else { return (NoteFrontMatter(), source) }
         var matter = NoteFrontMatter()
         var index = 1
@@ -80,10 +81,12 @@ struct NoteFrontMatter: Equatable {
     }
 
     /// `source` with `key` set to `value` (nil removes it). Only that key's lines change: other
-    /// lines (comments, nested maps, block text Dash doesn't model) stay as they were, since
-    /// another editor may own them.
+    /// lines (comments, nested maps, block text Dash doesn't model) and the line endings stay as
+    /// they were, since another editor may own them.
     static func setting(_ key: String, _ value: Value?, in source: String) -> String {
-        var lines = source.components(separatedBy: "\n")
+        let crlf = source.contains("\r\n")
+        let text = crlf ? source.replacingOccurrences(of: "\r\n", with: "\n") : source
+        var lines = text.components(separatedBy: "\n")
         let replacement = value.flatMap { $0.items.isEmpty ? nil : [line(key, $0)] } ?? []
         let result: String
         if let end = closingLine(lines) {
@@ -111,9 +114,9 @@ struct NoteFrontMatter: Equatable {
             result = lines.joined(separator: "\n")
         } else {
             guard !replacement.isEmpty else { return source }
-            result = "---\n" + replacement.joined(separator: "\n") + "\n---\n" + source
+            result = "---\n" + replacement.joined(separator: "\n") + "\n---\n" + text
         }
-        return result
+        return crlf ? result.replacingOccurrences(of: "\n", with: "\r\n") : result
     }
 
     /// The index of the line closing a front matter block that opens on the first line.

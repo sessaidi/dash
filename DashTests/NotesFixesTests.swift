@@ -69,4 +69,15 @@ struct NotesFixesTests {
         }
         #expect(NoteFrontMatter.parse(listSource).frontMatter["tags"] == .list(["a", "b, c", #"x "y""#]))
     }
+
+    @Test func crlfFrontMatterIsFoundAndEditedInPlace() {
+        let source = "---\r\nstatus: Open\r\nowner: ada\r\n---\r\nBody\r\n"
+        let (matter, body) = NoteFrontMatter.parse(source)
+        #expect(matter["status"] == .text("Open") && matter["owner"] == .text("ada"))
+        #expect(body == "Body\n")
+        let edited = NoteFrontMatter.setting("status", .text("Done"), in: source)
+        #expect(edited == "---\r\nstatus: Done\r\nowner: ada\r\n---\r\nBody\r\n")
+        // No second block.
+        #expect(edited.components(separatedBy: "---").count == 3)
+    }
 }
