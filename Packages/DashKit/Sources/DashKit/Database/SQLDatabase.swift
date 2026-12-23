@@ -64,7 +64,9 @@ public final class SQLDatabase: @unchecked Sendable {
         } catch {
             sqlite3_close_v2(connection)
             connection = nil
-            throw error
+            // Shown to the user in Settings: what's wrong with the file, not the statement that found out.
+            guard let error = error as? SQLError else { throw error }
+            throw SQLError(code: error.code, message: error.code == Int(SQLITE_NOTADB) ? "The file is damaged, or isn't a database." : error.message)
         }
     }
 

@@ -28,7 +28,7 @@ struct DatabaseSection: View {
                         .foregroundStyle(.orange)
                 }
                 LabeledContent("Size", value: Int64(status.bytes).formatted(.byteCount(style: .file)))
-                ForEach(tables, id: \.table) { LabeledContent($0.table, value: "\($0.rows) rows") }
+                ForEach(tables, id: \.table) { LabeledContent($0.table, value: $0.rows == 1 ? "1 row" : "\($0.rows.formatted()) rows") }
                 if spec.kind == .owned, host.databases.files != nil { copies(status) }
                 if let message { Text(message).foregroundStyle(.secondary) }
                 // On one row: on the section, each row would get them.
@@ -83,10 +83,12 @@ struct DatabaseSection: View {
     private func actions(_ status: DatabaseCenter.Status) -> some View {
         HStack {
             if let url = status.url, status.bytes > 0 {
-                if spec.kind == .owned {
-                    Button("Back Up Now") { run("Copied.") { try await host.databases.backUp(spec, of: item) } }
+                if status.failure == nil {
+                    if spec.kind == .owned {
+                        Button("Back Up Now") { run("Copied.") { try await host.databases.backUp(spec, of: item) } }
+                    }
+                    Button("Export…") { export() }
                 }
-                Button("Export…") { export() }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
             Spacer()

@@ -187,7 +187,8 @@ struct SQLDatabaseTests {
         let url = folder.appending(path: "t.sqlite")
         let text = Data(String(repeating: "not a database ", count: 100).utf8)
         try text.write(to: url)
-        #expect(throws: SQLError.self) { try SQLDatabase(url: url) }
+        let error = #expect(throws: SQLError.self) { try SQLDatabase(url: url) }
+        #expect(error?.localizedDescription == "The file is damaged, or isn't a database.")
         #expect(throws: SQLError.self) { try SQLDatabase(url: url, readOnly: true) }
         #expect(try Data(contentsOf: url) == text)
     }
