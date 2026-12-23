@@ -152,6 +152,19 @@ struct ActionQueueTests {
         #expect(shared.undo?.input["token"] == "share-4821-xyz")
     }
 
+    @Test func aFailedUndoThatIsRetriedMarksTheOriginalUndone() async throws {
+        let service = Service()
+        let queue = queue(service)
+        let moved = try await queue.submit(ActionRequest(action: "acme.issue.transition", input: ["key": "KAN-123", "status": "Done"], requester: .user))
+        service.failures = [HTTPError(service: "Acme", status: 400, message: "bad")]
+        let reversal = try await queue.undo(moved.id)
+        #expect(reversal.status == .failed && reversal.undoes == moved.id && queue.record(moved.id)?.undoneBy == nil)
+
+        let retried = await queue.retry(reversal.id)
+        #expect(retried?.status == .done && service.status["KAN-123"] == "To Do")
+        #expect(queue.record(moved.id)?.undoneBy == reversal.id && queue.record(moved.id)?.canUndo == false)
+    }
+
     @Test func unknownActionsAreRefused() async {
         await #expect(throws: ToolError.self) {
             try await queue(Service()).submit(ActionRequest(action: "acme.issue.delete", requester: .user))

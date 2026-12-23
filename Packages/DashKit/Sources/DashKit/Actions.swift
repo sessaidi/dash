@@ -177,6 +177,8 @@ public struct ActionRecord: Identifiable, Codable, Hashable, Sendable {
     public var undo: ActionUndo?
     /// The record that undid this one.
     public var undoneBy: UUID?
+    /// The record this one undoes, so a reversal that failed and is retried still marks it undone.
+    public var undoes: UUID?
 
     public init(id: UUID = UUID(), action: String, input: JSONValue, target: String, summary: String, requester: ActionRequester,
                 cause: String?, effect: ActionEffect, risk: ActionRisk, status: ActionStatus, maxAttempts: Int, createdAt: Date = .now) {
@@ -354,15 +356,22 @@ public final class ActionQueue {
         record.undo = nil
         record.status = .queued
         update(record)
-        return await run(record, with: executor)
+        let retried = await run(record, with: executor)
+        if retried.status == .done, let undone = retried.undoes, var original = self.record(undone), original.undoneBy == nil {
+            original.undoneBy = retried.id
+            update(original)
+        }
+        return retried
     }
 
     /// Reverses a done action by queuing its undo as the user's own request.
     @discardableResult
     public func undo(_ id: UUID) async throws -> ActionRecord {
         guard var record = record(id), record.canUndo, let undo = record.undo else { throw ToolError("This action can't be undone.") }
-        let reversed = try await submit(ActionRequest(action: undo.action, input: undo.input, requester: .user,
+        var reversed = try await submit(ActionRequest(action: undo.action, input: undo.input, requester: .user,
                                                       cause: "Undo of \(record.summary)"))
+        reversed.undoes = record.id
+        update(reversed)
         if reversed.status == .done {
             record.undoneBy = reversed.id
             update(record)

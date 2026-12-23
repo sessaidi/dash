@@ -67,7 +67,7 @@ struct FreshnessTests {
         #expect(object.jsonString().utf8.count <= 1000)
     }
 
-    @Test func versionIs26() {
-        #expect(DashKitInfo.version == "2.6.0")
+    @Test func versionIs27() {
+        #expect(DashKitInfo.version == "2.7.0")
     }
 }
