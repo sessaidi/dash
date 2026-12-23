@@ -100,6 +100,17 @@ struct RegistryParsingTests {
         }
         #expect(AddRegistrySheet.indexLocation(.gitlab(host: "gitlab.com", project: "a/b", ref: "HEAD")) == "gitlab.com/api/v4/projects/a%2Fb/repository/files/registry.json/raw")
     }
+
+    @Test func urlRegistriesAreHTTPSOnly() {
+        // Plain HTTP would carry the index, checksums and plugin zips in cleartext.
+        #expect(Registry.parse("http://cdn.example.com/dash/registry.json") == nil)
+        #expect(AddRegistrySheet.urlRegistry("http://cdn.example.com/dash/registry.json") == nil)
+        #expect(AddRegistrySheet.urlRegistry("cdn.example.com/dash/registry.json") == nil)
+        #expect(AddRegistrySheet.urlRegistry("https://cdn.example.com/dash/registry.json") == .url(URL(string: "https://cdn.example.com/dash/registry.json")!))
+        #expect(!Registry.isSecure(URL(string: "http://cdn.example.com/registry.json")!))
+        #expect(!Registry.isSecure(URL(string: "file:///tmp/registry.json")!))
+        #expect(Registry.isSecure(URL(string: "https://cdn.example.com/registry.json")!))
+    }
 }
 
 /// Loads every plugin the registry built (DASH_DIST=<registry>/dist), the way an install does.

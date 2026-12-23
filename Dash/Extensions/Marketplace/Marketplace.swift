@@ -125,6 +125,12 @@ final class MarketplaceFeature: DashExtension {
         /// A registry.json anywhere over HTTPS; plugin zips are next to it.
         case url(URL)
 
+        /// Whether a registry.json URL may be read: HTTPS only, since its index, checksums and
+        /// plugin zips would otherwise travel in cleartext and could be swapped on the way.
+        static func isSecure(_ url: URL) -> Bool {
+            url.scheme?.lowercased() == "https" && url.host() != nil
+        }
+
         var label: String {
             switch self {
             case .github(let repo, let ref): ref == "HEAD" ? repo : "\(repo)@\(ref)"
@@ -180,7 +186,8 @@ final class MarketplaceFeature: DashExtension {
                 return .gitlab(host: segments[0], project: segments.dropFirst().joined(separator: "/"), ref: ref)
             }
             if let url = URL(string: line), let scheme = url.scheme, ["http", "https"].contains(scheme), let host = url.host() {
-                if url.lastPathComponent.hasSuffix(".json") { return .url(url) }
+                // A registry.json and the zips next to it are native code: never over plain HTTP.
+                if url.lastPathComponent.hasSuffix(".json") { return isSecure(url) ? .url(url) : nil }
                 var segments = url.pathComponents.filter { $0 != "/" }
                 var ref = "HEAD"
                 // …/tree/<branch> (GitHub) or …/-/tree/<branch> (GitLab)
@@ -221,6 +228,7 @@ final class MarketplaceFeature: DashExtension {
         case .github(let repo, _): return try await client.file(repo, path: path, ref: commit)
         case .gitlab(let host, let project, _): return try await gitlab(host).file(project, path: path, ref: commit)
         case .url(let index):
+            guard Registry.isSecure(index) else { throw ToolError("\(index.absoluteString) isn't HTTPS: registries are read over HTTPS only.") }
             let url = index.deletingLastPathComponent().appending(path: path)
             guard path == "registry.json" || url.absoluteString.hasPrefix(index.deletingLastPathComponent().absoluteString) else { throw ToolError("\(path) is outside the registry.") }
             let (data, _) = try await HTTP.send(URLRequest(url: path == "registry.json" ? index : url), service: "Registry")
@@ -1143,7 +1151,7 @@ struct AddRegistrySheet: View {
         switch kind {
         case .github: return text.split(separator: "/").count == 2 ? .github(repo: text, ref: ref) : nil
         case .gitlab: return text.split(separator: "/").count >= 2 ? .gitlab(host: host.trimmingCharacters(in: .whitespaces), project: text, ref: ref) : nil
-        case .url: return URL(string: text).map { .url($0) }
+        case .url: return Self.urlRegistry(text)
         }
     }
 
@@ -1176,6 +1184,12 @@ struct AddRegistrySheet: View {
         }
         .formStyle(.grouped)
         .frame(width: 480)
+    }
+
+    /// A registry.json URL typed in the URL tab: HTTPS only (see `Registry.isSecure`).
+    static func urlRegistry(_ text: String) -> MarketplaceFeature.Registry? {
+        guard let url = URL(string: text), MarketplaceFeature.Registry.isSecure(url) else { return nil }
+        return .url(url)
     }
 
     /// Where registry.json is fetched from, shown so the user can check it.
