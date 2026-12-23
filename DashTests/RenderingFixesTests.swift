@@ -71,3 +71,18 @@ struct DirectiveFilterTests {
         #expect(String(text.characters) == "Hi" && document.bodyLineOffset == 4)
     }
 }
+
+/// The mascot's bubble shows this ask's answer, never an older one.
+@MainActor
+struct MascotAnswerTests {
+    private func entry(_ kind: ChatEntry.Kind) -> ChatEntry { ChatEntry(id: UUID().uuidString, kind: kind) }
+
+    @Test func onlyTextAfterTheAskCounts() {
+        let before = [entry(.user("first")), entry(.text("old answer"))]
+        #expect(MascotOverlay.answer(in: before + [entry(.user("second"))], since: before.count) == nil)
+        #expect(MascotOverlay.answer(in: before + [entry(.user("second")), entry(.notice("Dashii stopped.", isError: true))], since: before.count) == "Dashii stopped.")
+        #expect(MascotOverlay.answer(in: before + [entry(.user("second")), entry(.text("a")), entry(.notice("n", isError: false)), entry(.text("new"))], since: before.count) == "new")
+        // The conversation was cleared meanwhile.
+        #expect(MascotOverlay.answer(in: [entry(.text("x"))], since: 5) == nil)
+    }
+}

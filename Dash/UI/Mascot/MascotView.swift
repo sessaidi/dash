@@ -15,6 +15,8 @@ struct MascotOverlay: View {
     @State private var dragOffset = CGSize.zero
     @State private var question = ""
     @State private var awaitingAnswer = false
+    /// Where the transcript ended when the bubble's question was sent: its answer comes after.
+    @State private var askStart = 0
     @State private var mouseMonitor: Any?
     @State private var localMonitor: Any?
     @State private var petting = false
@@ -145,9 +147,12 @@ struct MascotOverlay: View {
             .onChange(of: chat.isRunning) { _, running in
                 guard !running, awaitingAnswer else { return }
                 awaitingAnswer = false
-                let answer = chat.transcript.last { if case .text = $0.kind { return true }; return false }
                 let windowChatVisible = chat.isPanelVisible && NSApp.isActive
-                if case .text(let text)? = answer?.kind, desktop || !windowChatVisible { controller.showAnswer(text) } else { controller.dismiss() }
+                if let text = Self.answer(in: chat.transcript, since: askStart), desktop || !windowChatVisible {
+                    controller.showAnswer(text)
+                } else {
+                    controller.dismiss()
+                }
             }
         }
     }
@@ -208,9 +213,20 @@ struct MascotOverlay: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !chat.isRunning else { return }
         awaitingAnswer = true
+        askStart = chat.transcript.count
         question = ""
         controller.touch()
         chat.send(trimmed)
+    }
+
+    /// What the bubble shows when an ask finishes: the turn's last text, or else its last notice
+    /// (an error, say). nil when the turn wrote neither, rather than an older answer.
+    nonisolated static func answer(in transcript: [ChatEntry], since start: Int) -> String? {
+        let turn = transcript.dropFirst(min(max(start, 0), transcript.count))
+        if let text = turn.reversed().lazy.compactMap({ entry -> String? in if case .text(let text) = entry.kind { text } else { nil } }).first {
+            return text
+        }
+        return turn.reversed().lazy.compactMap { entry -> String? in if case .notice(let text, _) = entry.kind { text } else { nil } }.first
     }
 
     /// Dashii's gaze follows the pointer anywhere on screen (desktop) or in the window.
