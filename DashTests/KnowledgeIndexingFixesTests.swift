@@ -74,4 +74,57 @@ struct KnowledgeIndexingFixesTests {
         #expect(report.parsed == 1 && report.removed == 1)
         #expect(try await supertypes() == ["sym:\(root.path)/Shapes.swift#Base"])
     }
+
+    // MARK: Files read through other files
+
+    @Test func aChangedGoConstantReparsesTheFilesUsingIt() async throws {
+        let root = try makeFixtureRepo([
+            "go.mod": "module example.com/acme\n",
+            "api/paths.go": "package api\n\nconst Base = \"/v1\"\n",
+            "api/server.go": """
+                package api
+
+                import "github.com/go-chi/chi/v5"
+
+                func Router() {
+                \tr := chi.NewRouter()
+                \tr.Get(Base+"/users", listUsers)
+                }
+                """,
+            "api/other.go": "package api\n\nfunc helper() int { return 1 }\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.node("endpoint:GET /v1/users") != nil)
+
+        // An edit that leaves the package's constants alone parses only that file.
+        try "package api\n\nfunc helper() int { return 2 }\n".write(to: root.appending(path: "api/other.go"), atomically: true, encoding: .utf8)
+        #expect(try await KnowledgeExtension.index(root.path, store: store, history: false).parsed == 1)
+
+        // The constant changes: server.go spells its route with it, so it's parsed again.
+        try "package api\n\nconst Base = \"/v2\"\n".write(to: root.appending(path: "api/paths.go"), atomically: true, encoding: .utf8)
+        let report = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(report.parsed == 3)
+        #expect(try await store.node("endpoint:GET /v2/users") != nil)
+    }
+
+    @Test func aNewFileResolvesRelativeImportsThatPointedAtNothing() async throws {
+        let root = try makeFixtureRepo([
+            "web/app.ts": "import { add } from './util'\n\nexport function main() { return add(1, 2) }\n",
+            "web/other.ts": "export const x = 1\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        let app = "file:\(root.path)/web/app.ts"
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.importTargets(repo: "repo:" + root.path)[app] == ["pkg:typescript:./util"])
+
+        try "export function add(a: number, b: number) { return a + b }\n".write(to: root.appending(path: "web/util.ts"), atomically: true, encoding: .utf8)
+        let report = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(report.parsed == 2)
+        #expect(try await store.importTargets(repo: "repo:" + root.path)[app] == ["file:\(root.path)/web/util.ts"])
+        #expect(CodeIndexer.isUnresolvedRelative("pkg:typescript:./util") && !CodeIndexer.isUnresolvedRelative("pkg:typescript:react"))
+        #expect(!CodeIndexer.isUnresolvedRelative("pkg:markdown:https://example.com") && !CodeIndexer.isUnresolvedRelative("pkg:go:fmt"))
+    }
 }

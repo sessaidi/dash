@@ -107,11 +107,16 @@ struct CodeIndexer: Sendable {
             try await store.replaceFiles(repo: repoID, batch)
             batch.removeAll(keepingCapacity: true)
         }
-        for path in files {
+        // A Go package's string constants spell routes in its other files and in the files that
+        // import it: path → hash of the constants a file declares (none: no entry).
+        var goConstants = try await store.meta("go-constants:" + repoID).flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
+        let storedGoConstants = goConstants
+        var constantDirectories = Set<String>()
+        func process(_ path: String, force: Bool) async throws {
             let url = root.appending(path: path)
-            guard let language = CodeParser.language(of: path) else { continue }
+            guard let language = CodeParser.language(of: path) else { return }
             let stamp = Self.stamp(url)
-            if let stamp, known[path] != nil, stamps[path] == stamp { continue }
+            if !force, let stamp, known[path] != nil, stamps[path] == stamp { return }
             // Reading, parsing and extracting one file create many short-lived Foundation
             // objects: drain them per file rather than at the end of the run.
             let prepared: (hash: String, text: String)? = autoreleasepool {
@@ -119,11 +124,18 @@ struct CodeIndexer: Sendable {
                       let text = String(data: data, encoding: .utf8) else { return nil }
                 return (SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), text)
             }
-            guard let prepared else { continue }
+            guard let prepared else { return }
             if let stamp { freshStamps[path] = stamp }
             let hash = prepared.hash
-            if known[path] == hash { continue }
+            if !force && known[path] == hash { return }
             if known[path] != nil { touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path)) }
+            if language == "go" && !path.hasSuffix("_test.go") {
+                let constants = Self.constantsHash(prepared.text)
+                if goConstants[path] != constants {
+                    goConstants[path] = constants
+                    constantDirectories.insert(Self.directory(of: path))
+                }
+            }
             let (fileGraph, kept) = autoreleasepool { () -> (KnowledgeStore.FileGraph, ChangedFile) in
                 let text = prepared.text
                 let parsed = CodeParser.parse(text, language: language)
@@ -147,8 +159,16 @@ struct CodeIndexer: Sendable {
             report.symbols += kept.symbols.count
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
+        for path in files { try await process(path, force: false) }
         let current = Set(files)
         let gone = indexed.keys.filter { !current.contains($0) }
+        for path in gone where goConstants.removeValue(forKey: path) != nil { constantDirectories.insert(Self.directory(of: path)) }
+        // Files that read what changed elsewhere are parsed again though their own text is the same
+        // (everything was parsed when nothing was known).
+        let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, files: files, sameFiles: sameFiles)
+        for path in files where readers.contains(path) && !parsedPaths.contains(path) {
+            try await process(path, force: true)
+        }
         for path in gone {
             touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path))
             try await store.removeSymbolCalls(repo: repoID, path: root.path + "/" + path)
@@ -158,6 +178,9 @@ struct CodeIndexer: Sendable {
         }
         try await flush()
         try await store.setFileStamps(repo: repoID, freshStamps, removing: gone)
+        if goConstants != storedGoConstants, let data = try? JSONEncoder().encode(goConstants) {
+            try await store.setMeta("go-constants:" + repoID, String(decoding: data, as: UTF8.self))
+        }
 
         // Directories: new or changed ones get a fresh `updated` (so Claude looks again);
         // directories without files any more go. Nothing to do when no file came, went or changed.
@@ -278,6 +301,51 @@ struct CodeIndexer: Sendable {
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
         return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)-\(info.st_size)"
+    }
+
+    /// Files whose graph depends on other files that changed, beyond their own text: Go files of a
+    /// package whose constants changed, and the Go files importing it; and when files came or went
+    /// (`sameFiles` false), manifests, tsconfig and CI workflows (they name the repository's paths)
+    /// and files with relative imports that didn't resolve to a file.
+    func dependents(of constantDirectories: Set<String>, files: [String], sameFiles: Bool) async throws -> Set<String> {
+        guard !constantDirectories.isEmpty || !sameFiles else { return [] }
+        var result = Set<String>()
+        for path in files where path.hasSuffix(".go") && !path.hasSuffix("_test.go") && constantDirectories.contains(Self.directory(of: path)) {
+            result.insert(path)
+        }
+        let imports = try await store.importTargets(repo: repoID)
+        let packages = Set(constantDirectories.map { $0.isEmpty ? repoID : directoryID($0) })
+        let filePrefix = "file:" + root.path + "/"
+        for (file, targets) in imports where file.hasPrefix(filePrefix) {
+            let path = String(file.dropFirst(filePrefix.count))
+            if path.hasSuffix(".go") && !targets.isDisjoint(with: packages) { result.insert(path) }
+            if !sameFiles && targets.contains(where: Self.isUnresolvedRelative) { result.insert(path) }
+        }
+        if !sameFiles {
+            for path in files {
+                let name = (path as NSString).lastPathComponent
+                if name == "package.json" || (name.hasPrefix("tsconfig") && name.hasSuffix(".json")) || CIExtractor.system(path) != nil { result.insert(path) }
+            }
+        }
+        return result
+    }
+
+    /// A package node standing for a relative import that matched no file ("pkg:typescript:./util").
+    static func isUnresolvedRelative(_ target: String) -> Bool {
+        guard target.hasPrefix("pkg:") else { return false }
+        let rest = target.dropFirst(4)
+        guard let colon = rest.firstIndex(of: ":") else { return false }
+        let language = rest[..<colon], name = rest[rest.index(after: colon)...]
+        if ["typescript", "javascript", "vue"].contains(language) { return name.hasPrefix(".") }
+        if ["markdown", "terraform", "makefile"].contains(language) { return !name.hasPrefix("/") && !name.hasPrefix("#") && !name.contains(":") }
+        return false
+    }
+
+    /// A hash of the string constants a Go file declares, nil when it has none.
+    static func constantsHash(_ text: String) -> String? {
+        let constants = SourceScan.goConstants(text)
+        guard !constants.isEmpty else { return nil }
+        return KnowledgeAnalysis.stableHash(constants.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n"))
     }
 
     /// `inherits` edges from a type to the repository's types named as its supertypes: those in its
