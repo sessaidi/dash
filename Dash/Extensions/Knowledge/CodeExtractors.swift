@@ -345,8 +345,9 @@ final class ExtractionInput {
     }
 
     /// The arguments of the call whose "(" is at `open`, split at top-level commas and trimmed,
-    /// and the offset just past its ")". Nil when it doesn't close within `limit` characters.
-    func arguments(at open: Int, limit: Int = 6000) -> (ranges: [NSRange], end: Int)? {
+    /// and the offset just past its ")". Nil when it doesn't close within `limit` characters (a
+    /// handler or a group's routes written in place can be long).
+    func arguments(at open: Int, limit: Int = 200_000) -> (ranges: [NSRange], end: Int)? {
         SourceScan.arguments(units, at: open, limit: limit)
     }
 

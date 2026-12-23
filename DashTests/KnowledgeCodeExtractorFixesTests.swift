@@ -83,6 +83,16 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(common == ["getUser": ["json", "find"], "remove": ["drop"], "Store": [], "Store.load": ["fetchAll"]])
     }
 
+    // MARK: Routes
+
+    @Test func readsLongGroupsAndHandlers() throws {
+        let many = (0..<120).map { "\t\tr.Get(\"/resource\($0)/{id}\", handlers.GetResource\($0)) // number \($0)\n" }.joined()
+        let go = try routes("api/routes.go", "package api\n\nimport \"github.com/go-chi/chi/v5\"\n\nfunc Router() {\n\tr := chi.NewRouter()\n\tr.Route(\"/api/v1\", func(r chi.Router) {\n\(many)\t})\n}\n")
+        #expect(go.count == 120 && go.keys.allSatisfy { $0.hasPrefix("GET /api/v1/resource") })
+        let body = String(repeating: "  await charge(req.body, { retries: 3 })\n", count: 200)
+        #expect(try routes("web/server.ts", "import express from 'express'\n\nconst app = express()\napp.post('/orders', async (req, res) => {\n\(body)})\n") == ["POST /orders": ""])
+    }
+
     // MARK: Comments and literals
 
     @Test func readsGoConstantSumsQuickly() {
