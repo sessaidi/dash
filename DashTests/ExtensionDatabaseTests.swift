@@ -199,4 +199,18 @@ struct ExtensionDatabaseTests {
         try #expect(reader.sql?.count("notes") == 2)
         #expect(center.reading(item.databases[0], of: item, models: [], versions: 2...2) == nil)
     }
+
+    // MARK: DashQL
+
+    @Test func sharedSQLTablesCanBeQueried() async throws {
+        let item = Shelf(databases: [.owned(migrations: [SQLMigration(1, """
+            CREATE TABLE loans(book TEXT, days INTEGER); CREATE TABLE private(note TEXT);
+            INSERT INTO loans VALUES ('one', 3), ('two', 12);
+            """)], exports: ["loans"])])
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "dash-tests-\(UUID())")!), extensions: [item], inMemory: true)
+        #expect(DashQL.datasets(of: item, host: host).map(\.name) == ["shelf_loans"])
+        let result = try await DashQL.engine(host: host).run("from shelf_loans | where days > 5 | select book")
+        #expect(result.json["rows"]?.array?.first?["book"]?.string == "two" || result.json.jsonString().contains("two"))
+        #expect(!result.json.jsonString().contains("one"))
+    }
 }

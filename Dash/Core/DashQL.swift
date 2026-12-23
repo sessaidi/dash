@@ -8,7 +8,34 @@ import Foundation
 enum DashQL {
     static func engine(host: ExtensionHost) -> QueryEngine {
         WidgetQuery.me = me(host: host)
-        return QueryEngine(datasets: builtIn(host: host) + host.extensions.filter { host.isEnabled($0) }.flatMap(\.datasets), me: me(host: host))
+        return QueryEngine(datasets: builtIn(host: host) + host.extensions.filter { host.isEnabled($0) }.flatMap { datasets(of: $0, host: host) }, me: me(host: host))
+    }
+
+    /// What an extension declares. One that declares nothing but shares SQL tables gets a dataset
+    /// per table, named "<extension>_<table>".
+    static func datasets(of item: any DashExtension, host: ExtensionHost) -> [QueryDataset] {
+        let declared = item.datasets
+        guard declared.isEmpty else { return declared }
+        return item.databases.flatMap { spec -> [QueryDataset] in
+            guard spec.models.isEmpty, !spec.exports.isEmpty, let database = try? host.database(spec.name, of: item).sql else { return [] }
+            return spec.exports.compactMap { table in tableDataset(table, database, of: item) }
+        }
+    }
+
+    /// Rows a table's dataset reads at most.
+    nonisolated static let maxTableRows = 10_000
+
+    private static func tableDataset(_ table: String, _ database: SQLDatabase, of item: any DashExtension) -> QueryDataset? {
+        guard let columns = try? database.rows("SELECT name, type FROM pragma_table_info(?)", table), !columns.isEmpty else { return nil }
+        let fields = columns.map { column in
+            let type = column.string("type")?.uppercased() ?? ""
+            let isNumber = ["INT", "REAL", "NUM", "FLOA", "DOUB"].contains { type.contains($0) }
+            return QueryDataset.Field(column.string("name") ?? "", isNumber ? "number" : "string")
+        }
+        let name = (item.id + "_" + table).replacingOccurrences(of: "-", with: "_")
+        return QueryDataset(name: name, summary: "\(item.name)'s table “\(table)” (its first \(maxTableRows) rows).", fields: fields) { _ in
+            try await database.perform { try $0.rows("SELECT * FROM \(SQLDatabase.quoted(table)) LIMIT \(maxTableRows)").map(\.json) }
+        }
     }
 
     /// The statements enabled extensions add to DashQL, first one wins when two claim the same words.
