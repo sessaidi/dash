@@ -168,6 +168,10 @@ private struct EngineSettings: View {
                         Circle().fill(HealthPanel.color(status.level)).frame(width: 7, height: 7)
                         Text(settings.isClaudeConfigured ? status.title : "Set up Dashii’s engine").fontWeight(.semibold)
                     }
+                    if settings.isClaudeConfigured {
+                        Text(status.detail).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 3) {
                         line("Engine", usage.version ?? (settings.isClaudeConfigured ? "Found" : "Not found"))
                         if let auth = usage.auth {
@@ -178,7 +182,7 @@ private struct EngineSettings: View {
                         }
                         if let date = usage.refreshedAt { line("Last checked", date.formatted(.relative(presentation: .named))) }
                     }.font(.callout)
-                    if let error = usage.error { Text(error).font(.callout).foregroundStyle(.orange) }
+                    if let error = usage.error, error != status.detail { Text(error).font(.callout).foregroundStyle(.orange) }
                 }
                 Spacer(minLength: 0)
                 HStack {

@@ -113,6 +113,7 @@ final class ChatSession {
     /// The rules the running session was started with; a change starts a fresh session.
     @ObservationIgnored private var codeRules: String?
     @ObservationIgnored private var codeStarted = Date()
+    @ObservationIgnored private var codeSleep = SleepMeter()
     /// Whether Dash's tools connected, from the session's first message (it comes once per session).
     @ObservationIgnored private var sessionToolsConnected: Bool?
     @ObservationIgnored private var turnToolsConnected: Bool?
@@ -427,6 +428,7 @@ final class ChatSession {
         do {
             let session = try claudeCodeSession()
             codeStarted = Date()
+            codeSleep = SleepMeter()
             turnToolsConnected = sessionToolsConnected
             codeLiveID = UUID().uuidString
             try session.send(content: [["type": "text", "text": .string(prompt)]] + attachments.map(\.block))
@@ -445,7 +447,7 @@ final class ChatSession {
             }
             DashiiHealth.shared.record(source: "chat", toolsConnected: turnToolsConnected,
                                        ok: !result.isError || result.subtype == "error_during_execution",
-                                       error: result.isError ? (result.result ?? result.subtype) : nil, started: codeStarted)
+                                       error: result.isError ? (result.result ?? result.subtype) : nil, started: codeStarted, slept: codeSleep.slept)
             if result.isError, result.subtype != "error_during_execution" {
                 notice("Dashii: \(result.result ?? result.subtype)", isError: true)
             } else if result.subtype == "error_during_execution" {
@@ -458,7 +460,7 @@ final class ChatSession {
             transcript += live
             DashLog.error("Claude Code turn failed: \(error.localizedDescription)", category: "claude")
             DashiiHealth.shared.record(source: "chat", toolsConnected: turnToolsConnected, ok: false,
-                                       error: error.localizedDescription, started: codeStarted)
+                                       error: error.localizedDescription, started: codeStarted, slept: codeSleep.slept)
             notice(error.localizedDescription, isError: true)
         }
     }

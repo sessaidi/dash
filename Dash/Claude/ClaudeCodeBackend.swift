@@ -58,16 +58,29 @@ struct ClaudeCodeService: DashiiService {
         if let effort { options.effort = effort }
         if let model { options.model = model }
         if let outputSchema { options.jsonSchema = outputSchema.claudeCode }
-        let started = Date()
-        for try await message in query(prompt, options: options) {
-            guard case .result(let result) = message else { continue }
-            DashLog.info("Claude Code \(options.model ?? settings.model) \(result.subtype) turns=\(result.numTurns) cost=$\(String(format: "%.4f", result.totalCostUSD)) in \(Int(Date().timeIntervalSince(started) * 1000))ms", category: "claude")
-            ClaudeUsage.shared.record(source: source ?? "plugin", model: options.model ?? settings.model, effort: options.effort, result: result)
-            if result.isError { throw ToolError("Dashii: \(result.result ?? result.subtype)") }
-            if let structured = result.structuredOutput { return structured.line }
-            return result.result ?? ""
+        let started = Date(), sleep = SleepMeter()
+        // Dashii's health follows these requests too; one the caller cancelled says nothing.
+        var recorded = false
+        do {
+            for try await message in query(prompt, options: options) {
+                guard case .result(let result) = message else { continue }
+                DashLog.info("Claude Code \(options.model ?? settings.model) \(result.subtype) turns=\(result.numTurns) cost=$\(String(format: "%.4f", result.totalCostUSD)) in \(Int(Date().timeIntervalSince(started) * 1000))ms", category: "claude")
+                ClaudeUsage.shared.record(source: source ?? "plugin", model: options.model ?? settings.model, effort: options.effort, result: result)
+                DashiiHealth.shared.record(source: source ?? "plugin", toolsConnected: nil, ok: !result.isError,
+                                           error: result.isError ? (result.result ?? result.subtype) : nil, started: started, slept: sleep.slept, background: true)
+                recorded = true
+                if result.isError { throw ToolError("Dashii: \(result.result ?? result.subtype)") }
+                if let structured = result.structuredOutput { return structured.line }
+                return result.result ?? ""
+            }
+            throw ToolError("Dashii ended without a result.")
+        } catch {
+            if !recorded, !(error is CancellationError), !Task.isCancelled {
+                DashiiHealth.shared.record(source: source ?? "plugin", toolsConnected: nil, ok: false, error: error.localizedDescription,
+                                           started: started, slept: sleep.slept, background: true)
+            }
+            throw error
         }
-        throw ToolError("Dashii ended without a result.")
     }
 }
 

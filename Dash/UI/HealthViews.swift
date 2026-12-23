@@ -101,11 +101,12 @@ struct RunRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: run.ok && run.toolsConnected != false ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                .foregroundStyle(run.ok && run.toolsConnected != false ? Color.green : Color.red)
+            let good = run.ok && run.toolsConnected != false
+            Image(systemName: run.wasInterrupted ? "moon.zzz.fill" : good ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                .foregroundStyle(run.wasInterrupted ? Color.secondary : good ? .green : .red)
             Text(run.source).font(.caption.monospaced())
-            if run.toolsConnected == false { Badge("tools", tone: .danger) }
-            Text(run.error ?? String(format: "%.1f s", run.seconds)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if run.toolsConnected == false, !run.wasInterrupted { Badge("tools", tone: .danger) }
+            Text(run.wasInterrupted ? "Stopped: the Mac went to sleep" : run.error ?? String(format: "%.1f s", run.seconds)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             Text(run.at, format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.tertiary)
         }

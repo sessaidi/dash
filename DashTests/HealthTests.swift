@@ -12,18 +12,65 @@ struct HealthTests {
         #expect(health.status(engine: nil, loggedIn: nil, engineError: "claude not found").level == .down)
         #expect(health.status(engine: "2.1", loggedIn: false, engineError: nil).title == "Not logged in")
         #expect(health.status(engine: "2.1", loggedIn: true, engineError: nil).level == .unknown)
-        health.record(source: "chat", toolsConnected: true, ok: true, error: nil, started: .now)
+        health.record(source: "chat", toolsConnected: true, ok: true, error: nil, started: .now, slept: false)
         #expect(health.status(engine: "2.1", loggedIn: true, engineError: nil).level == .healthy)
-        health.record(source: "agent.sre.oncall", toolsConnected: false, ok: false, error: "Dash's tools didn't connect.", started: .now)
+        health.record(source: "agent.sre.oncall", toolsConnected: false, ok: false, error: "Dash's tools didn't connect.", started: .now, slept: false)
         #expect(health.status(engine: "2.1", loggedIn: true, engineError: nil).title == "Dashii's tools didn't connect")
-        health.record(source: "chat", toolsConnected: true, ok: false, error: "overloaded", started: .now)
+        health.record(source: "chat", toolsConnected: true, ok: false, error: "overloaded", started: .now, slept: false)
         #expect(health.status(engine: "2.1", loggedIn: true, engineError: nil).level == .down)
+    }
+
+    private func status(_ health: DashiiHealth) -> DashiiHealth.Status { health.status(engine: "2.1", loggedIn: true, engineError: nil) }
+
+    @Test func aFailureSaysWhichRunWhenAndWhy() throws {
+        let defaults = UserDefaults(suiteName: "health-\(UUID())")!
+        let old = DashiiHealth.Run(at: .now.addingTimeInterval(-5 * 86_400), source: "agent.sre.oncall", toolsConnected: true, ok: false, error: "overloaded", seconds: 3)
+        defaults.set(try JSONEncoder().encode([old]), forKey: "health.runs")
+        let status = status(DashiiHealth(defaults: defaults))
+        #expect(status.title == "The last run failed")
+        #expect(status.detail.hasPrefix("Agent sre.oncall, on ") && status.detail.hasSuffix(": overloaded"))
+        #expect(status.detail.contains(old.at.formatted(.dateTime.day().month(.wide).hour().minute())))
+    }
+
+    @Test func aBackgroundRequestThatWorksClearsAnOldFailure() {
+        let health = health()
+        health.record(source: "agent.sre.oncall", toolsConnected: true, ok: false, error: "overloaded", started: .now, slept: false)
+        for _ in 0..<50 { health.record(source: "extension.knowledge/understand", toolsConnected: nil, ok: true, error: nil, started: .now, slept: false, background: true) }
+        #expect(status(health).level == .healthy)
+        #expect(status(health).detail.hasSuffix("(Knowledge: understand)."))
+        // One line for them all: the agent's run is still listed.
+        #expect(health.runs.map(\.source) == ["extension.knowledge/understand", "agent.sre.oncall"])
+        // They can't tell whether Dash's tools connect.
+        health.record(source: "chat", toolsConnected: false, ok: true, error: nil, started: .now, slept: false)
+        health.record(source: "extension.knowledge/understand", toolsConnected: nil, ok: true, error: nil, started: .now, slept: false, background: true)
+        #expect(status(health).title == "Dashii's tools didn't connect")
+        // And two that fail in a row are a failure like any other.
+        for _ in 0..<2 { health.record(source: "extension.knowledge/understand", toolsConnected: nil, ok: false, error: "limit reached", started: .now, slept: false, background: true) }
+        health.record(source: "chat", toolsConnected: true, ok: false, error: "limit reached", started: .now, slept: false)
+        #expect(status(health).level == .down)
+    }
+
+    @Test func aRunCutShortBySleepIsntAFailure() throws {
+        let health = health(), started = Date.now.addingTimeInterval(-600)
+        #expect(!SleepMeter().slept && SleepMeter.asleepSinceBoot >= 0)
+        health.record(source: "chat", toolsConnected: true, ok: true, error: nil, started: started, slept: false)
+        // The Mac slept while they ran.
+        health.record(source: "agent.sre.oncall", toolsConnected: false, ok: false, error: "Dash's tools didn't connect.", started: started, slept: true)
+        health.record(source: "agent.sre.oncall", toolsConnected: true, ok: false, error: "network", started: started, slept: true)
+        #expect(health.runs.prefix(2).allSatisfy { $0.wasInterrupted })
+        #expect(status(health).level == .healthy)
+        // It didn't: a real failure.
+        health.record(source: "agent.sre.oncall", toolsConnected: true, ok: false, error: "network", started: started, slept: false)
+        #expect(status(health).title == "The last run failed")
+        // Runs saved before Dash looked at sleep: the engine's own words say it.
+        let saved = #"{"id":"\#(UUID())","at":0,"source":"agent.sre.oncall","toolsConnected":true,"ok":false,"error":"API Error: Your computer went to sleep mid-response.","seconds":9}"#
+        #expect(try JSONDecoder().decode(DashiiHealth.Run.self, from: Data(saved.utf8)).wasInterrupted)
     }
 
     @Test func runsAreKeptAcrossLaunchesNewestFirst() {
         let defaults = UserDefaults(suiteName: "health-\(UUID())")!
         let health = DashiiHealth(defaults: defaults)
-        for index in 0..<45 { health.record(source: "chat \(index)", toolsConnected: true, ok: true, error: nil, started: .now) }
+        for index in 0..<45 { health.record(source: "chat \(index)", toolsConnected: true, ok: true, error: nil, started: .now, slept: false) }
         let again = DashiiHealth(defaults: defaults)
         #expect(again.runs.count == 40 && again.runs.first?.source == "chat 44")
     }
