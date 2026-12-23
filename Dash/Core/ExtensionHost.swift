@@ -28,8 +28,8 @@ final class ExtensionHost: ExtensionContext {
     var selectedPageID: UUID? = UUID(uuidString: DashDefaults.shared.string(forKey: "dash.selectedPage") ?? "") {
         didSet { DashDefaults.shared.set(selectedPageID?.uuidString, forKey: "dash.selectedPage") }
     }
-    /// The page's layout is unlocked (⌘E, or press and hold a widget's header): widgets wiggle and
-    /// can be moved, resized, removed and added from the gallery.
+    /// The page's layout is unlocked (⌘E, or press and hold a widget's header): widgets can be
+    /// moved, resized, removed and added from the gallery.
     var layoutEditing = false
     /// The widget gallery sheet is open.
     var widgetGalleryVisible = false

@@ -7,7 +7,6 @@ struct WidgetCard: View {
     @Environment(ExtensionHost.self) private var host
     @Environment(\.isGridEditing) private var editing
     @State private var showSettings = false
-    @State private var wiggle = false
     /// The widget's menu shows when the pointer is over it (no card to anchor it otherwise).
     @State private var hovering = false
     /// Width of the controls the widget puts in the header, kept clear of the title.
@@ -130,11 +129,6 @@ struct WidgetCard: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
-        // The home-screen wiggle: a tiny alternating tilt, out of phase from card to card.
-        .rotationEffect(.degrees(editing ? (wiggle ? 0.35 : -0.35) : 0))
-        .animation(editing ? .easeInOut(duration: 0.13 + Double(abs(widget.id.hashValue) % 5) * 0.01).repeatForever(autoreverses: true) : .default,
-                   value: wiggle)
-        .onChange(of: editing, initial: true) { _, on in wiggle = on }
         .contextMenu { menuItems }
         .popover(isPresented: $showSettings, arrowEdge: .bottom) {
             WidgetSettingsForm(widget: widget, type: type, context: context)
