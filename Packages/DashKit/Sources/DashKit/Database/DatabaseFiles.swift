@@ -1,5 +1,6 @@
 import CoreData
 import Foundation
+import SQLite3
 import SwiftData
 
 /// A database just opened, off the main thread if need be; `ExtensionDatabase` wraps it.
@@ -29,9 +30,6 @@ public struct OpenedDatabase: Sendable {
 public struct DatabaseFiles: Sendable {
     /// ~/Library/Application Support/Dash/Data
     public static var defaultRoot: URL { URL.applicationSupportDirectory.appending(path: "Dash/Data", directoryHint: .isDirectory) }
-    /// Copies kept of each database.
-    public static let keptBackups = 3
-
     public let root: URL
 
     public init(root: URL = DatabaseFiles.defaultRoot) {
@@ -159,10 +157,16 @@ public struct DatabaseFiles: Sendable {
     /// Copies a database into its extension's Backups folder and drops the oldest copies.
     @discardableResult
     public func backUp(_ spec: DatabaseSpec, of owner: String, reason: String = "manual", now: Date = .now) throws -> URL {
-        let source = url(spec, of: owner)
-        let destination = backupsFolder(of: owner).appending(path: "\(spec.name)-\(Self.stamp(now))-\(reason).\(source.pathExtension)")
+        try Self.backUp(url(spec, of: owner), named: spec.name, into: backupsFolder(of: owner), reason: reason, keep: spec.copies, now: now)
+    }
+
+    /// Copies any SQLite file to "<folder>/<name>-<date>-<reason>.<ext>" and drops the oldest
+    /// copies of that name. Dash's own store is copied this way too.
+    @discardableResult
+    public static func backUp(_ source: URL, named name: String, into folder: URL, reason: String, keep: Int, now: Date = .now) throws -> URL {
+        let destination = folder.appending(path: "\(name)-\(stamp(now))-\(reason).\(source.pathExtension)")
         try SQLDatabase(url: source, readOnly: true).copy(to: destination)
-        for old in backups(spec, of: owner).dropFirst(Self.keptBackups) { Self.remove(old.url) }
+        for old in copies(of: name, in: folder, extension: source.pathExtension).dropFirst(keep) { remove(old.url) }
         return destination
     }
 
@@ -176,11 +180,12 @@ public struct DatabaseFiles: Sendable {
 
     /// A database's copies, newest first.
     public func backups(_ spec: DatabaseSpec, of owner: String) -> [Backup] {
-        Self.copies(in: backupsFolder(of: owner), prefix: spec.name + "-", extension: spec.isSQL ? "sqlite" : "store")
+        Self.copies(of: spec.name, in: backupsFolder(of: owner), extension: spec.isSQL ? "sqlite" : "store")
     }
 
-    /// Copies named "<prefix><stamp>-<reason>.<ext>", newest first.
-    static func copies(in folder: URL, prefix: String, extension ext: String) -> [Backup] {
+    /// The copies `backUp` made under a name, newest first.
+    public static func copies(of name: String, in folder: URL, extension ext: String) -> [Backup] {
+        let prefix = name + "-"
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.compactMap { url -> Backup? in
             let name = url.lastPathComponent
@@ -290,6 +295,27 @@ public struct DatabaseFiles: Sendable {
         for row in try context.fetch(FetchDescriptor<Model>()) { context.delete(row) }
     }
 
+    // MARK: Moving files
+
+    /// Puts a SQL database that lived elsewhere (`old`) in its place, when there's none yet: the
+    /// file is renamed, not copied. Throws when another process has it open, rather than leave
+    /// its latest changes behind.
+    public func relocate(_ spec: DatabaseSpec, of owner: String, from old: URL) throws {
+        try Self.check(owner, spec.name)
+        let url = url(spec, of: owner)
+        guard Self.exists(old), !Self.exists(url) else { return }
+        // Leaving WAL mode folds the write-ahead log into the file, and SQLite only allows it when
+        // nobody else has the file open.
+        do {
+            try SQLDatabase(url: old).execute("PRAGMA busy_timeout = 500; PRAGMA journal_mode = DELETE")
+        } catch let error as SQLError where error.code == Int(SQLITE_BUSY) || error.code == Int(SQLITE_LOCKED) {
+            throw DatabaseError.invalid("\(old.lastPathComponent) is in use by another copy of Dash. Quit it, then restart Dash.")
+        }
+        try FileManager.default.createDirectory(at: folder(of: owner), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.moveItem(at: old, to: url)
+        Self.remove(old)
+    }
+
     // MARK: Moving out of a shared store
 
     /// Gives a new owned database the rows its models had in a store shared by every extension
@@ -342,13 +368,14 @@ public struct DatabaseFiles: Sendable {
         return expected
     }
 
-    /// Whether the rows a database was given can be dropped from `shared`: it has opened since,
-    /// and they're still the ones that were moved.
+    /// Whether `shared` can drop its tables of these models: they're empty, or their rows were
+    /// moved, are still the same number, and the new database has opened since.
     public func hasSettled(_ spec: DatabaseSpec, of owner: String, from shared: URL) -> Bool {
-        guard let record = record(spec.name, of: owner), let adopted = record.adopted, record.opened != nil,
-              Self.exists(url(spec, of: owner)), let database = try? SQLDatabase(url: shared, readOnly: true),
+        guard let database = try? SQLDatabase(url: shared, readOnly: true),
               let now = try? Self.counts(DatabaseSpec.entities(spec.models), in: database) else { return false }
-        return now == adopted
+        if now.values.allSatisfy({ $0 == 0 }) { return true }
+        guard let record = record(spec.name, of: owner), record.opened != nil, Self.exists(url(spec, of: owner)) else { return false }
+        return now == record.adopted
     }
 
     /// Core Data's table for an entity is "Z" and its name in capitals.
@@ -373,7 +400,7 @@ public struct DatabaseFiles: Sendable {
     }
 
     /// Whether a file's tables are exactly these models' (opening it changes nothing).
-    static func matches(_ models: [any PersistentModel.Type], _ url: URL) throws -> Bool {
+    public static func matches(_ models: [any PersistentModel.Type], _ url: URL) throws -> Bool {
         let metadata = try metadata(url)
         return NSManagedObjectModel.makeManagedObjectModel(for: models)?.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) ?? false
     }

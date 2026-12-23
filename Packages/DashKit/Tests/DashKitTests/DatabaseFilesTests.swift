@@ -167,6 +167,14 @@ struct DatabaseFilesTests {
         #expect(files.backups(other, of: "acme").count == 1)
     }
 
+    @Test func aSpecCanKeepFewerCopies() throws {
+        defer { cleanUp() }
+        let spec = DatabaseSpec.owned(migrations: Self.notes).keeping(copies: 1)
+        try withDatabase(spec) { _ in }
+        for day in 0..<3 { try files.backUp(spec, of: "acme", now: Date(timeIntervalSince1970: 1_700_000_000 + Double(day) * 86_400)) }
+        #expect(files.backups(spec, of: "acme").count == 1)
+    }
+
     @Test func restoringASQLCopyIsImmediateAndCanBeUndone() throws {
         defer { cleanUp() }
         let old = DatabaseSpec.owned(migrations: Self.notes), spec = DatabaseSpec.owned(migrations: Self.notesWithFolders)
@@ -188,7 +196,7 @@ struct DatabaseFilesTests {
         let spec = DatabaseSpec.owned(migrations: Self.notes)
         let database = ExtensionDatabase(try files.open(spec, of: "acme")), sql = try #require(database.sql)
         let start = Date(timeIntervalSince1970: 1_700_000_000)
-        for day in 0..<DatabaseFiles.keptBackups {
+        for day in 0..<spec.copies {
             try sql.run("INSERT INTO notes VALUES (?)", "day \(day)")
             try files.backUp(spec, of: "acme", now: start.addingTimeInterval(Double(day) * 86_400))
         }
@@ -256,6 +264,28 @@ struct DatabaseFilesTests {
         try database.sql?.run("INSERT INTO notes VALUES ('a')")
         #expect(throws: CancellationError.self) { try files.erase(spec, of: "acme", current: database) { _ in throw CancellationError() } }
         #expect(database.counts().map(\.rows) == [1])
+    }
+
+    // MARK: Moving files
+
+    @Test func aFileFromElsewhereIsMovedWithItsLatestChanges() throws {
+        defer { cleanUp() }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let old = root.appending(path: "old.sqlite"), spec = DatabaseSpec.owned(migrations: Self.notes)
+        do {
+            let database = try SQLDatabase(url: old)
+            try database.execute("CREATE TABLE notes(title TEXT NOT NULL); INSERT INTO notes VALUES ('kept')")
+            // Someone still has it open: left alone.
+            #expect(throws: DatabaseError.self) { try files.relocate(spec, of: "acme", from: old) }
+            #expect(DatabaseFiles.exists(old))
+        }
+        try files.relocate(spec, of: "acme", from: old)
+        #expect(!DatabaseFiles.exists(old))
+        #expect(try SQLDatabase(url: files.url(spec, of: "acme"), readOnly: true).count("notes") == 1)
+        // Once there, another file never takes its place.
+        _ = try SQLDatabase(url: old)
+        try files.relocate(spec, of: "acme", from: old)
+        #expect(DatabaseFiles.exists(old))
     }
 
     // MARK: Moving out of the shared store

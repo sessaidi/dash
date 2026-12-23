@@ -34,6 +34,8 @@ public struct DatabaseSpec: Sendable {
     public let exports: [String]
     /// What it holds, in a few words, for Settings.
     public let summary: String
+    /// How many copies of it Dash keeps (3 unless `keeping(copies:)` says otherwise).
+    public private(set) var copies = 3
     let engine: Engine
 
     /// The only copy of the extension's data, as SwiftData models. Adding a model or an optional
@@ -60,6 +62,13 @@ public struct DatabaseSpec: Sendable {
     /// A copy of data that lives elsewhere, as SQL tables.
     public static func mirror(_ name: String = "mirror", migrations: [SQLMigration], exports: [String] = [], summary: String = "") -> DatabaseSpec {
         DatabaseSpec(name: name, kind: .mirror, version: migrations.last?.version ?? 0, exports: exports, summary: summary, engine: .sql(migrations))
+    }
+
+    /// The same database with another number of copies kept: fewer for a very large one.
+    public func keeping(copies: Int) -> DatabaseSpec {
+        var spec = self
+        spec.copies = max(copies, 1)
+        return spec
     }
 
     /// Its SwiftData models; empty for a SQL database.
