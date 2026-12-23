@@ -1,0 +1,362 @@
+import CoreData
+import Foundation
+import SwiftData
+
+/// A database just opened, off the main thread if need be; `ExtensionDatabase` wraps it.
+@_spi(DashHost)
+public struct OpenedDatabase: Sendable {
+    public let name: String
+    public let kind: DatabaseSpec.Kind
+    public let owner: String
+    public let url: URL?
+    public let isReadOnly: Bool
+    public let isNew: Bool
+    public let replacedBecause: String?
+    let models: [any PersistentModel.Type]
+    let container: ModelContainer?
+    let sql: SQLDatabase?
+}
+
+/// The extensions' databases on disk, one folder per extension:
+///
+///     <root>/<extension id>/<name>.store     SwiftData
+///     <root>/<extension id>/<name>.sqlite    SQL
+///     <root>/<extension id>/databases.json   what Dash knows about them (versions)
+///     <root>/<extension id>/Backups/         copies of the owned ones
+///
+/// It opens, updates and copies them; which ones, and when, is the host's business.
+@_spi(DashHost)
+public struct DatabaseFiles: Sendable {
+    /// ~/Library/Application Support/Dash/Data
+    public static var defaultRoot: URL { URL.applicationSupportDirectory.appending(path: "Dash/Data", directoryHint: .isDirectory) }
+    /// Copies kept of each database.
+    public static let keptBackups = 3
+
+    public let root: URL
+
+    public init(root: URL = DatabaseFiles.defaultRoot) {
+        self.root = root
+    }
+
+    // MARK: Places
+
+    public func folder(of owner: String) -> URL { root.appending(path: owner, directoryHint: .isDirectory) }
+
+    public func url(_ spec: DatabaseSpec, of owner: String) -> URL {
+        folder(of: owner).appending(path: spec.name + (spec.isSQL ? ".sqlite" : ".store"))
+    }
+
+    /// Names become file names: letters, digits, "-", "_" and ".", not starting with a dot.
+    static func check(_ names: String...) throws {
+        for name in names where name.range(of: "^[A-Za-z0-9_-][A-Za-z0-9._-]*$", options: .regularExpression) == nil {
+            throw DatabaseError.invalid("“\(name)” can't name a database: use letters, digits, “-”, “_” and “.”.")
+        }
+    }
+
+    // MARK: Opening
+
+    /// Opens an extension's database, creating it or bringing its tables up to date. An owned one
+    /// is copied first when its tables are about to change; if that or the change fails, it isn't
+    /// opened and its file stays. A mirror that can't be opened is made again, empty.
+    public func open(_ spec: DatabaseSpec, of owner: String) throws -> OpenedDatabase {
+        try Self.check(owner, spec.name)
+        let url = url(spec, of: owner)
+        try FileManager.default.createDirectory(at: folder(of: owner), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try applyPendingRestore(spec, of: owner)
+        let existed = Self.exists(url)
+        do {
+            return try openFile(spec, of: owner, at: url, isNew: !existed, replacedBecause: nil)
+        } catch where spec.kind == .mirror && existed {
+            DashLog.error("\(owner)/\(spec.name) is made again: \(error.localizedDescription)", category: "database")
+            Self.remove(url)
+            return try openFile(spec, of: owner, at: url, isNew: true, replacedBecause: error.localizedDescription)
+        }
+    }
+
+    private func openFile(_ spec: DatabaseSpec, of owner: String, at url: URL, isNew: Bool, replacedBecause: String?) throws -> OpenedDatabase {
+        var container: ModelContainer?, sql: SQLDatabase?
+        switch spec.engine {
+        case .swiftData(let models, let plan):
+            if !isNew {
+                let stored = record(spec.name, of: owner)?.version ?? 0
+                guard stored <= spec.version else { throw DatabaseError.newer(stored: stored, supported: spec.version) }
+                if spec.kind == .owned, try !Self.matches(models, url) { try backUpBeforeChange(spec, of: owner, from: stored) }
+            }
+            let schema = Schema(models)
+            guard spec.kind == .mirror || !schema.entities.contains(where: { $0.attributes.contains { $0.options.contains(.externalStorage) } }) else {
+                throw DatabaseError.invalid("\(owner)/\(spec.name) keeps values in files beside it (`.externalStorage`), which copies would miss.")
+            }
+            container = try ModelContainer(for: schema, migrationPlan: plan, configurations: ModelConfiguration(spec.name, schema: schema, url: url))
+        case .sql(let migrations):
+            let database = try SQLDatabase(url: url)
+            let stored = try database.version
+            if !isNew, spec.kind == .owned, stored < spec.version, try !database.tables().isEmpty {
+                try backUpBeforeChange(spec, of: owner, from: stored)
+            }
+            try database.migrate(migrations)
+            sql = database
+        }
+        update(spec.name, of: owner) {
+            $0.version = spec.version
+            $0.opened = .now
+            $0.changing = nil
+        }
+        return OpenedDatabase(name: spec.name, kind: spec.kind, owner: owner, url: url, isReadOnly: false, isNew: isNew,
+                              replacedBecause: replacedBecause, models: spec.models, container: container, sql: sql)
+    }
+
+    /// Opens a database that lives in memory (tests).
+    public static func openInMemory(_ spec: DatabaseSpec, of owner: String) throws -> OpenedDatabase {
+        try check(owner, spec.name)
+        var container: ModelContainer?, sql: SQLDatabase?
+        switch spec.engine {
+        case .swiftData(let models, _):
+            let schema = Schema(models)
+            // A name of its own: containers in memory with one name may share their rows.
+            container = try ModelContainer(for: schema, configurations: ModelConfiguration("\(owner)-\(spec.name)-\(UUID().uuidString)", schema: schema, isStoredInMemoryOnly: true))
+        case .sql(let migrations):
+            let database = try SQLDatabase(url: nil)
+            try database.migrate(migrations)
+            sql = database
+        }
+        return OpenedDatabase(name: spec.name, kind: spec.kind, owner: owner, url: nil, isReadOnly: false, isNew: true, replacedBecause: nil,
+                              models: spec.models, container: container, sql: sql)
+    }
+
+    /// Opens another extension's database to read it. nil when it doesn't exist, isn't shared, is
+    /// at a version outside `versions`, or (SwiftData) doesn't match the reader's `models`.
+    public func openToRead(_ spec: DatabaseSpec, of owner: String, models: [any PersistentModel.Type], versions: ClosedRange<Int>) -> OpenedDatabase? {
+        let url = url(spec, of: owner)
+        guard !spec.exports.isEmpty, Self.exists(url) else { return nil }
+        var container: ModelContainer?, sql: SQLDatabase?
+        if spec.isSQL {
+            guard let database = try? SQLDatabase(url: url, readOnly: true), let version = try? database.version, versions.contains(version) else { return nil }
+            database.restrict(to: spec.exports)
+            sql = database
+        } else {
+            // Checked first: SwiftData would try to migrate a file that doesn't match.
+            guard !models.isEmpty, let version = record(spec.name, of: owner)?.version, versions.contains(version),
+                  (try? Self.matches(models, url)) == true else { return nil }
+            let schema = Schema(models)
+            container = try? ModelContainer(for: schema, configurations: ModelConfiguration(spec.name, schema: schema, url: url, allowsSave: false))
+            guard container != nil else { return nil }
+        }
+        return OpenedDatabase(name: spec.name, kind: spec.kind, owner: owner, url: url, isReadOnly: true, isNew: false, replacedBecause: nil,
+                              models: models, container: container, sql: sql)
+    }
+
+    // MARK: Backups
+
+    public struct Backup: Sendable, Hashable, Identifiable {
+        public let url: URL
+        public let date: Date
+        public let bytes: Int
+        public var id: URL { url }
+    }
+
+    private func backupsFolder(of owner: String) -> URL { folder(of: owner).appending(path: "Backups", directoryHint: .isDirectory) }
+
+    /// Copies a database into its extension's Backups folder and drops the oldest copies.
+    @discardableResult
+    public func backUp(_ spec: DatabaseSpec, of owner: String, reason: String = "manual", now: Date = .now) throws -> URL {
+        let source = url(spec, of: owner)
+        let destination = backupsFolder(of: owner).appending(path: "\(spec.name)-\(Self.stamp(now))-\(reason).\(source.pathExtension)")
+        try SQLDatabase(url: source, readOnly: true).copy(to: destination)
+        for old in backups(spec, of: owner).dropFirst(Self.keptBackups) { Self.remove(old.url) }
+        return destination
+    }
+
+    /// The copy made before a database's tables change. A change that keeps failing, launch after
+    /// launch, makes one copy, not one each time (which would push the older ones out).
+    private func backUpBeforeChange(_ spec: DatabaseSpec, of owner: String, from version: Int) throws {
+        if let made = record(spec.name, of: owner)?.changing, Self.exists(backupsFolder(of: owner).appending(path: made)) { return }
+        let copy = try backUp(spec, of: owner, reason: "v\(version)")
+        update(spec.name, of: owner) { $0.changing = copy.lastPathComponent }
+    }
+
+    /// A database's copies, newest first.
+    public func backups(_ spec: DatabaseSpec, of owner: String) -> [Backup] {
+        Self.copies(in: backupsFolder(of: owner), prefix: spec.name + "-", extension: spec.isSQL ? "sqlite" : "store")
+    }
+
+    /// Copies named "<prefix><stamp>-<reason>.<ext>", newest first.
+    static func copies(in folder: URL, prefix: String, extension ext: String) -> [Backup] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.compactMap { url -> Backup? in
+            let name = url.lastPathComponent
+            // "main-…" isn't a copy of "main-2": what follows the prefix has to be a date.
+            guard url.pathExtension == ext, name.hasPrefix(prefix), let date = date(String(name.dropFirst(prefix.count).prefix(18))) else { return nil }
+            return Backup(url: url, date: date, bytes: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        .sorted { ($0.date, $0.url.lastPathComponent) > ($1.date, $1.url.lastPathComponent) }
+    }
+
+    private static let stampFormat: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss'Z'"
+        return formatter
+    }()
+
+    static func stamp(_ date: Date) -> String { stampFormat.string(from: date) }
+    static func date(_ text: String) -> Date? { stampFormat.date(from: text) }
+
+    // MARK: Restoring
+
+    /// Where a copy waits to take the database's place.
+    private func pendingRestore(_ spec: DatabaseSpec, of owner: String) -> URL {
+        folder(of: owner).appending(path: ".\(spec.name)-restore.\(spec.isSQL ? "sqlite" : "store")")
+    }
+
+    /// Puts a copy back, keeping what's there now as another copy. True when it's done; false
+    /// when SwiftData has the file open (`current`), and it's done the next time it's opened.
+    @MainActor
+    public func restore(_ backup: URL, _ spec: DatabaseSpec, of owner: String, current: ExtensionDatabase?) throws -> Bool {
+        let copy = try SQLDatabase(url: backup, readOnly: true)
+        guard case .text("ok") = try copy.value("PRAGMA quick_check(1)") else {
+            throw DatabaseError.invalid("This copy is damaged; try another one.")
+        }
+        // Set aside first: keeping the current content may drop the oldest copy, perhaps this one.
+        let pending = pendingRestore(spec, of: owner)
+        try copy.copy(to: pending)
+        do {
+            try keepCurrent(spec, of: owner, isOpen: current != nil)
+        } catch {
+            Self.remove(pending)
+            throw error
+        }
+        guard let current else {
+            try applyPendingRestore(spec, of: owner)
+            return true
+        }
+        guard let sql = current.sql, case .sql(let migrations) = spec.engine else { return false }
+        defer { Self.remove(pending) }
+        try sql.replaceContents(with: SQLDatabase(url: pending, readOnly: true))
+        try sql.migrate(migrations)
+        return true
+    }
+
+    /// Copies the content about to be replaced. A file too damaged to copy is moved instead.
+    private func keepCurrent(_ spec: DatabaseSpec, of owner: String, isOpen: Bool) throws {
+        let url = url(spec, of: owner)
+        guard Self.exists(url) else { return }
+        do {
+            try backUp(spec, of: owner, reason: "before-restore")
+        } catch where !isOpen {
+            let folder = backupsFolder(of: owner)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: url, to: folder.appending(path: "\(spec.name)-\(Self.stamp(.now))-damaged.\(url.pathExtension)"))
+        }
+    }
+
+    private func applyPendingRestore(_ spec: DatabaseSpec, of owner: String) throws {
+        let pending = pendingRestore(spec, of: owner), url = url(spec, of: owner)
+        guard Self.exists(pending) else { return }
+        Self.remove(url)
+        try FileManager.default.moveItem(at: pending, to: url)
+        DashLog.notice("Restored \(owner)/\(spec.name) from a copy", category: "database")
+    }
+
+    // MARK: Emptying
+
+    /// Deletes everything in a database, keeping its tables. Of an owned one, a copy goes to
+    /// `discard` (the Trash) first. `current` nil: it couldn't be opened, and its file goes.
+    @MainActor
+    public func erase(_ spec: DatabaseSpec, of owner: String, current: ExtensionDatabase?,
+                      discard: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
+        if let url = current?.url ?? (current == nil ? url(spec, of: owner) : nil), Self.exists(url), spec.kind == .owned {
+            let copy = FileManager.default.temporaryDirectory.appending(path: "\(owner) \(spec.name) \(Self.stamp(.now)).\(url.pathExtension)")
+            do {
+                try SQLDatabase(url: url, readOnly: true).copy(to: copy)
+            } catch where current == nil {
+                try FileManager.default.copyItem(at: url, to: copy)
+            }
+            defer { Self.remove(copy) }
+            try discard(copy)
+        }
+        guard let current else { return Self.remove(url(spec, of: owner)) }
+        if let sql = current.sql, case .sql(let migrations) = spec.engine {
+            try sql.replaceContents(with: SQLDatabase(url: nil))
+            try sql.migrate(migrations)
+        } else if let context = current.container?.mainContext {
+            for model in spec.models { try Self.deleteAll(model, in: context) }
+            try context.save()
+        }
+    }
+
+    /// One by one: SwiftData's batch delete refuses models with some relationships.
+    @MainActor private static func deleteAll<Model: PersistentModel>(_ type: Model.Type, in context: ModelContext) throws {
+        for row in try context.fetch(FetchDescriptor<Model>()) { context.delete(row) }
+    }
+
+    // MARK: SwiftData files
+
+    /// The models a SwiftData file has tables for.
+    public static func storedEntities(_ url: URL) -> [String] {
+        guard exists(url), let metadata = try? metadata(url) else { return [] }
+        return ((metadata[NSStoreModelVersionHashesKey] as? [String: Any])?.keys).map { $0.sorted() } ?? []
+    }
+
+    private static func metadata(_ url: URL) throws -> [String: Any] {
+        try NSPersistentStoreCoordinator.metadataForPersistentStore(type: .sqlite, at: url)
+    }
+
+    /// Whether a file's tables are exactly these models' (opening it changes nothing).
+    static func matches(_ models: [any PersistentModel.Type], _ url: URL) throws -> Bool {
+        let metadata = try metadata(url)
+        return NSManagedObjectModel.makeManagedObjectModel(for: models)?.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) ?? false
+    }
+
+    static func count<Model: PersistentModel>(_ type: Model.Type, in context: ModelContext) -> Int? {
+        try? context.fetchCount(FetchDescriptor<Model>())
+    }
+
+    // MARK: What Dash knows about them
+
+    /// What `databases.json` keeps of one database.
+    struct Record: Codable, Sendable {
+        /// The declared version it was last opened with (SQL files carry their own too).
+        var version = 0
+        /// When it last opened well.
+        var opened: Date?
+        /// The copy made before a change that hasn't succeeded yet.
+        var changing: String?
+    }
+
+    private static let recordsLock = NSLock()
+
+    private func recordsURL(of owner: String) -> URL { folder(of: owner).appending(path: "databases.json") }
+
+    private func records(of owner: String) -> [String: Record] {
+        (try? Data(contentsOf: recordsURL(of: owner))).flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
+    }
+
+    func record(_ name: String, of owner: String) -> Record? {
+        Self.recordsLock.withLock { records(of: owner)[name] }
+    }
+
+    private func update(_ name: String, of owner: String, _ change: (inout Record) -> Void) {
+        Self.recordsLock.withLock {
+            var all = records(of: owner)
+            change(&all[name, default: Record()])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            do {
+                try encoder.encode(all).write(to: recordsURL(of: owner), options: .atomic)
+            } catch {
+                DashLog.error("Couldn't note \(owner)/\(name): \(error.localizedDescription)", category: "database")
+            }
+        }
+    }
+
+    // MARK: Files
+
+    static func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+
+    static func remove(_ url: URL) { SQLDatabase.removeFiles(at: url) }
+}
+
+extension DatabaseSpec {
+    var isSQL: Bool { if case .sql = engine { true } else { false } }
+}
