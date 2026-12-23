@@ -10,11 +10,15 @@ struct NoteRenderer: View {
     var noteTitle: String?
     /// How many embeds deep this is (embedded notes stop at 2).
     var depth = 0
+    /// Components this text may use (nil: every installed one). Others, and `@Name` lines that
+    /// aren't components at all ("@alice can you check?"), show as written.
+    var allowedComponents: Set<String>? = nil
     var onChange: ((String) -> Void)?
     @Environment(ExtensionHost.self) private var host
 
     var body: some View {
-        let document = NoteDocument(source)
+        let installed = Set(NoteRenderContext.components(in: host).keys)
+        let document = NoteDocument(source, components: allowedComponents.map { installed.intersection($0) } ?? installed)
         NoteBlocks(blocks: document.blocks, context: NoteRenderContext(
             host: host, source: source, lineOffset: document.bodyLineOffset, noteTitle: noteTitle, depth: depth, printing: false, onChange: onChange))
     }
@@ -33,7 +37,10 @@ struct NoteRenderContext {
     var printSize: CGSize? = nil
     let onChange: ((String) -> Void)?
 
-    @MainActor var components: [String: MarkdownComponentType] {
+    @MainActor var components: [String: MarkdownComponentType] { Self.components(in: host) }
+
+    /// The enabled extensions' components by name (the first one wins a name).
+    @MainActor static func components(in host: ExtensionHost) -> [String: MarkdownComponentType] {
         var byName: [String: MarkdownComponentType] = [:]
         for item in host.extensions where host.isEnabled(item) {
             for component in item.components where byName[component.name] == nil { byName[component.name] = component }

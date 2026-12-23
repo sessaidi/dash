@@ -10,16 +10,22 @@ struct NoteDocument: Equatable {
     /// Lines before the body (the frontmatter), so block line numbers map back to the source.
     let bodyLineOffset: Int
 
-    init(_ source: String) {
+    /// `components` names the components this text may use (nil: any `@Name` line is one). Other
+    /// `@Name` lines, like "@alice can you check?" or a component untrusted text isn't allowed to
+    /// run, show as the text they were written as.
+    init(_ source: String, components: Set<String>? = nil) {
         let (values, body, offset) = Self.splitFrontmatter(source)
         self.values = values
         bodyLineOffset = offset
         // Windows line endings (GitHub sends PR descriptions with them) make swift-markdown's
         // directive parser index out of range, a trap that can't be caught: plain newlines only,
         // and directive parsing only when there's a directive.
-        let text = DashiiBlocks.normalized(NotesStore.linkified(body.replacingOccurrences(of: "\r\n", with: "\n")))
+        var text = NotesStore.linkified(body.replacingOccurrences(of: "\r\n", with: "\n"))
+        // "@Dashii …" shorthand only becomes a component where Dashii blocks may run.
+        if components?.contains("Dashii") ?? true { text = DashiiBlocks.normalized(text) }
         let document = Document(parsing: text, options: Self.hasDirective(text) ? [.parseBlockDirectives] : [])
-        blocks = document.children.compactMap { NoteBlock($0, values: values, source: body) }
+        let filter = components.map { DirectiveFilter(allowed: $0, lines: text.components(separatedBy: "\n")) }
+        blocks = NoteBlock.blocks(document.children, values: values, source: body, filter: filter)
     }
 
     /// A line starting with `@Name`: a block directive (`@Component(…)`).
@@ -49,8 +55,42 @@ struct NoteDocument: Equatable {
     }
 }
 
+/// Which directives render as components; the rest go back to the text they were parsed from.
+/// Filtering the parsed directives (rather than escaping `@` before parsing) follows the parser's
+/// own decisions about code fences, indentation and argument lists, so nothing slips through.
+struct DirectiveFilter {
+    let allowed: Set<String>
+    /// The text that was parsed, by line, to recover a refused directive's source.
+    let lines: [String]
+
+    /// The lines a refused directive spans, parsed as plain Markdown. Blank lines in front keep
+    /// the line numbers (task boxes edit the source by line).
+    func blocks(for directive: BlockDirective, values: [String: String], source: String) -> [NoteBlock] {
+        guard let range = directive.range else { return [] }
+        let first = range.lowerBound.line
+        var last = range.upperBound.line
+        if last > first, range.upperBound.column == 1 { last -= 1 }
+        guard first >= 1, first <= lines.count else { return [] }
+        let text = String(repeating: "\n", count: first - 1) + lines[(first - 1)..<min(last, lines.count)].joined(separator: "\n")
+        return Document(parsing: text).children.compactMap { NoteBlock($0, values: values, source: source) }
+    }
+}
+
 /// One rendered block. Line numbers are 1-based within the body.
 indirect enum NoteBlock: Equatable {
+    /// Top-level blocks or a component's children: the only places directives appear.
+    static func blocks(_ children: some Sequence<Markup>, values: [String: String], source: String, filter: DirectiveFilter?) -> [NoteBlock] {
+        children.flatMap { markup -> [NoteBlock] in
+            guard let directive = markup as? BlockDirective else {
+                return NoteBlock(markup, values: values, source: source).map { [$0] } ?? []
+            }
+            if let filter, !filter.allowed.contains(directive.name) {
+                return filter.blocks(for: directive, values: values, source: source)
+            }
+            return [.component(NoteComponent(directive, values: values, source: source, filter: filter))]
+        }
+    }
+
     case heading(level: Int, text: AttributedString)
     case paragraph(AttributedString)
     case list(ordered: Bool, start: Int, items: [NoteListItem])
@@ -131,14 +171,14 @@ struct NoteComponent: Equatable {
     let childSource: String
     let line: Int
 
-    init(_ directive: BlockDirective, values: [String: String], source: String) {
+    init(_ directive: BlockDirective, values: [String: String], source: String, filter: DirectiveFilter? = nil) {
         name = directive.name
         var arguments: [String: String] = [:]
         for argument in directive.argumentText.parseNameValueArguments() {
             arguments[argument.name] = NoteDocument.fill(argument.value, values)
         }
         self.arguments = arguments
-        children = directive.children.compactMap { NoteBlock($0, values: values, source: source) }
+        children = NoteBlock.blocks(directive.children, values: values, source: source, filter: filter)
         line = directive.range?.lowerBound.line ?? 0
         // The children's source: the lines between the directive's braces.
         if let range = directive.range, directive.childCount > 0 {
