@@ -93,3 +93,24 @@ struct MascotAnswerTests {
         #expect(defaults.object(forKey: "NSWindow Frame \(DesktopMascot.frameName)") == nil)
     }
 }
+
+/// The diagnostics export goes through the Sanitizer.
+@MainActor
+struct DiagnosticsTests {
+    private let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+
+    @Test func stringsAreSanitizedAndKeysKept() {
+        let report = Diagnostics.sanitized(["logs": .array([.string("auth failed for \(token)")]), "secretsSet": .array([.string("token")]), "count": .number(2)])
+        #expect(!"\(report)".contains(token))
+        #expect(report["secretsSet"] == .array([.string("token")]) && report["count"] == .number(2))
+    }
+
+    @Test func theReportHidesALoggedToken() throws {
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "diagnostics-\(UUID())")!),
+                                     extensions: ExtensionHost.builtInExtensions(), inMemory: true)
+        DashLog.error("request failed with \(token)", category: "test")
+        let data = try Diagnostics.report(host: host, chat: ChatSession(host: host)).data(pretty: false)
+        #expect(String(decoding: data, as: UTF8.self).contains("request failed with"))
+        #expect(!String(decoding: data, as: UTF8.self).contains(token))
+    }
+}

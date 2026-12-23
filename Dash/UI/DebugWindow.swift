@@ -84,7 +84,8 @@ struct DebugWindow: View {
 }
 
 /// The diagnostics report. Contains no secrets: tokens never leave the Keychain, URLs are
-/// stripped of query strings, and only which secrets are set (not their values) is included.
+/// stripped of query strings, only which secrets are set (not their values) is included, and
+/// every string goes through the Sanitizer (a log line or error can quote a token).
 @MainActor
 enum Diagnostics {
     static var appVersion: String {
@@ -93,6 +94,21 @@ enum Diagnostics {
     }
 
     static func report(host: ExtensionHost, chat: ChatSession) -> JSONValue {
+        sanitized(unsanitizedReport(host: host, chat: chat))
+    }
+
+    /// Cleans the strings only: the keys are the report's own (`secretsSet` lists names, not
+    /// values), so masking by key name would hide what the report is for.
+    nonisolated static func sanitized(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let text): .string(Sanitizer.clean(text))
+        case .array(let items): .array(items.map(sanitized))
+        case .object(let fields): .object(fields.mapValues(sanitized))
+        case .null, .bool, .number: value
+        }
+    }
+
+    private static func unsanitizedReport(host: ExtensionHost, chat: ChatSession) -> JSONValue {
         let iso = Date.ISO8601FormatStyle()
         return [
             "generated": .string(Date().formatted(iso)),
