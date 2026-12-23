@@ -55,7 +55,8 @@ struct AgentsTests {
         host.clearAIChoices(.extension("watch"))
         defer { host.clearAIChoices(.extension("watch")) }
         #expect(hub.isEnabled(entry) && hub.interval(entry) == 10)
-        #expect(AgentHub.tools(for: entry.agent, in: host).map(\.name) == ["dash", "dashql", "dashql_schema", "skills_list", "skill_use", "functions_list", "function_run", "action_propose", "actions_list", "watch_status"])
+        // A read-only agent can list the actions queue but not propose (local actions run at once).
+        #expect(AgentHub.tools(for: entry.agent, in: host).map(\.name) == ["dash", "dashql", "dashql_schema", "skills_list", "skill_use", "functions_list", "function_run", "actions_list", "watch_status"])
         // Remote writes never reach Claude, not even an acting agent or the chat.
         let acting = AgentDefinition(id: "fix", name: "Fixer", summary: "", instructions: "x", integrations: ["watch"], access: .actWithApproval)
         #expect(AgentHub.tools(for: acting, in: host).map(\.name) == ["dash", "dashql", "dashql_schema", "skills_list", "skill_use", "functions_list", "function_run", "action_propose", "actions_list", "watch_status", "watch_restart"])
