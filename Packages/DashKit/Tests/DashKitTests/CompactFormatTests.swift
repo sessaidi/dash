@@ -61,6 +61,14 @@ struct CompactFormatTests {
         }
     }
 
+    @Test func windowsLineEndingsAreQuoted() throws {
+        // "\r\n" is a single Character: it must still keep the value from being written bare.
+        let rows: JSONValue = [["key": "KAN-1", "summary": "first line\r\nsecond line"], ["key": "KAN-2", "summary": "ok"]]
+        let text = CompactFormat.encode(rows)
+        #expect(text.hasPrefix("[2]{key|summary}:") && !text.contains("\r\n"))
+        #expect(try CompactFormat.decode(text) == rows)
+    }
+
     @Test func fallsBackToJSONWhenShorter() {
         let value: JSONValue = ["a": [["x": [["y": 1]]]]]
         let text = CompactFormat.encode(value)

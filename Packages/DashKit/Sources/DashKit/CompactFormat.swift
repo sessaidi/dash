@@ -115,7 +115,8 @@ public enum CompactFormat {
         guard let first = text.first, let last = text.last, !first.isWhitespace, !last.isWhitespace,
               first != "-", last != ":", !["true", "false", "null"].contains(text), Double(text) == nil,
               !text.contains(": ") else { return false }
-        return !text.contains { "\"[]{}|\n\r\t".contains($0) }
+        // Scalars, not Characters: "\r\n" is one Character, which a list of single ones misses.
+        return !text.unicodeScalars.contains { "\"[]{}|\n\r\t".unicodeScalars.contains($0) }
     }
 
     // MARK: Decoding
