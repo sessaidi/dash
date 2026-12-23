@@ -88,8 +88,10 @@ table's config says which resources fill it, what tells items apart, and how an 
     init() {}
 }
 
+var databases: [DatabaseSpec] { [.mirror(version: 1, models: [AcmeIssue.self], shared: true)] }
+
 // At start:
-database = try IngestDatabase(name: "acme", models: [AcmeIssue.self], folder: IngestDatabase.folder)
+database = IngestDatabase(try host.database("mirror", of: self))
 // In `ingestor`:
 ingestor.database = database
 ingestor.tables = [IngestTable(AcmeIssue.self, from: resources, id: "key") { row, item in
@@ -119,10 +121,11 @@ After each fetch, the tables filled by that resource mirror the cache again: one
 (the newest copy), rows whose answers expired are deleted, and unchanged items aren't rewritten.
 Widgets read them with `@Query` and `.modelContainer(database.container)`.
 
-The tables live in the integration's own file, `~/Library/Application Support/Dash/Ingest/<name>.store`,
-not in Dash's database. The cache stays the source of truth, so when a plugin update changes a
-model in a way SwiftData can't migrate, the file is made again and rebuilt from the cache:
-nothing is lost, and Dash's own data is never at risk.
+The tables live in a database the integration declares as a mirror (see "Databases" in
+[PLUGINS.md](PLUGINS.md)), not in Dash's own. The cache stays the source of truth, so when a plugin
+update changes a model in a way SwiftData can't migrate, the file is made again and rebuilt from
+the cache: nothing is lost, and Dash's own data is never at risk. Data only the integration has
+(filters the user saved, say) goes in a second database, an owned one.
 
 ### Features reading an integration's tables
 
@@ -130,13 +133,15 @@ A feature built on an integration (Pull Requests on GitHub) can read the integra
 directly:
 
 1. The integration keeps its row models in a schema file of their own, with a version, and
-   publishes its database in `exports`: `"database": {"name", "folder", "schema"}`.
+   shares its mirror (`shared: true`).
 2. The feature compiles that file too (in XcodeGen, `- path: ../GitHub/Schema` in its sources).
    Each plugin gets its own copy of the classes, named after its module, and SwiftData matches
    them to the same tables by name.
-3. When the exported schema version is the one it was built with, the feature opens the file
-   with `IngestDatabase.reading(name:models:folder:)`: read-only (a save fails), never migrated
-   or replaced. On another version, or no file, it gets nil and reads through the readers.
+3. The feature asks the host, naming the versions it understands:
+   `host.reading("github", "mirror", models: GitHubSchema.models, versions: 1...1).map(IngestDatabase.init)`.
+   It's read-only (a save fails). On another version, or when there's no database, it gets nil and
+   reads through the readers. (Features built before DashKit 2.8 find the file in the
+   integration's `exports`, under `"database"`: publish `database.export(version:)` for them.)
 4. `IngestRows` shows rows of a `FetchDescriptor`, reads them again whenever the integration
    stores, and asks the integration to fetch when nothing matches or they're stale:
 
@@ -146,7 +151,7 @@ let runs = IngestRows(database, FetchDescriptor<GitHubRun>(predicate: #Predicate
 await runs.load()   // runs.rows, runs.isFetching, runs.error
 ```
 
-Only the integration writes its tables. A feature keeps its own state in its own models, and
+Only the integration writes its tables. A feature keeps its own state in its own database, and
 anything new comes from the integration's fetchers.
 
 ## Background fetching

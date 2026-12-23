@@ -103,8 +103,8 @@ feature).
   Newly installed plugins start turned off; the user turns them on.
 - **Drop into the Plugins folder:** Dash asks before loading anything it hasn't approved
   (approval is pinned to the executable's SHA-256; a changed binary asks again).
-- **Data:** a plugin's SwiftData models join the store. When a hot-loaded plugin brings new
-  models, Dash grows the store's schema on the spot (adding models is a lightweight migration).
+- **Data:** a plugin declares its own databases (`databases`, see "Databases"), which Dash opens
+  before the plugin starts. Models of older plugins (`models`) join Dash's own store instead.
 - **Update or remove:** Swift code can't be unloaded, so a plugin that's already loaded stops
   right away (its background work and tools go quiet) and the new build, or its absence, takes
   effect at the next launch. Dash says so and offers to relaunch.
@@ -112,7 +112,7 @@ feature).
 ## The API (DashKit)
 
 **Every extension** (`DashExtension`): `id`, `name`, `systemImage`, `metadata` (version, author,
-summary, category, tags, links, `minimumDashKit`), `requires`/`optional`, `models`, `secretKeys`
+summary, category, tags, links, `minimumDashKit`), `requires`/`optional`, `databases`, `secretKeys`
 and `secrets` (`SecretStore`, Keychain; `legacy` lists older account names to read), `preferences`
 (UserDefaults under its id), `widgets`, `tools`, `aiTasks`, `datasets`, `verbs`, `hookPresets`,
 `settingsView()`, `start(host:)`, `prepare(host:)` (awaited at launch while the splash shows
@@ -122,11 +122,93 @@ progress), `stop()`.
 `connection` (`IntegrationConnection`: base URL, headers, extra hosts, per-request `sign`, a
 custom `session` or `transport`) and `exports`.
 
-**The host** (`ExtensionContext`, passed to `start` and in `WidgetContext.host`): the shared
-SwiftData `context`, the other `extensions` (`host.integration(id)`, `host.ext(Type.self)`),
+**What an integration is made of.** It alone talks to its service; features, Dashii and agents
+read what it keeps and ask it for the rest. It defines four things:
+
+| Part | API | What it's for |
+|---|---|---|
+| Connection | `connection`, `secrets` | The account and its credentials |
+| Databases | `databases` (DashKit 2.8) | Its own tables: a mirror of the service's data, and any data only it has |
+| Ingestor | `Ingestor`, `fetchers`, `IngestSchedule` ([guide](INGESTOR.md)) | Fetches from the service, when asked or on schedule, and fills the tables |
+| Actions | `executors` (DashKit 2.5, see "Actions") | Everything it can change in the service, run only through the actions queue |
+
+**The host** (`ExtensionContext`, passed to `start` and in `WidgetContext.host`): your
+databases (`database(of:)`) and others' (`reading`), Dash's own SwiftData `context`, the other `extensions` (`host.integration(id)`, `host.ext(Type.self)`),
 `permissions` (`ask(PermissionPrompt)`, the permission modal), `dashii` (`DashiiService`),
 `activity` (what Dashii reads before each turn; `onEmit` returns an `ActivitySubscription` to
 cancel in `stop()`), `askDashii`, `openManager`, `addWidget`, and `aiSettings(scope, tasks:)`.
+
+### Databases
+
+DashKit 2.8. An extension declares the databases it owns; Dash creates them, updates their
+tables, copies them, and shows them in Settings (an extension's Storage tab). Only the owner gets
+one it can write:
+
+```swift
+var databases: [DatabaseSpec] {
+    [.owned(models: [StandupDay.self, Blocker.self], summary: "Your updates and blockers."),
+     .mirror(version: 2, models: AcmeSchema.models, shared: true)]
+}
+
+func start(host: any ExtensionContext) {
+    self.host = host
+    let context = try? host.database(of: self).context          // the first one declared
+    let mirror = try? host.database("mirror", of: self)
+}
+```
+
+**What losing it would mean** decides its kind:
+
+- `.owned`: the only copy of its data. Dash copies it before its tables change (keeping the last
+  3; `.keeping(copies:)` for a very large one) and never deletes or replaces it by itself. When
+  it can't be opened, or an update of its tables fails, `database(of:)` throws, the file stays as
+  it was, and Settings offers to restore a copy. Check before work that would be lost.
+- `.mirror`: a copy of a service's data, filled by an [ingestor](INGESTOR.md). When it can't be
+  opened it's made again, empty.
+
+**SwiftData or SQL.** With `models:`, use `context` and `@Query`: Dash gives your widgets and
+settings the container of the first database you declare with models; a window you open yourself
+needs `.modelContainer`. New models and new optional or defaulted properties need nothing more;
+other changes take a `SchemaMigrationPlan` (`plan:`). Don't use `.externalStorage` in an owned
+database: copies would miss those files. For large, searched or bulk-written data, use SQL:
+
+```swift
+.owned("notes", migrations: [
+    SQLMigration(1, "CREATE TABLE notes(id TEXT PRIMARY KEY, title TEXT NOT NULL)"),
+    SQLMigration(2, "ALTER TABLE notes ADD COLUMN folder TEXT NOT NULL DEFAULT ''"),
+], exports: ["notes"])
+
+let db = try host.database("notes", of: self).sql!
+try db.run("INSERT INTO notes(id, title) VALUES (?, ?)", UUID(), "Plan")
+let titles = try db.rows("SELECT title FROM notes WHERE folder = ?", "Work").compactMap { $0.string("title") }
+try db.transaction { … }                              // all or nothing
+let found = try await db.perform { try $0.rows("…") } // off the main thread
+```
+
+Migrations are numbered from 1 and run once each, in a transaction. Never edit one that shipped:
+add the next.
+
+**Reading another extension's.** The owner shares a database (`shared: true`, whole) or some SQL
+tables (`exports:`). A reader says which versions it understands and gets a connection that
+can't write, or nil: then it reads through the owner's tools. For SwiftData it compiles the
+owner's schema file and passes its models:
+
+```swift
+let issues = host.reading("atlassian", "mirror", models: AtlassianSchema.models, versions: 1...1)
+let notes = host.reading("notes", "notes", versions: 1...2)?.sql
+```
+
+Dashii and agents read through DashQL: declare `datasets`. An extension that declares none gets
+one per SQL table it shares (`<extension>_<table>`).
+
+**Moving out of Dash's store.** Before 2.8, `models` put an extension's rows in Dash's own store,
+where a plugin that failed to load once lost them. To move, declare the same models in an owned
+database and remove `models`: at the next launch Dash gives the new database those rows, checks
+none is missing, and drops them from its store one launch later, after copying it.
+
+Files are in `~/Library/Application Support/Dash/Data/<extension id>/`. A plugin runs in Dash's
+process, so nothing stops it from opening another's file: these rules are how extensions work
+together, not a sandbox.
 
 ### Widgets
 
@@ -222,9 +304,8 @@ mapper that keeps what's worth storing, or code of its own) and get the fetchers
 dataset rows. Its `IngestClient` retries passing failures with backoff, sends ETags and pauses on rate limits,
 `IngestFeed` lets a widget show the stored data, fetching in the background when it's missing or
 stale, and `IngestTable` keeps typed SwiftData tables of what was fetched, in the integration's
-own database file, rebuilt from the stored answers whenever that file can't be opened. A feature
-that depends on the integration can read those tables read-only (`IngestDatabase.reading`,
-`IngestRows`) when it's built with the integration's schema file of the same version.
+own database (a mirror it declares), rebuilt from the stored answers whenever it can't be opened. A feature
+that depends on the integration can read those tables read-only (`host.reading`, `IngestRows`) when it's built with the integration's schema file of the same version.
 `IngestSchedule` keeps chosen resources fetched on a cycle the user sets in the integration's
 settings (`IngestScheduleSection`), and `summary`/`clear` show and delete what was stored.
 
@@ -349,7 +430,8 @@ struct WeatherTests {
 }
 ```
 
-- `TestHost`: an in-memory store for your models, `runTool`, recorded `askedDashii`,
+- `TestHost`: your databases in memory (or in `databaseFolder`, to test a relaunch or one
+  extension reading another's), `runTool`, recorded `askedDashii`,
   `openedManager`, `addedWidgets`, `disabled` ids and `aiChoices`.
 - `TestDashii`: queued `replies`, `error`, and every call with its model, effort and source. Test
   a `DashiiFunction` by queuing its JSON answers.
@@ -377,7 +459,7 @@ Never call real services, spawn processes or push in tests.
 ## Rules for plugin code
 
 - **Integrations fetch, features read.** An integration talks to its service and keeps the data
-  in Dash's database or in `exports`; features build on that data and on the integration's tools.
+  in its databases or in `exports`; features build on that data and on the integration's tools.
 - Swift 6 with strict concurrency; extensions, providers and views are `@MainActor`.
 - Integrations do everything in-process (URLSession, Security, CryptoKit, Network); no `Process`.
   Features may run local tools only when that's their purpose (Agents runs `git` and `claude`).
@@ -416,6 +498,13 @@ DashKit 2.6 added `DashResources` (`pollInterval(_:)`, `isConstrained`, `isAppAc
 
 DashKit 2.7 added `ActionRecord.undoes`: a reversal names the record it undoes, so a failed Undo
 that is retried still marks the original undone. Plugins that read it need `2.7.0`.
+
+DashKit 2.8 added databases for extensions: `DashExtension.databases`, `DatabaseSpec`,
+`ExtensionContext.database(_:of:)` and `reading(_:_:models:versions:)`, `ExtensionDatabase`,
+`SQLDatabase`, `SQLMigration`, `SQLRow`, `SQLValue`, `SQLConvertible`, `SQLError` and
+`DatabaseError`. `Ingestor` became a module of DashKit, with `IngestDatabase(_:)` over a declared
+database: drop the `Packages/Ingestor` package from `project.yml` and keep `import Ingestor`.
+Plugins that use either need `2.8.0`; `models` still works.
 
 A new **major** version may break the API. Dash refuses a plugin built for another major (the
 user is told to update it from the Marketplace) and one needing a newer minor than it has. Set

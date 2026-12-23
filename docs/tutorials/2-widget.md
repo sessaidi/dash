@@ -186,8 +186,8 @@ final class AcmeBoardFeature: DashExtension {
 ```
 
 `host` is weak: the host owns the feature, not the other way round. Data that must survive a
-relaunch goes in SwiftData (list your `@Model` types in `models` and use `host.context`); small
-state goes in `preferences`.
+relaunch goes in a database of the feature's own (declare it with your `@Model` types in
+`databases` and use `host.database(of: self).context`); small state goes in `preferences`.
 
 One tool lets Dashii read the tickets. Replace `Sources/Tools/AcmeBoardTools.swift` with:
 
@@ -730,8 +730,9 @@ var hookPresets: [HookPresetSpec] {
 }
 ```
 
-**Data that survives a relaunch.** List `@Model` types in `models` and read and write them
-through `host.context` (SwiftData, in Dash's database). The Debug window's **Database** pane
+**Data that survives a relaunch.** Declare a database with your `@Model` types
+(`var databases: [DatabaseSpec] { [.owned(models: [Ticket.self])] }`), and read and write them
+through `host.database(of: self).context`. The Debug window's **Database** pane
 shows what's stored.
 
 Next: [Tutorial 3: Build an agent](3-agent.md).
