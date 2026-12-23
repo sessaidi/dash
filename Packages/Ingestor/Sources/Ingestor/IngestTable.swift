@@ -79,7 +79,9 @@ public struct IngestTable {
                     context.insert(row)
                 }
             }
-            for row in existing.values { context.delete(row) }
+            // An answer too big to read keeps the rows it had until a readable copy replaces it.
+            let kept = ingestor.cutShortPrefixes(resources, stamp: stamp).map { $0 + "#" }
+            for (key, row) in existing where !kept.contains(where: { key.hasPrefix($0) }) { context.delete(row) }
             if context.hasChanges { try context.save() }
         }
     }

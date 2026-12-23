@@ -188,6 +188,29 @@ struct IngestTableTests {
         #expect(all.map(\.key) == ["KAN-1", "KAN-2", "KAN-3"])
     }
 
+    @Test func anAnswerTooBigToKeepWholeLeavesTheTablesRowsAlone() async throws {
+        let database = try IngestDatabase(name: "acme", models: [AcmeIssue.self], inMemory: true)
+        var ingestor = makeIngestor(store, clock: clock)
+        final class Board { var issues: [JSONValue] = [["key": "KAN-1"], ["key": "KAN-2"]] }
+        let answer = Board()
+        let board = IngestResource(kind: "acme.board", reader: "acme_board", summary: "A board.") { _ in ["name": "Web", "issues": .array(answer.issues)] }
+        ingestor.database = database
+        ingestor.cap = 2_000
+        ingestor.tables = [IngestTable(AcmeIssue.self, from: [board], items: "issues", id: "key") { row, item in row.key = item.string("key") }]
+        let keys = { try database.context.fetch(FetchDescriptor<AcmeIssue>(sortBy: [SortDescriptor(\.key)])).map(\.key) }
+        try await ingestor.fetch(board, [:])
+        #expect(try keys() == ["KAN-1", "KAN-2"])
+
+        // Over the cap, the board is stored as {"truncated": true, "json": "…"}: no junk row, and
+        // the rows already there stay.
+        answer.issues = (1...200).map { ["key": .string("KAN-\($0)"), "summary": "Fix the invoice total"] }
+        clock.advance(60)
+        try await ingestor.fetch(board, [:])
+        #expect(try keys() == ["KAN-1", "KAN-2"])
+        let rows = ingestor.rows([board]) { $0["key"]?.string ?? "" }
+        #expect(rows.isEmpty)
+    }
+
     @Test func storedDataIsCountedAndClearedWithItsTablesAndETags() async throws {
         let database = try IngestDatabase(name: "acme", models: [AcmePull.self], inMemory: true)
         let ingestor = ingestor(database)

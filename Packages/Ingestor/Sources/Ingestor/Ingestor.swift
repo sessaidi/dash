@@ -182,6 +182,7 @@ public struct Ingestor {
             for record in store.records(kind: resource.kind, scope: scope) {
                 let input = record.value["input"] ?? [:]
                 let data = record.value["data"] ?? .null
+                if Self.isCutShort(data) { continue }
                 // A nested list when the answer has one (a board's issues), else the usual shapes,
                 // so one table can take items from lists, single items and nesting answers alike.
                 let items = path.flatMap { data.at($0)?.array } ?? data.array ?? data["items"]?.array ?? (data.object != nil ? [data] : [])
@@ -197,6 +198,26 @@ public struct Ingestor {
             }
         }
         return newest.keys.sorted().compactMap { key in newest[key].map { (key, $0.item, $0.at, $0.maxAge) } }
+    }
+
+    /// The stamp prefixes ("acme/billing-api") of stored answers too big to keep whole, whose
+    /// items can't be read: a table keeps the rows it already had for them.
+    func cutShortPrefixes(_ resources: [IngestResource], stamp: [String]) -> Set<String> {
+        guard let store else { return [] }
+        var prefixes: Set<String> = []
+        for resource in resources {
+            for record in store.records(kind: resource.kind, scope: scope) where Self.isCutShort(record.value["data"] ?? .null) {
+                let input = record.value["input"] ?? [:]
+                prefixes.insert(stamp.map { input[$0]?.string ?? input[$0]?.jsonString() ?? "" }.joined(separator: "|"))
+            }
+        }
+        return prefixes
+    }
+
+    /// An answer over `cap` that isn't a list is stored as `{"truncated": true, "json": "<start of
+    /// the JSON>"}`: read as items, it would be one junk item in place of every real one.
+    nonisolated static func isCutShort(_ data: JSONValue) -> Bool {
+        data["truncated"] == true && data["json"]?.string != nil
     }
 
     // MARK: Shapes
