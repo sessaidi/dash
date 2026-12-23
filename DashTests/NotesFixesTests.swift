@@ -177,4 +177,17 @@ struct NotesFixesTests {
         store.reload()
         #expect(store.resolve(note) == nil)
     }
+
+    // MARK: Editor undo (M21)
+
+    @Test func replacingTheEditorsTextClearsItsUndoHistory() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        textView.allowsUndo = true
+        window.contentView?.addSubview(textView)
+        textView.insertText("typed by the user", replacementRange: NSRange(location: 0, length: 0))
+        #expect(textView.undoManager?.canUndo == true)
+        NoteTextEditor.replaceText(of: textView, with: "short")
+        #expect(textView.string == "short" && textView.undoManager?.canUndo == false)
+    }
 }

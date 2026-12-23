@@ -100,8 +100,16 @@ struct NoteTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView, textView.string != text else { return }
+        Self.replaceText(of: textView, with: text)
+    }
+
+    /// Puts text from outside (the file changed, an AI action) into the view. The undo history
+    /// goes with the old text: its ranges point into a string that's no longer there, so ⌘Z
+    /// would corrupt the note or throw.
+    static func replaceText(of textView: NSTextView, with text: String) {
         let selection = textView.selectedRanges
         textView.string = text
+        textView.undoManager?.removeAllActions()
         // Keep the selection where it still fits; AppKit throws on an empty list, so fall back
         // to the start of the text.
         let length = (text as NSString).length

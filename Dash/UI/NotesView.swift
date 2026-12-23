@@ -294,6 +294,8 @@ struct NotesView: View {
                 NoteTextEditor(text: $buffer.text, inserts: inserts) { action, selected in
                     await apply(action, to: selected, in: note)
                 }
+                // A fresh editor (and undo history) per note: undoing into another note's text corrupts it.
+                .id(note.url)
                 .onChange(of: buffer.text) { scheduleSave(note) }
             }
         }
