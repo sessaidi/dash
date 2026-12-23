@@ -139,6 +139,12 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(try routes("web/server.ts", "import express from 'express'\n\nconst app = express()\napp.post('/orders', async (req, res) => {\n\(body)})\n") == ["POST /orders": ""])
     }
 
+    @Test func normalizesPatternsWithBraces() throws {
+        #expect(EndpointExtractor.normalize("/users/{id:[0-9a-f-]{36}}/plans") == "/users/{}/plans")
+        #expect(EndpointExtractor.normalize("/{$}") == "/" && EndpointExtractor.normalize("/users/{$}") == "/users")
+        #expect(EndpointExtractor.clean("/{$}") == "/")
+    }
+
     // MARK: Comments and literals
 
     @Test func stepsOverCommentsAndRegularExpressions() throws {

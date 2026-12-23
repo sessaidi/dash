@@ -71,6 +71,8 @@ struct EndpointExtractor: CodeExtractor {
         }
         if path.hasPrefix("^") { path.removeFirst() }
         if path.hasSuffix("$") { path.removeLast() }
+        // Go 1.22: `/{$}` is the path itself, without what's below it.
+        if path.hasSuffix("/{$}") { path.removeLast(3) }
         if !path.contains("(?"), let query = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = String(path[..<query]) }
         path = path.replacingOccurrences(of: #"/{2,}"#, with: "/", options: .regularExpression)
         if !path.hasPrefix("/") { path = "/" + path }
@@ -85,7 +87,8 @@ struct EndpointExtractor: CodeExtractor {
             if segment.hasPrefix(":") || (segment.hasPrefix("[") && segment.hasSuffix("]")) { return "{}" }
             if segment.hasPrefix("*") { return "*" }
             return String(segment)
-                .replacingOccurrences(of: #"\{[^}]*\}"#, with: "{}", options: .regularExpression)
+                // A parameter's pattern may have braces too: `{id:[0-9a-f-]{36}}`.
+                .replacingOccurrences(of: #"\{(?:[^{}]|\{[^{}]*\})*\}"#, with: "{}", options: .regularExpression)
                 .replacingOccurrences(of: #"<[^>]*>"#, with: "{}", options: .regularExpression)
         }
         return "/" + segments.joined(separator: "/")
