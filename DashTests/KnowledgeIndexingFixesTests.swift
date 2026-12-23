@@ -178,4 +178,26 @@ struct KnowledgeIndexingFixesTests {
         #expect(Set(changes["files"]?.array?.compactMap { $0["file"]?.string } ?? []) == ["cmd/serve.go", "notes/read me.md", "café.go"])
         #expect(changes["files"]?.array?.first { $0["file"] == "cmd/serve.go" }?["symbols"]?[0]?["symbol"] == "Serve")
     }
+
+    // MARK: Vectors
+
+    @Test func vectorsAlreadyAtEightBitsAreNotConvertedAgain() async throws {
+        let dimension = try #require(KnowledgeVectors.dimension)
+        let store = try KnowledgeStore(url: nil)
+        let floats = (0..<dimension).map { Float($0 % 7) - 3 }
+        let bytes = KnowledgeVectors.quantize(floats)
+        func hex(_ data: [UInt8]) -> String { data.map { String(format: "%02X", $0) }.joined() }
+        let floatBytes = floats.withUnsafeBytes { Array($0) }
+        // A float vector left from before, and one written at 8 bits after a conversion that failed.
+        try await store.exec("""
+            DELETE FROM meta WHERE key = 'vectors-format';
+            INSERT INTO vectors(id, repo, hash, vector) VALUES ('old', 'repo:/r', 'h', X'\(hex(floatBytes))');
+            INSERT INTO vectors(id, repo, hash, vector) VALUES ('new', 'repo:/r', 'h', X'\(hex(bytes.map { UInt8(bitPattern: $0) }))');
+            """)
+        try await store.prepare()
+        let vectors = Dictionary(uniqueKeysWithValues: try await store.vectors().map { ($0.id, $0.vector) })
+        #expect(vectors["old"] == bytes)
+        #expect(vectors["new"] == bytes)
+        #expect(try await store.meta("vectors-format") == KnowledgeVectors.format)
+    }
 }

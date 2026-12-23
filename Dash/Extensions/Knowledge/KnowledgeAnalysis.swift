@@ -428,8 +428,10 @@ extension KnowledgeStore {
         return result
     }
 
-    /// Vectors written before 8 bits (32-bit floats) are converted in place, once.
-    static func prepareVectors(_ db: OpaquePointer?) throws {
+    /// Vectors written before 8 bits (32-bit floats) are converted in place, once. Only blobs the
+    /// size of `dimension` floats are (nil: the sentence embedding's): one already at 8 bits,
+    /// written after a failed conversion, is left alone. Without a size, stored vectors wait.
+    static func prepareVectors(_ db: OpaquePointer?, dimension: Int? = nil) throws {
         var statement: OpaquePointer?
         var format: String?
         if sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'vectors-format'", -1, &statement, nil) == SQLITE_OK,
@@ -438,6 +440,12 @@ extension KnowledgeStore {
         }
         sqlite3_finalize(statement)
         guard format != KnowledgeVectors.format else { return }
+        var probe: OpaquePointer?
+        let stored = sqlite3_prepare_v2(db, "SELECT 1 FROM vectors LIMIT 1", -1, &probe, nil) == SQLITE_OK && sqlite3_step(probe) == SQLITE_ROW
+        sqlite3_finalize(probe)
+        // Loading the embedding is slow: only when there are vectors to convert.
+        let size = stored ? dimension ?? KnowledgeVectors.dimension : nil
+        if stored && size == nil { return }
         try exec(db, "BEGIN IMMEDIATE")
         do {
             var select: OpaquePointer?, update: OpaquePointer?
@@ -447,8 +455,8 @@ extension KnowledgeStore {
                 throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
             }
             while sqlite3_step(select) == SQLITE_ROW {
-                let count = Int(sqlite3_column_bytes(select, 1)) / MemoryLayout<Float>.size
-                guard count > 0, let bytes = sqlite3_column_blob(select, 1) else { continue }
+                guard let count = size, count > 0, Int(sqlite3_column_bytes(select, 1)) == count * MemoryLayout<Float>.size,
+                      let bytes = sqlite3_column_blob(select, 1) else { continue }
                 let floats = Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: Float.self), count: count))
                 sqlite3_reset(update)
                 _ = KnowledgeVectors.quantize(floats).withUnsafeBytes { sqlite3_bind_blob(update, 1, $0.baseAddress, Int32($0.count), transientBlob) }
@@ -475,6 +483,9 @@ extension KnowledgeStore {
 enum KnowledgeVectors {
     /// The stored format, kept in `meta` ("vectors-format").
     static let format = "int8"
+
+    /// The number of components of the sentence embedding, nil when it isn't available.
+    static var dimension: Int? { NLEmbedding.sentenceEmbedding(for: .english)?.dimension }
 
     static func quantize(_ vector: [Float]) -> [Int8] {
         let norm = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
