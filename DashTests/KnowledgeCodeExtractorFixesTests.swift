@@ -208,4 +208,9 @@ struct KnowledgeCodeExtractorFixesTests {
         #expect(operations.first { $0.path == "/r0/{id}" }?.line == 2 && operations.first { $0.path == "/r599/{id}" }?.line == 601)
         #expect(operations.first { $0.path == "/last" }?.line == 602)
     }
+
+    @Test func readsNestJSTestRequests() throws {
+        let extraction = try extract(TestRequestExtractor(), "test/app.e2e-spec.ts", "import request from 'supertest'\n\nit('lists users', () => {\n  return request(app.getHttpServer()).get('/users').expect(200)\n})\n")
+        #expect(extraction.refs.map(\.names) == [["endpoint:GET /users"]])
+    }
 }
