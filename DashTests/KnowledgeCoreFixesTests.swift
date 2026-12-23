@@ -187,4 +187,16 @@ struct KnowledgeCoreFixesTests {
         #expect(imports["file:\(root.path)/web/app.ts"] == ["file:\(root.path)/lib/a.ts", "file:\(root.path)/index.ts", "pkg:typescript:../../outside"])
         #expect(imports["file:\(root.path)/docs/guide.md"] == ["file:\(root.path)/lib/a.ts", "dir:\(root.path)/lib"])
     }
+
+    @Test func aRenamedModuleKeepsItsImporters() async throws {
+        let root = try makeRoot(["src/util.js": "export function helper() { return 1 }\n",
+                                 "web/app.ts": "import { helper } from '../src/util'\nexport function run() { return helper() }\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try KnowledgeStore(url: nil)
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        try FileManager.default.moveItem(at: root.appending(path: "src/util.js"), to: root.appending(path: "src/util.ts"))
+        _ = try await KnowledgeExtension.index(root.path, store: store, history: false)
+        #expect(try await store.importTargets(repo: "repo:" + root.path)["file:\(root.path)/web/app.ts"] == ["file:\(root.path)/src/util.ts"])
+        #expect(try await store.callees("sym:\(root.path)/web/app.ts#run").map(\.1) == [0.85])
+    }
 }

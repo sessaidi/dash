@@ -167,7 +167,7 @@ struct CodeIndexer: Sendable {
         for path in gone where goConstants.removeValue(forKey: path) != nil { constantDirectories.insert(Self.directory(of: path)) }
         // Files that read what changed elsewhere are parsed again though their own text is the same
         // (everything was parsed when nothing was known).
-        let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, files: files, sameFiles: sameFiles)
+        let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, gone: gone, files: files, sameFiles: sameFiles)
         for path in files where readers.contains(path) && !parsedPaths.contains(path) {
             try await process(path, force: true)
         }
@@ -307,9 +307,10 @@ struct CodeIndexer: Sendable {
 
     /// Files whose graph depends on other files that changed, beyond their own text: Go files of a
     /// package whose constants changed, and the Go files importing it; and when files came or went
-    /// (`sameFiles` false), manifests, tsconfig and CI workflows (they name the repository's paths)
-    /// and files with relative imports that didn't resolve to a file.
-    func dependents(of constantDirectories: Set<String>, files: [String], sameFiles: Bool) async throws -> Set<String> {
+    /// (`sameFiles` false), manifests, tsconfig and CI workflows (they name the repository's paths),
+    /// files with relative imports that didn't resolve to a file and files importing one that's gone
+    /// (`util.js` renamed `util.ts` is still `./util`).
+    func dependents(of constantDirectories: Set<String>, gone: [String], files: [String], sameFiles: Bool) async throws -> Set<String> {
         guard !constantDirectories.isEmpty || !sameFiles else { return [] }
         var result = Set<String>()
         for path in files where path.hasSuffix(".go") && !path.hasSuffix("_test.go") && constantDirectories.contains(Self.directory(of: path)) {
@@ -317,11 +318,15 @@ struct CodeIndexer: Sendable {
         }
         let imports = try await store.importTargets(repo: repoID)
         let packages = Set(constantDirectories.map { $0.isEmpty ? repoID : directoryID($0) })
+        // Their edges go with the nodes: read here, before those are removed.
+        let folders = Set(files.flatMap(Self.ancestors))
+        let removed = Set(gone.map(fileID)).union(Set(gone.flatMap(Self.ancestors)).subtracting(folders).map(directoryID))
         let filePrefix = "file:" + root.path + "/"
         for (file, targets) in imports where file.hasPrefix(filePrefix) {
             let path = String(file.dropFirst(filePrefix.count))
             if path.hasSuffix(".go") && !targets.isDisjoint(with: packages) { result.insert(path) }
             if !sameFiles && targets.contains(where: Self.isUnresolvedRelative) { result.insert(path) }
+            if !targets.isDisjoint(with: removed) { result.insert(path) }
         }
         if !sameFiles {
             for path in files {
