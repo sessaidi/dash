@@ -21,7 +21,7 @@ struct NotesStorageTests {
         #expect(spec.version == NotesDatabase.schemaVersion)
     }
 
-    @Test func itOpensAtStartAndTheSameOneAfterARestore() async throws {
+    @Test func itOpensAtStartAndTheSameOneWhenStartedAgain() async throws {
         let notes = notes()
         let host = try TestHost([notes])
         notes.start(host: host)
@@ -343,5 +343,62 @@ struct NotesStorageTests {
         await notes.importing?.value
         #expect(notes.notImported == ["notes.txt"])
         #expect(notes.renamedAtImport == ["Plan .md → Plan"])
+    }
+
+    // MARK: Restored and damaged files
+
+    @Test func afterARealRestoreNotesShowTheCopy() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-restore-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let notes = notes()
+        let host = try TestHost([notes])
+        host.databaseFolder = folder
+        notes.start(host: host)
+        await notes.importing?.value
+        try notes.store.create(title: "Kept")
+        let spec = try #require(notes.databases.first)
+        let files = DatabaseFiles(root: folder)
+        let copy = try files.backUp(spec, of: notes.id)
+        try notes.store.create(title: "Later")
+        // As Settings › Restore does: the copy goes in, then Notes is stopped and started.
+        let opened = try host.database("notes", of: notes)
+        #expect(try files.restore(copy, spec, of: notes.id, current: opened))
+        notes.stop()
+        notes.start(host: host)
+        await notes.importing?.value
+        #expect(notes.database?.sql === opened.sql)
+        #expect(notes.store.notes.map(\.title) == ["Kept"] && notes.notice == nil)
+    }
+
+    @Test func aDatabaseDamagedInsideIsSaidNotShownEmpty() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-pages-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-pages-\(UUID())")!
+        let first = notes(vault: vault, defaults: defaults)
+        let host = try TestHost([first])
+        host.databaseFolder = folder
+        first.start(host: host)
+        await first.importing?.value
+        #expect(first.store.notes.count == 9)
+        try #require(first.database).sql.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        first.stop()
+        // Pages after the first (the tables' rows) overwritten: the header still reads fine.
+        let spec = try #require(first.databases.first)
+        let file = try FileHandle(forWritingTo: DatabaseFiles(root: folder).url(spec, of: first.id))
+        try file.seek(toOffset: 8192)
+        try file.write(contentsOf: Data(repeating: 0x41, count: 16384))
+        try file.close()
+        let before = try NotesVaultImporterTests.snapshot(vault)
+
+        let next = notes(vault: vault, defaults: defaults)
+        let later = try TestHost([next])
+        later.databaseFolder = folder
+        next.start(host: later)
+        await next.importing?.value
+        #expect(next.store.notes.isEmpty && next.store.database == nil && next.notice != nil)
+        #expect(throws: (any Error).self) { try next.store.create(title: "Lost") }
+        // Not taken for a first start: nothing imported again.
+        #expect(try defaults.bool(forKey: "notes.imported") && NotesVaultImporterTests.snapshot(vault) == before)
     }
 }
