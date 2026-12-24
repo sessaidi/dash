@@ -535,6 +535,48 @@ final class NotesStore {
         try create(title: "\(note.title) copy", markdown: read(note), folder: note.folder.isEmpty ? nil : note.folder)
     }
 
+    // MARK: Recently Deleted
+
+    /// A deletion in Recently Deleted: the note (with its sub-notes), where it was, and when.
+    struct DeletedNote: Identifiable, Hashable {
+        let id: NoteID
+        let title: String
+        /// Its folder when it was deleted ("" for the top level).
+        let folder: String
+        let deleted: Date
+    }
+
+    /// How long deleted notes are kept.
+    static let deletedDays = 30
+
+    /// Deleted notes, newest first (none while notes are files: those go to the Trash).
+    func recentlyDeleted() -> [DeletedNote] {
+        guard let database else { return [] }
+        return ((try? database.recentlyDeleted()) ?? []).map { record in
+            DeletedNote(id: record.id, title: record.title, folder: ((try? database.path(of: record.id)) ?? []).joined(separator: "/"),
+                        deleted: record.deleted ?? .distantPast)
+        }
+    }
+
+    /// Brings a deleted note back (see `NotesDatabase.restore`); returns it as it is now.
+    @discardableResult
+    func restore(_ id: NoteID) throws -> NoteFile? {
+        guard let database = try writableDatabase() else { return nil }
+        try database.restore(id)
+        reload()
+        return note(id: id)
+    }
+
+    /// Removes for good what was deleted more than `deletedDays` ago.
+    func purgeDeleted(now: Date = .now) {
+        guard let database else { return }
+        do {
+            try database.purgeDeleted(before: now.addingTimeInterval(-Double(Self.deletedDays) * 86_400))
+        } catch {
+            DashLog.error("Deleted notes couldn't be purged: \(error.localizedDescription)", category: "notes")
+        }
+    }
+
     // MARK: Nesting
 
     /// A note's sub-notes live in a folder named after it, next to it: `Plan.md` and `Plan/`.

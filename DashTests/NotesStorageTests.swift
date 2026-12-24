@@ -129,4 +129,18 @@ struct NotesStorageTests {
         #expect(try host.createNote(title: "Weekly report", markdown: "# Report, again\n", folder: "Reports") == url)
         #expect(notes.store.read(note) == "# Report, again\n")
     }
+
+    @Test func startingPurgesWhatWasDeletedMoreThanThirtyDaysAgo() throws {
+        let notes = notes()
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        let database = try #require(notes.database)
+        let old = try database.insert(title: "Old")
+        let recent = try database.insert(title: "Recent")
+        try database.softDelete(old.id, at: .now.addingTimeInterval(-31 * 86_400))
+        try database.softDelete(recent.id, at: .now.addingTimeInterval(-29 * 86_400))
+        notes.stop()
+        notes.start(host: host)
+        #expect(try database.record(old.id) == nil && database.record(recent.id) != nil)
+    }
 }

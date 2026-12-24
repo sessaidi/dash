@@ -127,4 +127,24 @@ struct NotesDatabaseStoreTests {
         #expect(try db.view("all-notes")?.contains("Everything") == true)
         #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
     }
+
+    // MARK: Recently Deleted
+
+    @Test func deletedNotesAreListedRestoredAndPurgedAfterThirtyDays() throws {
+        let (store, db) = try make()
+        let plan = try store.create(title: "Plan", folder: "Projects")
+        let step = try store.createChild(of: plan, title: "Step")
+        try store.delete(plan)
+        let deleted = try #require(store.recentlyDeleted().first)
+        #expect(store.recentlyDeleted().count == 1 && deleted.id == plan.id && deleted.title == "Plan" && deleted.folder == "Projects")
+        let back = try store.restore(plan.id)
+        #expect(back?.folder == "Projects" && store.note(id: step.id)?.folder == "Projects/Plan")
+        #expect(store.recentlyDeleted().isEmpty)
+
+        try store.delete(try #require(store.note(id: plan.id)))
+        store.purgeDeleted(now: .now.addingTimeInterval(29 * 86_400))
+        #expect(store.recentlyDeleted().count == 1)
+        store.purgeDeleted(now: .now.addingTimeInterval(31 * 86_400))
+        #expect(try store.recentlyDeleted().isEmpty && db.record(plan.id) == nil)
+    }
 }

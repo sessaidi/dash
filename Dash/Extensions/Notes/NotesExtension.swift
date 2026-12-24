@@ -108,6 +108,7 @@ final class NotesExtension: DashExtension {
         }
         defaults.set(true, forKey: "notes.imported")
         store.use(.database(database))
+        store.purgeDeleted()
     }
 
     func setVault(_ url: URL) {

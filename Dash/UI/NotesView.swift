@@ -29,6 +29,7 @@ struct NotesView: View {
     @State private var error: String?
     @State private var exporting = false
     @State private var exportTarget: NoteFile?
+    @State private var showingDeleted = false
 
     private var store: NotesStore { notes.store }
 
@@ -75,6 +76,7 @@ struct NotesView: View {
         }
         .onChange(of: preview, initial: true) { notes.openNoteEditing = !preview }
         .sheet(isPresented: $exporting) { NoteExportSheet(store: store, current: exportTarget) }
+        .sheet(isPresented: $showingDeleted) { RecentlyDeletedSheet(store: store) { open($0) } }
         .sheet(item: $drafting) { kind in
             DocRequestSheet(kind: kind) { topic in
                 drafting = nil
@@ -145,6 +147,8 @@ struct NotesView: View {
             Button("Export All as PDF…", systemImage: "doc.richtext") { exportPDF(nil) }
             if store.database == nil {
                 Button("Show Vault in Finder", systemImage: "folder") { NSWorkspace.shared.open(store.vault) }
+            } else {
+                Button("Recently Deleted…", systemImage: "trash") { showingDeleted = true }
             }
         })
     }
@@ -572,4 +576,57 @@ private struct DocRequestSheet: View {
 
     /// Meeting and daily notes default to the latest; the others need a topic.
     private var canStart: Bool { [.meetingNotes, .dailyNote].contains(kind) || !topic.trimmingCharacters(in: .whitespaces).isEmpty }
+}
+
+/// Notes deleted in the last 30 days, each with Restore. A note comes back with its sub-notes,
+/// under its parent when that's still there.
+private struct RecentlyDeletedSheet: View {
+    let store: NotesStore
+    let open: (NoteFile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Recently Deleted").font(.title3.weight(.semibold))
+                Text("Deleted notes are kept for \(NotesStore.deletedDays) days, then removed for good.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .padding(16)
+            Divider()
+            let deleted = store.recentlyDeleted()
+            if deleted.isEmpty {
+                ContentUnavailableView("Nothing deleted", systemImage: "trash")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(deleted) { note in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(note.title)
+                            Text((note.folder.isEmpty ? "" : note.folder.replacingOccurrences(of: "/", with: " › ") + " · ")
+                                 + "deleted \(note.deleted.formatted(.relative(presentation: .named)))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Restore") {
+                            do {
+                                if let restored = try store.restore(note.id) { dismiss(); open(restored) }
+                            } catch {
+                                self.error = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 16) }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 480, height: 420)
+    }
 }
