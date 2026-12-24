@@ -81,19 +81,80 @@ struct NotesStorageTests {
         notes.start(host: host)
         #expect(notes.store.notes.count == 8 && notes.store.note(id: inbox.id) == nil)
 
-        // Emptied (an erase): not filled again from the old folder.
-        let erased = self.notes(vault: vault, defaults: defaults)
-        erased.start(host: try TestHost([erased]))
-        #expect(erased.store.database != nil && erased.store.notes.isEmpty)
+        // Emptied on purpose (an erase from Settings): not filled again from the old folder.
+        try #require(notes.database).sql.run("DELETE FROM nodes")
+        notes.stop()
+        notes.start(host: host)
+        #expect(notes.store.database != nil && notes.store.notes.isEmpty && notes.notice == nil)
     }
 
-    @Test func withoutAFolderNotesStartInTheDatabase() throws {
-        let notes = notes()
-        notes.start(host: try TestHost([notes]))
-        #expect(notes.store.database != nil && notes.importError == nil)
+    @Test func withoutAFolderNotesStartInTheDatabaseAndLookAgainNextTime() throws {
+        let defaults = UserDefaults(suiteName: "notes-no-folder-\(UUID())")!
+        let notes = notes(defaults: defaults)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        #expect(notes.store.database != nil && notes.importError == nil && notes.notice == nil)
         try notes.store.create(title: "First")
         #expect(try notes.database?.children(of: nil).map(\.title) == ["First"])
         #expect(!FileManager.default.fileExists(atPath: notes.store.vault.path(percentEncoded: false)))
+        // Nothing was imported, so a folder that shows up later still is.
+        #expect(!defaults.bool(forKey: "notes.imported"))
+        try FileManager.default.createDirectory(at: notes.store.vault, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: notes.store.vault) }
+        try "Late.\n".write(to: notes.store.vault.appending(path: "Late.md"), atomically: true, encoding: .utf8)
+        notes.stop()
+        notes.start(host: host)
+        #expect(notes.store.note(titled: "Late") != nil && notes.store.note(titled: "First") != nil)
+        #expect(defaults.bool(forKey: "notes.imported"))
+    }
+
+    @Test func aChosenFolderThatIsMissingIsSaidAndTriedAgain() throws {
+        let vault = FileManager.default.temporaryDirectory.appending(path: "dash-ejected-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let defaults = UserDefaults(suiteName: "notes-ejected-\(UUID())")!
+        defaults.set(vault.path(percentEncoded: false), forKey: "notes.vault")
+        let notes = NotesExtension(defaults: defaults)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        #expect(notes.notice?.contains("isn't there") == true && !defaults.bool(forKey: "notes.imported"))
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        try "Back.\n".write(to: vault.appending(path: "Back.md"), atomically: true, encoding: .utf8)
+        notes.stop()
+        notes.start(host: host)
+        #expect(notes.notice == nil && notes.store.note(titled: "Back") != nil && defaults.bool(forKey: "notes.imported"))
+    }
+
+    // MARK: A damaged or lost database
+
+    @Test func aDatabaseThatCantBeReadIsNeverShownAsEmpty() throws {
+        let notes = notes()
+        notes.start(host: try TestHost([notes]))
+        try notes.store.create(title: "Plan", markdown: "---\nstatus: Open\n---\nBody\n")
+        let sql = try #require(notes.database).sql
+        try sql.execute("ALTER TABLE properties RENAME TO properties_lost")
+        notes.store.reload()
+        #expect(notes.store.notes.isEmpty && notes.store.database == nil)
+        #expect(notes.notice?.contains("couldn't be read") == true)
+        #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
+        // Mended: read again.
+        try sql.execute("ALTER TABLE properties_lost RENAME TO properties")
+        notes.stop()
+        notes.start(host: try TestHost([notes]))
+    }
+
+    @Test func aNewDatabaseAfterAnImportIsNotTakenForEmptyNotes() throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let defaults = UserDefaults(suiteName: "notes-lost-db-\(UUID())")!
+        defaults.set(true, forKey: "notes.imported")
+        let notes = notes(vault: vault, defaults: defaults)
+        notes.start(host: try TestHost([notes]))
+        #expect(notes.store.notes.isEmpty && notes.store.database == nil)
+        #expect(notes.notice?.contains("Restore a copy") == true && notes.canImportFolderAgain)
+        #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
+        // The user chooses to bring the old folder in again.
+        notes.importFolderAgain()
+        #expect(notes.store.database != nil && notes.store.notes.count == 9 && notes.notice == nil)
     }
 
     @Test func anImportThatFailsLeavesNotesInTheFolderUntilNextTime() throws {

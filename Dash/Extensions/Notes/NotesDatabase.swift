@@ -229,12 +229,23 @@ final class NotesDatabase {
 
     /// A note's properties in their order.
     func properties(of id: NoteID) throws -> [NoteProperty] {
-        try sql.rows("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", id).map { row in
-            let text = row.string("value") ?? ""
-            guard row.int("is_list") == 1 else { return NoteProperty(row.string("key") ?? "", .text(text)) }
-            let items = (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
-            return NoteProperty(row.string("key") ?? "", .list(items))
+        try sql.rows("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", id).map(Self.property)
+    }
+
+    /// Every live note's properties, read at once.
+    func allProperties() throws -> [NoteID: [NoteProperty]] {
+        var result: [NoteID: [NoteProperty]] = [:]
+        for row in try sql.rows("SELECT p.note_id, p.key, p.value, p.is_list FROM properties p JOIN nodes n ON n.id = p.note_id WHERE n.deleted IS NULL ORDER BY p.note_id, p.position") {
+            guard let id = row.string("note_id").flatMap(NoteID.init) else { continue }
+            result[id, default: []].append(Self.property(row))
         }
+        return result
+    }
+
+    private static func property(_ row: SQLRow) -> NoteProperty {
+        let text = row.string("value") ?? ""
+        guard row.int("is_list") == 1 else { return NoteProperty(row.string("key") ?? "", .text(text)) }
+        return NoteProperty(row.string("key") ?? "", .list((try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []))
     }
 
     /// Replaces all of a note's properties (a new version).

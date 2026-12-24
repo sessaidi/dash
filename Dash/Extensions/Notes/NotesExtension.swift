@@ -30,6 +30,9 @@ final class NotesExtension: DashExtension {
     /// Why the notes folder couldn't be brought into the database: notes stay in the folder, and
     /// it's tried again at the next start.
     private(set) var importError: String?
+    /// Whether Notes started once in this launch (its database's newness is only checked then).
+    @ObservationIgnored private var startedOnce = false
+    static let lostDatabase = "Your notes were moved into Dash's notes database, but it's new and empty now. Restore a copy in Settings › Notes › Database, or bring the old notes folder in again."
     /// The copy made at start (after the import, or the day's), for tests to wait on.
     @ObservationIgnored private(set) var copying: Task<Void, Never>?
     @ObservationIgnored private var copyLoop: Task<Void, Never>?
@@ -63,11 +66,21 @@ final class NotesExtension: DashExtension {
         self.host = host
         // Started again after a restore or an erase: the same database, read afresh.
         do {
-            guard let sql = try host.database("notes", of: self).sql else { throw ToolError("The notes database isn't a SQL database.") }
+            let opened = try host.database("notes", of: self)
+            guard let sql = opened.sql else { throw ToolError("The notes database isn't a SQL database.") }
             let database = NotesDatabase(sql)
             self.database = database
             databaseError = nil
-            importFolderIfNeeded(into: database)
+            // Notes were moved into a database before, yet this one was just made: it was lost
+            // or moved away, not emptied (an erase keeps the file). Checked once per launch: a
+            // restart after a restore or an erase is the same file.
+            if !startedOnce, opened.isNew, defaults.bool(forKey: "notes.imported") {
+                importError = nil
+                store.use(.unavailable(Self.lostDatabase))
+            } else {
+                importFolderIfNeeded(into: database)
+            }
+            startedOnce = true
         } catch {
             database = nil
             databaseError = error.localizedDescription
@@ -145,7 +158,9 @@ final class NotesExtension: DashExtension {
         if let databaseError {
             return "Notes couldn't open their database: \(databaseError). Restore a copy in Settings › Notes › Database."
         }
+        if case .unavailable(let reason) = store.backing { return reason }
         if let importError {
+            if store.database != nil { return "\(importError). Dash looks again the next time it starts." }
             return "Your notes are still in their folder, because copying them into Dash's database didn't check out: \(importError). Dash tries again the next time it starts."
         }
         return nil
@@ -156,14 +171,18 @@ final class NotesExtension: DashExtension {
     /// database stays empty. A copy that can't be verified leaves notes in the folder for now.
     private func importFolderIfNeeded(into database: NotesDatabase) {
         importError = nil
-        let hasNotes = (try? database.allRecords().isEmpty == false) ?? false
         var imported = false
-        if !defaults.bool(forKey: "notes.imported"), !hasNotes {
+        if !defaults.bool(forKey: "notes.imported") {
             do {
                 try NotesVaultImporter(vault: store.vault, database: database).run()
                 imported = true
+                defaults.set(true, forKey: "notes.imported")
             } catch NotesVaultImporter.Failure.noVault {
-                // Nothing to bring: notes start in the database.
+                // Nothing to bring yet: notes start in the database, and the folder is looked
+                // for again next time (a disk not plugged in, a folder made later).
+                if defaults.string(forKey: "notes.vault") != nil {
+                    importError = "Your notes folder isn't there (\((store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath)). Its notes come in once it's back"
+                }
             } catch {
                 importError = error.localizedDescription
                 DashLog.error("Notes stay in their folder: \(error.localizedDescription)", category: "notes")
@@ -171,10 +190,22 @@ final class NotesExtension: DashExtension {
                 return
             }
         }
-        defaults.set(true, forKey: "notes.imported")
         store.use(.database(database))
         store.purgeDeleted()
         startCopies(afterImport: imported)
+    }
+
+    /// The database is new where notes were expected: the user may bring the old folder in again.
+    var canImportFolderAgain: Bool {
+        if case .unavailable(let reason) = store.backing { return reason == Self.lostDatabase && database != nil }
+        return false
+    }
+
+    /// Copies the old notes folder into the database again (the user's choice, from the notice).
+    func importFolderAgain() {
+        guard let database else { return }
+        defaults.removeObject(forKey: "notes.imported")
+        importFolderIfNeeded(into: database)
     }
 
     func stop() {

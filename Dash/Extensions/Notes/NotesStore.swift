@@ -76,6 +76,7 @@ final class NotesStore {
 
     /// The database's records and Markdown (with its version), while backed by the database.
     @ObservationIgnored private var records: [NoteID: NoteRecord] = [:]
+    @ObservationIgnored private var properties: [NoteID: [NoteProperty]] = [:]
     @ObservationIgnored private var markdown: [NoteID: (version: Int, text: String)] = [:]
 
     init(vault: URL) {
@@ -182,7 +183,17 @@ final class NotesStore {
 
     /// The database's live notes, each with its folder path; every level's order is its positions.
     private func reloadDatabase(_ database: NotesDatabase) {
-        let all = (try? database.allRecords()) ?? []
+        let all: [NoteRecord]
+        do {
+            all = try database.allRecords()
+            properties = try database.allProperties()
+        } catch {
+            // Never shown as no notes (and written over): unavailable until it reads again.
+            DashLog.error("The notes database couldn't be read: \(error.localizedDescription)", category: "notes")
+            backing = .unavailable("The notes database couldn't be read: \(error.localizedDescription). Restore a copy in Settings › Notes › Database.")
+            reload()
+            return
+        }
         records = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var paths: [NoteID: String] = [:]
         func path(_ record: NoteRecord) -> String {
@@ -426,10 +437,10 @@ final class NotesStore {
     func read(_ note: NoteFile) -> String {
         switch backing {
         case .files: break
-        case .database(let database):
+        case .database:
             guard let record = records[note.id] else { return "" }
             if let cached = markdown[note.id], cached.version == record.version { return cached.text }
-            let text = NoteMarkdownCodec.encode(NoteMarkdownParts(properties: (try? database.properties(of: note.id)) ?? [],
+            let text = NoteMarkdownCodec.encode(NoteMarkdownParts(properties: properties[note.id] ?? [],
                                                                   extraFrontMatter: record.extraFrontMatter, body: record.body))
             markdown[note.id] = (record.version, text)
             return text
