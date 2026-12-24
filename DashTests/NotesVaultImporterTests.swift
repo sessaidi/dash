@@ -257,4 +257,22 @@ struct NotesVaultImporterTests {
         #expect(try db.children(of: nil).first { $0.title == "Plan" }?.body == "Trailing space.\n")
         #expect(try db.meta("import.renamed")?.contains("guides.md → guides 2") == true)
     }
+
+    @Test func twoThousandNotesInOneFolderImportQuickly() throws {
+        let vault = FileManager.default.temporaryDirectory.appending(path: "dash-big-vault-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let folder = vault.appending(path: "Daily", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for day in 0..<2000 {
+            try "---\nday: \(day)\n---\nNotes for day \(day), see [[Day \(day + 1)]].\n"
+                .write(to: folder.appending(path: "Day \(day).md"), atomically: false, encoding: .utf8)
+        }
+        let db = try NotesDatabase.inMemory()
+        let clock = ContinuousClock()
+        var imported = 0
+        let took = clock.measure { imported = (try? NotesVaultImporter(vault: vault, database: db).run().imported) ?? -1 }
+        #expect(imported == 2000)
+        #expect(took < .seconds(10), "took \(took)")
+        #expect(try db.children(of: db.children(of: nil)[0].id).count == 2000)
+    }
 }

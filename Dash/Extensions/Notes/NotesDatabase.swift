@@ -194,15 +194,23 @@ final class NotesDatabase {
             let base = wanted.isEmpty ? "Untitled" : wanted
             let unique = uniquing ? try uniqueTitle(base, in: parent) : base
             guard try !isTaken(unique, in: parent) else { throw Failure.titleTaken(unique) }
+            // Its place: after the last sibling, or where the sibling now at `index` is (that one
+            // and those after it move down one). Only positions are read, not the siblings' rows.
+            let parentKey = parent?.description ?? ""
+            let last = try sql.row("SELECT max(position) AS p FROM nodes WHERE ifnull(parent_id, '') = ? AND deleted IS NULL", parentKey)?.int("p")
+            var position = (last ?? -1) + 1
+            if let index, let at = try sql.row("""
+                SELECT position FROM nodes WHERE ifnull(parent_id, '') = ? AND deleted IS NULL ORDER BY position, title LIMIT 1 OFFSET ?
+                """, parentKey, max(index, 0))?.int("position") {
+                try sql.run("UPDATE nodes SET position = position + 1 WHERE ifnull(parent_id, '') = ? AND deleted IS NULL AND position >= ?", parentKey, at)
+                position = at
+            }
             try sql.run("""
                 INSERT INTO nodes(id, kind, parent_id, title, position, body, front_matter, preview, created, modified)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, kind.rawValue, parent, unique, Int64.max,
+                """, id, kind.rawValue, parent, unique, position,
                 body, frontMatter, NoteRow.preview(of: body),
                 created, modified ?? created)
-            var order = try children(of: parent).map(\.id).filter { $0 != id }
-            order.insert(id, at: min(max(index ?? order.count, 0), order.count))
-            try renumber(order)
             try saveLinks(of: id, body: body)
             try writeProperties(NoteMarkdownParts(frontMatter: frontMatter, body: body).properties, of: id)
             guard let inserted = try record(id) else { throw Failure.notFound }
