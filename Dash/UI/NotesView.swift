@@ -46,11 +46,16 @@ struct NotesView: View {
         // Notes not in their database as they should be: said above them.
         .safeAreaInset(edge: .top, spacing: 0) {
             if let notice = notes.notice {
-                Label(notice, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.orange.opacity(0.12))
+                HStack(spacing: 10) {
+                    Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
+                    Spacer()
+                    if notes.canImportFolderAgain {
+                        Button("Bring In the Notes Folder") { notes.importFolderAgain(); model?.reload() }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.12))
             }
         }
         .onAppear {
