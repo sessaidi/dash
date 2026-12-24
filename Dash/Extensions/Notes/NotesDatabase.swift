@@ -39,11 +39,13 @@ final class NotesDatabase {
     enum Failure: LocalizedError, Equatable {
         case titleTaken(String)
         case notFound
+        case insideItself
 
         var errorDescription: String? {
             switch self {
             case .titleTaken(let title): "There's already a page named “\(title)” here."
             case .notFound: "That note no longer exists."
+            case .insideItself: "A page can't go inside itself or one of its own sub-pages."
             }
         }
     }
@@ -181,6 +183,43 @@ final class NotesDatabase {
             try renumber(order)
             guard let inserted = try record(id) else { throw Failure.notFound }
             return inserted
+        }
+    }
+
+    /// Gives a note or folder another title, exactly (a taken one throws). A blank title changes nothing.
+    @discardableResult
+    func rename(_ id: NoteID, to title: String, modified: Date = .now) throws -> NoteRecord {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wanted.isEmpty, wanted != node.title else { return node }
+            guard try !isTaken(wanted, in: node.parentID, excluding: id) else { throw Failure.titleTaken(wanted) }
+            try connection.run("UPDATE nodes SET title = ?, modified = ? WHERE id = ?",
+                               .text(wanted), .real(modified.timeIntervalSince1970), .text(id.description))
+            guard let renamed = try record(id) else { throw Failure.notFound }
+            return renamed
+        }
+    }
+
+    /// Moves a note or folder, with everything under it, into `parent` (nil: the top level) at
+    /// `index` (clamped). Its title must be free there; it can't go inside itself.
+    func move(_ id: NoteID, to parent: NoteID?, at index: Int) throws {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            var ancestor = parent
+            while let current = ancestor {
+                guard current != id else { throw Failure.insideItself }
+                guard let above = try record(current), above.deleted == nil else { throw Failure.notFound }
+                ancestor = above.parentID
+            }
+            if parent != node.parentID {
+                guard try !isTaken(node.title, in: parent, excluding: id) else { throw Failure.titleTaken(node.title) }
+                try connection.run("UPDATE nodes SET parent_id = ? WHERE id = ?", SQLiteValue(parent?.description), .text(id.description))
+                try renumber(try children(of: node.parentID).map(\.id))
+            }
+            var order = try children(of: parent).map(\.id).filter { $0 != id }
+            order.insert(id, at: min(max(index, 0), order.count))
+            try renumber(order)
         }
     }
 

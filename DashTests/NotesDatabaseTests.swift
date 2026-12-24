@@ -67,4 +67,52 @@ struct NotesDatabaseTests {
         #expect(Set(try db.allRecords().map(\.id)) == [meetings.id, plan.id, step.id])
         #expect(throws: NotesDatabase.Failure.notFound) { try db.insert(title: "Orphan", in: NoteID()) }
     }
+
+    // MARK: Rename and move
+
+    @Test func aRenameKeepsTitlesUnique() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", created: .distantPast)
+        try db.insert(title: "Roadmap")
+        #expect(throws: NotesDatabase.Failure.titleTaken("roadmap")) { try db.rename(plan.id, to: "roadmap") }
+        #expect(try db.rename(plan.id, to: "plan").title == "plan")
+        let renamed = try db.rename(plan.id, to: "  Ship  ")
+        #expect(renamed.title == "Ship" && renamed.modified > plan.modified && renamed.position == plan.position)
+        #expect(try db.rename(plan.id, to: " ").title == "Ship")
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.rename(NoteID(), to: "Other") }
+    }
+
+    @Test func aMoveRenumbersBothLevelsAndTakesTheSubNotes() throws {
+        let db = try database()
+        let a = try db.insert(title: "A")
+        let b = try db.insert(title: "B")
+        try db.insert(title: "C")
+        let folder = try db.insert(.folder, title: "F")
+        try db.insert(title: "X", in: folder.id)
+        try db.insert(title: "Y", in: folder.id)
+        let sub = try db.insert(title: "Sub", in: b.id)
+        try db.move(b.id, to: folder.id, at: 1)
+        #expect(try db.children(of: folder.id).map(\.title) == ["X", "B", "Y"])
+        #expect(try db.children(of: nil).map(\.title) == ["A", "C", "F"])
+        #expect(try db.children(of: nil).map(\.position) == [0, 1, 2])
+        #expect(try db.path(of: sub.id) == ["F", "B"])
+        // Within its own level.
+        try db.move(a.id, to: nil, at: 2)
+        #expect(try db.children(of: nil).map(\.title) == ["C", "F", "A"])
+        try db.move(a.id, to: nil, at: -5)
+        #expect(try db.children(of: nil).map(\.title) == ["A", "C", "F"])
+    }
+
+    @Test func aMoveRefusesItsOwnSubtreeAndATakenTitle() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan")
+        let step = try db.insert(title: "Step", in: plan.id)
+        #expect(throws: NotesDatabase.Failure.insideItself) { try db.move(plan.id, to: step.id, at: 0) }
+        #expect(throws: NotesDatabase.Failure.insideItself) { try db.move(plan.id, to: plan.id, at: 0) }
+        let other = try db.insert(.folder, title: "Other")
+        try db.insert(title: "plan", in: other.id)
+        #expect(throws: NotesDatabase.Failure.titleTaken("Plan")) { try db.move(plan.id, to: other.id, at: 0) }
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.move(plan.id, to: NoteID(), at: 0) }
+        #expect(try db.record(plan.id)?.parentID == nil)
+    }
 }
