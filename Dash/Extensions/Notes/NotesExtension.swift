@@ -320,6 +320,9 @@ private struct NotesSettings: View {
                 SettingsRow("Export as PDF", "Choose individual notes or export your entire vault.") {
                     Button("Export…") { exporting = true }.disabled(notes.store.notes.isEmpty)
                 }
+                SettingsRow("Database", notes.databaseError.map { "It couldn't be opened: \($0)" } ?? "Its size and copies, to restore, export or empty it.") {
+                    DatabasesButton(item: notes)
+                }
             }
             SettingsGroup("Dashii and notes", spark: true) {
                 TaskDefaultsRow(owner: notes.id, task: NotesExtension.assistTask)
