@@ -18,6 +18,14 @@ final class NotesExtension: DashExtension {
                                      category: .productivity, homepage: "https://github.com/sessaidi/dash")
 
     let store: NotesStore
+    let databases: [DatabaseSpec] = [
+        .owned("notes", migrations: NotesDatabase.migrations, summary: "Your notes, their versions and what's recently deleted."),
+    ]
+    /// The notes database, once Dash opened it at start. The views still read the folder until
+    /// notes move into it.
+    private(set) var database: NotesDatabase?
+    /// Why the notes database couldn't be opened: said in Settings, never replaced by an empty one.
+    private(set) var databaseError: String?
     /// The note open in the Notes view (so Dashii knows what "this note" is), and whether it's
     /// being edited. An id: two notes in different folders can share a title.
     var openNote: NoteID?
@@ -46,6 +54,15 @@ final class NotesExtension: DashExtension {
 
     func start(host: any ExtensionContext) {
         self.host = host
+        // Started again after a restore or an erase: the same database, read afresh.
+        do {
+            guard let sql = try host.database("notes", of: self).sql else { throw ToolError("The notes database isn't a SQL database.") }
+            database = NotesDatabase(sql)
+            databaseError = nil
+        } catch {
+            database = nil
+            databaseError = error.localizedDescription
+        }
         store.reload()
         // Folder collections were named by slug before they had their own ids: keep the remembered one.
         if !store.collections.contains(where: { $0.id == selectedCollection }),
