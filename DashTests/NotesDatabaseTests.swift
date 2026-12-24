@@ -155,4 +155,30 @@ struct NotesDatabaseTests {
         try db.rename(plan.id, to: "Quarterly roadmap")
         #expect(try matches("terly") == [plan.id.description])
     }
+
+    // MARK: Properties
+
+    @Test func propertiesKeepTheirOrderAndKind() throws {
+        let db = try database()
+        let given = [NoteProperty("status", .text("Open")), NoteProperty("tags", .list(["api", "b, c"])), NoteProperty("note", .text(""))]
+        let plan = try db.insert(title: "Plan", properties: given)
+        #expect(try db.properties(of: plan.id) == given)
+        let other = try db.insert(title: "Other")
+        #expect(try db.properties(of: other.id).isEmpty)
+    }
+
+    @Test func settingOnePropertyLeavesTheOthersInPlace() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", properties: [NoteProperty("status", .text("Open")), NoteProperty("owner", .text("Ada")),
+                                                             NoteProperty("tags", .list(["api"]))])
+        try db.setProperty("status", .text("Done"), of: plan.id)
+        try db.setProperty("owner", nil, of: plan.id)
+        try db.setProperty("tags", .list([]), of: plan.id)
+        let saved = try db.setProperty("due", .text("2026-12-31"), of: plan.id)
+        #expect(try db.properties(of: plan.id) == [NoteProperty("status", .text("Done")), NoteProperty("due", .text("2026-12-31"))])
+        #expect(saved.version == 5)
+        try db.setProperties([NoteProperty("kind", .text("guide"))], of: plan.id)
+        #expect(try db.properties(of: plan.id) == [NoteProperty("kind", .text("guide"))])
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.setProperty("status", .text("x"), of: NoteID()) }
+    }
 }

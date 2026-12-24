@@ -27,6 +27,17 @@ struct NoteRecord: Identifiable, Hashable, Sendable {
     var deleted: Date?
 }
 
+/// One of a note's properties (what its front matter held): a text or a list, in its place.
+struct NoteProperty: Equatable, Sendable {
+    let key: String
+    let value: NoteFrontMatter.Value
+
+    init(_ key: String, _ value: NoteFrontMatter.Value) {
+        self.key = key
+        self.value = value
+    }
+}
+
 /// Dash's notes, in their own SQLite file (`notes.sqlite`), apart from Dash's other stores so a
 /// bad migration can't touch them. Notes and folders form a tree (`parent_id`, `position`);
 /// titles are unique among live siblings, ignoring case. Used from one place at a time (the
@@ -166,7 +177,7 @@ final class NotesDatabase {
     /// unique among its siblings ("Plan 2") unless `uniquing` is off, when a taken one throws.
     @discardableResult
     func insert(_ kind: NoteRecord.Kind = .note, title: String, in parent: NoteID? = nil, at index: Int? = nil,
-                body: String = "", extraFrontMatter: String = "", created: Date = .now, modified: Date? = nil,
+                body: String = "", extraFrontMatter: String = "", properties: [NoteProperty] = [], created: Date = .now, modified: Date? = nil,
                 id: NoteID = NoteID(), uniquing: Bool = true) throws -> NoteRecord {
         try connection.transaction {
             if let parent, try record(parent).map({ $0.deleted == nil }) != true { throw Failure.notFound }
@@ -184,6 +195,7 @@ final class NotesDatabase {
             order.insert(id, at: min(max(index ?? order.count, 0), order.count))
             try renumber(order)
             try saveLinks(of: id, body: body)
+            try writeProperties(properties, of: id)
             guard let inserted = try record(id) else { throw Failure.notFound }
             return inserted
         }
@@ -204,6 +216,65 @@ final class NotesDatabase {
             guard let saved = try record(id) else { throw Failure.notFound }
             return saved
         }
+    }
+
+    /// A note's properties in their order.
+    func properties(of id: NoteID) throws -> [NoteProperty] {
+        try connection.query("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", .text(id.description)).map { row in
+            let text = row["value"].string ?? ""
+            guard row["is_list"].int == 1 else { return NoteProperty(row["key"].string ?? "", .text(text)) }
+            let items = (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
+            return NoteProperty(row["key"].string ?? "", .list(items))
+        }
+    }
+
+    /// Replaces all of a note's properties (a new version).
+    @discardableResult
+    func setProperties(_ properties: [NoteProperty], of id: NoteID, modified: Date = .now) throws -> NoteRecord {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            try writeProperties(properties, of: id)
+            return try touch(id, modified: modified)
+        }
+    }
+
+    /// Sets one property in its place (a new key goes last); nil, an empty text or an empty
+    /// list removes it.
+    @discardableResult
+    func setProperty(_ key: String, _ value: NoteFrontMatter.Value?, of id: NoteID, modified: Date = .now) throws -> NoteRecord {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            var list = try properties(of: id)
+            let kept = value.flatMap { $0.items.isEmpty ? nil : NoteProperty(key, $0) }
+            if let index = list.firstIndex(where: { $0.key == key }) {
+                if let kept { list[index] = kept } else { list.remove(at: index) }
+            } else if let kept {
+                list.append(kept)
+            }
+            try writeProperties(list, of: id)
+            return try touch(id, modified: modified)
+        }
+    }
+
+    private func writeProperties(_ properties: [NoteProperty], of id: NoteID) throws {
+        try connection.run("DELETE FROM properties WHERE note_id = ?", .text(id.description))
+        for (position, property) in properties.enumerated() {
+            let (value, isList): (String, Bool)
+            switch property.value {
+            case .list(let items): (value, isList) = (String(decoding: try JSONEncoder().encode(items), as: UTF8.self), true)
+            case .text(let text): (value, isList) = (text, false)
+            }
+            try connection.run("INSERT OR REPLACE INTO properties(note_id, key, position, value, is_list) VALUES (?, ?, ?, ?, ?)",
+                               .text(id.description), .text(property.key), .integer(Int64(position)), .text(value),
+                               .integer(isList ? 1 : 0))
+        }
+    }
+
+    /// A new version of the note, changed at `modified`.
+    private func touch(_ id: NoteID, modified: Date) throws -> NoteRecord {
+        try connection.run("UPDATE nodes SET modified = ?, version = version + 1 WHERE id = ?", .real(modified.timeIntervalSince1970), .text(id.description))
+        guard let node = try record(id) else { throw Failure.notFound }
+        return node
     }
 
     /// The titles a note's `[[links]]` point at.
