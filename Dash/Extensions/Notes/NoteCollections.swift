@@ -359,6 +359,15 @@ extension NotesStore {
     /// The collection's saved views and definitions, or a fresh file when there's none yet. A file
     /// under the old slug name counts only when it was saved for this very folder.
     func collectionFile(_ collection: NoteCollection) -> NoteCollectionFile {
+        if let database {
+            guard let key = viewKey(collection, in: database), let json = try? database.view(key),
+                  var file = try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)) else { return NoteCollectionFile(collection: collection) }
+            // Named after the folder as it is now (a rename keeps the views).
+            file.collection = collection.id
+            file.name = collection.name
+            file.folder = collection.folder
+            return file
+        }
         let candidates = [viewFileURL(collection), viewsFolder.appending(path: collection.legacyFileName + ".json")]
         guard var file = candidates.lazy.compactMap({ url -> NoteCollectionFile? in
             guard let data = try? Data(contentsOf: url) else { return nil }
@@ -371,8 +380,22 @@ extension NotesStore {
     }
 
     func save(_ file: NoteCollectionFile, for collection: NoteCollection) throws {
+        if case .unavailable(let reason) = backing { throw ToolErrorMessage(reason) }
+        if let database {
+            guard let key = viewKey(collection, in: database) else { throw NotesDatabase.Failure.notFound }
+            try database.setView(String(decoding: try Self.viewEncoder.encode(file), as: UTF8.self), for: key)
+            return
+        }
         try FileManager.default.createDirectory(at: viewsFolder, withIntermediateDirectories: true)
         try Self.viewEncoder.encode(file).write(to: viewFileURL(collection), options: .atomic)
+    }
+
+    /// Where a collection's views are kept in the database: "all-notes", or its top-level
+    /// folder's (or note's) id.
+    private func viewKey(_ collection: NoteCollection, in database: NotesDatabase) -> String? {
+        guard !collection.folder.isEmpty else { return NotesDatabase.collectionID(nil) }
+        let node = (try? database.children(of: nil))?.first { $0.title.caseInsensitiveCompare(collection.folder) == .orderedSame }
+        return node.map { NotesDatabase.collectionID($0.id) }
     }
 
     /// The definitions in use: the saved ones, else guessed from the collection's notes.

@@ -125,7 +125,8 @@ final class NoteCollectionModel {
         [NotePropertyDefinition.title] + view.properties.filter { $0 != NotePropertyDefinition.title.key }.compactMap(definition)
     }
 
-    var viewFilePath: String { ".dash/views/\(collection.fileName).json" }
+    /// Where the view is saved, for the view settings: its file, or the notes database.
+    var viewFilePath: String { store.database == nil ? ".dash/views/\(collection.fileName).json" : "the notes database" }
 
     var viewFileJSON: String {
         (try? String(decoding: NotesStore.viewEncoder.encode(file), as: UTF8.self)) ?? "{}"

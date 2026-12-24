@@ -103,4 +103,28 @@ struct NotesDatabaseStoreTests {
         #expect(try db.record(step.id)?.deleted != nil)
         #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
     }
+
+    // MARK: Views
+
+    @Test func collectionViewsAreKeptInTheDatabaseAndFollowARename() throws {
+        let (store, db) = try make()
+        let plan = try store.create(title: "Plan")
+        try store.createChild(of: plan, title: "Step", markdown: "---\nstatus: Open\n---\n")
+        let model = NoteCollectionModel(store: store, collection: .folder("Plan"))
+        model.viewType = .board
+        #expect(model.viewFilePath == "the notes database")
+        let planNode = try #require(try db.children(of: nil).first)
+        let json = try #require(try db.view(NotesDatabase.collectionID(planNode.id)))
+        #expect(try JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)).current == .board)
+        #expect(NoteCollectionModel(store: store, collection: .folder("Plan")).viewType == .board)
+
+        // Renamed: its collection has the new name and the same views.
+        try store.rename(plan, to: "Roadmap")
+        #expect(NoteCollectionModel(store: store, collection: .folder("Roadmap")).viewType == .board)
+
+        let all = NoteCollectionModel(store: store, collection: .all)
+        all.updateView { $0.name = "Everything" }
+        #expect(try db.view("all-notes")?.contains("Everything") == true)
+        #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
+    }
 }
