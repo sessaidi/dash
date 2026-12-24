@@ -15,10 +15,11 @@ struct ViewContextTests {
         try #require(ViewContext.tools(host: host).first { $0.name == name })
     }
 
-    @Test func summaryNamesTheOpenNote() throws {
+    @Test func summaryNamesTheOpenNote() async throws {
         let host = try host()
         let notes = try #require(host.ext(NotesExtension.self))
         notes.start(host: host)
+        await notes.importing?.value
         let parent = try notes.store.create(title: "Guides \(UUID().uuidString.prefix(4))")
         let child = try notes.store.createChild(of: parent, title: "gcloud")
         defer { try? notes.store.delete(parent) }
@@ -40,6 +41,7 @@ struct ViewContextTests {
         let host = try host()
         let notes = try #require(host.ext(NotesExtension.self))
         notes.start(host: host)
+        await notes.importing?.value
         let note = try notes.store.create(title: "Shown \(UUID().uuidString.prefix(4))")
         defer { try? notes.store.delete(note) }
         _ = try await tool("view_show", host).run(["note": .string(note.title)])

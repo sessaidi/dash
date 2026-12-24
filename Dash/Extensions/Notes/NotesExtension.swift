@@ -30,6 +30,10 @@ final class NotesExtension: DashExtension {
     /// Why the notes folder couldn't be brought into the database: notes stay in the folder, and
     /// it's tried again at the next start.
     private(set) var importError: String?
+    /// The folder is being brought into the database (in the background).
+    private(set) var isImporting = false
+    /// That import, for tests to wait on.
+    @ObservationIgnored private(set) var importing: Task<Void, Never>?
     /// Whether Notes started once in this launch (its database's newness is only checked then).
     @ObservationIgnored private var startedOnce = false
     static let lostDatabase = "Your notes were moved into Dash's notes database, but it's new and empty now. Restore a copy in Settings › Notes › Database, or bring the old notes folder in again."
@@ -160,6 +164,7 @@ final class NotesExtension: DashExtension {
             return "Notes couldn't open their database: \(databaseError). Restore a copy in Settings › Notes › Database."
         }
         if case .unavailable(let reason) = store.backing { return reason }
+        if isImporting { return "Bringing your notes into Dash's database… They show here once every one is checked." }
         if let importError {
             if store.database != nil { return "\(importError). Dash looks again the next time it starts." }
             return "Your notes are still in their folder, because copying them into Dash's database didn't check out: \(importError). Dash tries again the next time it starts."
@@ -172,25 +177,41 @@ final class NotesExtension: DashExtension {
     /// database stays empty. A copy that can't be verified leaves notes in the folder for now.
     private func importFolderIfNeeded(into database: NotesDatabase) {
         importError = nil
-        var imported = false
-        if !defaults.bool(forKey: "notes.imported") {
-            do {
-                try NotesVaultImporter(vault: store.vault, database: database).run()
-                imported = true
+        guard !defaults.bool(forKey: "notes.imported") else { return finishStart(on: database, imported: false) }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false), isDirectory: &isDirectory), isDirectory.boolValue else {
+            // Nothing to bring yet: notes start in the database, and the folder is looked for
+            // again next time (a disk not plugged in, a folder made later).
+            if defaults.string(forKey: "notes.vault") != nil {
+                importError = "Your notes folder isn't there (\((store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath)). Its notes come in once it's back"
+            }
+            return finishStart(on: database, imported: false)
+        }
+        // Listed here, read and written in the background: nothing is shown meanwhile.
+        let importer = NotesVaultImporter(vault: store.vault, database: database)
+        let snapshot = importer.snapshot()
+        store.use(.notStarted)
+        isImporting = true
+        importing = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { Result { try importer.run(snapshot) } }.value
+            guard let self else { return }
+            isImporting = false
+            switch result {
+            case .success:
                 defaults.set(true, forKey: "notes.imported")
-            } catch NotesVaultImporter.Failure.noVault {
-                // Nothing to bring yet: notes start in the database, and the folder is looked
-                // for again next time (a disk not plugged in, a folder made later).
-                if defaults.string(forKey: "notes.vault") != nil {
-                    importError = "Your notes folder isn't there (\((store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath)). Its notes come in once it's back"
-                }
-            } catch {
+                finishStart(on: database, imported: true)
+            case .failure(let error) where (error as? NotesVaultImporter.Failure) == .noVault:
+                finishStart(on: database, imported: false)
+            case .failure(let error):
                 importError = error.localizedDescription
                 DashLog.error("Notes stay in their folder: \(error.localizedDescription)", category: "notes")
                 store.use(.files)
-                return
             }
         }
+    }
+
+    /// Notes from the database from now on.
+    private func finishStart(on database: NotesDatabase, imported: Bool) {
         store.use(.database(database))
         store.purgeDeleted()
         startCopies(afterImport: imported)

@@ -13,7 +13,7 @@ struct NotesStorageTests {
                        vault: vault ?? FileManager.default.temporaryDirectory.appending(path: "dash-notes-storage-\(UUID().uuidString)", directoryHint: .isDirectory))
     }
 
-    @Test func notesDeclaresOneOwnedDatabaseItSharesWithNoOne() throws {
+    @Test func notesDeclaresOneOwnedDatabaseItSharesWithNoOne() async throws {
         let notes = notes()
         let spec = try #require(notes.databases.first)
         #expect(notes.databases.count == 1)
@@ -21,21 +21,23 @@ struct NotesStorageTests {
         #expect(spec.version == NotesDatabase.schemaVersion)
     }
 
-    @Test func itOpensAtStartAndTheSameOneAfterARestore() throws {
+    @Test func itOpensAtStartAndTheSameOneAfterARestore() async throws {
         let notes = notes()
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         let database = try #require(notes.database)
         #expect(try database.sql.version == NotesDatabase.schemaVersion && notes.databaseError == nil)
         try database.insert(title: "Kept")
         // After a restore or an erase, Dash stops and starts Notes on the same database.
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.database?.sql === database.sql)
         #expect(try notes.database?.children(of: nil).map(\.title) == ["Kept"])
     }
 
-    @Test func aDatabaseThatCantBeOpenedIsSaidAndNothingElseStarts() throws {
+    @Test func aDatabaseThatCantBeOpenedIsSaidAndNothingElseStarts() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-damaged-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: folder) }
         let vault = try NotesVaultImporterTests.makeVault()
@@ -49,6 +51,7 @@ struct NotesStorageTests {
         let host = try TestHost([notes])
         host.databaseFolder = folder
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.database == nil)
         #expect(notes.databaseError?.contains("damaged") == true)
         // No empty notes, no import from the folder, nothing written anywhere.
@@ -61,7 +64,7 @@ struct NotesStorageTests {
 
     // MARK: The import
 
-    @Test func theFolderIsImportedAtTheFirstStartOnly() throws {
+    @Test func theFolderIsImportedAtTheFirstStartOnly() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         let before = try NotesVaultImporterTests.snapshot(vault)
@@ -69,6 +72,7 @@ struct NotesStorageTests {
         let notes = notes(vault: vault, defaults: defaults)
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.database != nil && notes.importError == nil && notes.notice == nil)
         #expect(notes.store.notes.count == 9)
         #expect(notes.store.tree.map(\.title) == ["Roadmap", "Meetings", "Inbox", "Guides"])
@@ -79,20 +83,23 @@ struct NotesStorageTests {
         try notes.store.delete(inbox)
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.notes.count == 8 && notes.store.note(id: inbox.id) == nil)
 
         // Emptied on purpose (an erase from Settings): not filled again from the old folder.
         try #require(notes.database).sql.run("DELETE FROM nodes")
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.database != nil && notes.store.notes.isEmpty && notes.notice == nil)
     }
 
-    @Test func withoutAFolderNotesStartInTheDatabaseAndLookAgainNextTime() throws {
+    @Test func withoutAFolderNotesStartInTheDatabaseAndLookAgainNextTime() async throws {
         let defaults = UserDefaults(suiteName: "notes-no-folder-\(UUID())")!
         let notes = notes(defaults: defaults)
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.database != nil && notes.importError == nil && notes.notice == nil)
         try notes.store.create(title: "First")
         #expect(try notes.database?.children(of: nil).map(\.title) == ["First"])
@@ -104,11 +111,12 @@ struct NotesStorageTests {
         try "Late.\n".write(to: notes.store.vault.appending(path: "Late.md"), atomically: true, encoding: .utf8)
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.note(titled: "Late") != nil && notes.store.note(titled: "First") != nil)
         #expect(defaults.bool(forKey: "notes.imported"))
     }
 
-    @Test func aChosenFolderThatIsMissingIsSaidAndTriedAgain() throws {
+    @Test func aChosenFolderThatIsMissingIsSaidAndTriedAgain() async throws {
         let vault = FileManager.default.temporaryDirectory.appending(path: "dash-ejected-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: vault) }
         let defaults = UserDefaults(suiteName: "notes-ejected-\(UUID())")!
@@ -116,19 +124,22 @@ struct NotesStorageTests {
         let notes = NotesExtension(defaults: defaults)
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.notice?.contains("isn't there") == true && !defaults.bool(forKey: "notes.imported"))
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         try "Back.\n".write(to: vault.appending(path: "Back.md"), atomically: true, encoding: .utf8)
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.notice == nil && notes.store.note(titled: "Back") != nil && defaults.bool(forKey: "notes.imported"))
     }
 
     // MARK: A damaged or lost database
 
-    @Test func aDatabaseThatCantBeReadIsNeverShownAsEmpty() throws {
+    @Test func aDatabaseThatCantBeReadIsNeverShownAsEmpty() async throws {
         let notes = notes()
         notes.start(host: try TestHost([notes]))
+        await notes.importing?.value
         try notes.store.create(title: "Plan", markdown: "---\nstatus: Open\n---\nBody\n")
         let sql = try #require(notes.database).sql
         try sql.execute("ALTER TABLE nodes RENAME TO nodes_lost")
@@ -140,24 +151,27 @@ struct NotesStorageTests {
         try sql.execute("ALTER TABLE nodes_lost RENAME TO nodes")
         notes.stop()
         notes.start(host: try TestHost([notes]))
+        await notes.importing?.value
     }
 
-    @Test func aNewDatabaseAfterAnImportIsNotTakenForEmptyNotes() throws {
+    @Test func aNewDatabaseAfterAnImportIsNotTakenForEmptyNotes() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         let defaults = UserDefaults(suiteName: "notes-lost-db-\(UUID())")!
         defaults.set(true, forKey: "notes.imported")
         let notes = notes(vault: vault, defaults: defaults)
         notes.start(host: try TestHost([notes]))
+        await notes.importing?.value
         #expect(notes.store.notes.isEmpty && notes.store.database == nil)
         #expect(notes.notice?.contains("Restore a copy") == true && notes.canImportFolderAgain)
         #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
         // The user chooses to bring the old folder in again.
         notes.importFolderAgain()
+        await notes.importing?.value
         #expect(notes.store.database != nil && notes.store.notes.count == 9 && notes.notice == nil)
     }
 
-    @Test func anImportThatFailsLeavesNotesInTheFolderUntilNextTime() throws {
+    @Test func anImportThatFailsLeavesNotesInTheFolderUntilNextTime() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         try Data([0xFF, 0xFE, 0x00, 0xC3]).write(to: vault.appending(path: "Binary.md"))
@@ -165,6 +179,7 @@ struct NotesStorageTests {
         let notes = notes(vault: vault, defaults: defaults)
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.database == nil && notes.store.notes.count == 10)
         #expect(notes.importError?.contains("Binary.md") == true)
         #expect(notes.notice?.contains("still in their folder") == true && notes.notice?.contains("Binary.md") == true)
@@ -174,14 +189,16 @@ struct NotesStorageTests {
         try FileManager.default.removeItem(at: vault.appending(path: "Binary.md"))
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(notes.store.database != nil && notes.importError == nil && notes.store.notes.count == 9)
     }
 
-    @Test func notesExtensionsWriteHaveADashAddress() throws {
+    @Test func notesExtensionsWriteHaveADashAddress() async throws {
         let notes = notes()
         let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "notes-address-\(UUID())")!),
                                      extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
         notes.start(host: host)
+        await notes.importing?.value
         let url = try host.createNote(title: "Weekly report", markdown: "# Report\n", folder: "Reports")
         let note = try #require(notes.store.note(titled: "Weekly report"))
         #expect(url == NotesStore.url(of: note.id, title: "Weekly report") && url.scheme == "dash")
@@ -191,10 +208,11 @@ struct NotesStorageTests {
         #expect(notes.store.read(note) == "# Report, again\n")
     }
 
-    @Test func startingPurgesWhatWasDeletedMoreThanThirtyDaysAgo() throws {
+    @Test func startingPurgesWhatWasDeletedMoreThanThirtyDaysAgo() async throws {
         let notes = notes()
         let host = try TestHost([notes])
         notes.start(host: host)
+        await notes.importing?.value
         let database = try #require(notes.database)
         let old = try database.insert(title: "Old")
         let recent = try database.insert(title: "Recent")
@@ -202,6 +220,7 @@ struct NotesStorageTests {
         try database.softDelete(recent.id, at: .now.addingTimeInterval(-29 * 86_400))
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         #expect(try database.record(old.id) == nil && database.record(recent.id) != nil)
     }
 
@@ -215,6 +234,7 @@ struct NotesStorageTests {
         let host = try TestHost([notes])
         host.databaseFolder = folder
         notes.start(host: host)
+        await notes.importing?.value
         await notes.copying?.value
         let spec = try #require(notes.databases.first)
         let copies = { DatabaseFiles(root: folder).backups(spec, of: notes.id) }
@@ -223,6 +243,7 @@ struct NotesStorageTests {
         // Started again the same day: no new copy.
         notes.stop()
         notes.start(host: host)
+        await notes.importing?.value
         await notes.copying?.value
         #expect(copies().count == 1)
         // A day later: one more.
@@ -233,7 +254,7 @@ struct NotesStorageTests {
 
     // MARK: Before it starts, and while it's off
 
-    @Test func beforeItStartsNotesNeitherReadsNorWrites() throws {
+    @Test func beforeItStartsNotesNeitherReadsNorWrites() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         let before = try NotesVaultImporterTests.snapshot(vault)
@@ -244,14 +265,25 @@ struct NotesStorageTests {
         #expect(try NotesVaultImporterTests.snapshot(vault) == before)
     }
 
-    @Test func notesTurnedOffWriteNothingForOthers() throws {
+    @Test func notesTurnedOffWriteNothingForOthers() async throws {
         let notes = notes()
         let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "notes-off-\(UUID())")!),
                                      extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
         notes.start(host: host)
+        await notes.importing?.value
         host.setEnabled(notes, false)
         #expect(throws: (any Error).self) { try host.createNote(title: "Report", markdown: "x", folder: nil) }
         #expect(throws: (any Error).self) { try host.createNewNote(title: "Report", markdown: "x", folder: nil) }
         #expect(notes.store.note(titled: "Report") == nil)
+    }
+
+    @Test func whileTheImportRunsNotesSaysSoAndShowsNothing() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = notes(vault: vault)
+        notes.start(host: try TestHost([notes]))
+        #expect(notes.isImporting && notes.store.notes.isEmpty && notes.notice?.contains("Bringing your notes") == true)
+        await notes.importing?.value
+        #expect(!notes.isImporting && notes.notice == nil && notes.store.notes.count == 9)
     }
 }

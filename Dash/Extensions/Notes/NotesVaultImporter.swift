@@ -9,13 +9,29 @@ import Foundation
 /// rolls it all back. Run again, it brings only what changed in the folder since: an unchanged
 /// file is skipped, a changed one replaces its note unless the note was edited (or deleted) in
 /// Dash since, which is reported as a conflict and left alone; a new file becomes a new note
-/// right after the one before it in the folder.
-@MainActor
-struct NotesVaultImporter {
+/// right after the one before it in the folder. Only `snapshot()` needs the main actor (it
+/// asks a `NotesStore` what Notes showed); the rest can run anywhere.
+struct NotesVaultImporter: Sendable {
     let vault: URL
     let database: NotesDatabase
     /// Tests: changes the database after the import is written and before it's checked.
-    var tamper: ((NotesDatabase) throws -> Void)?
+    var tamper: (@Sendable (NotesDatabase) throws -> Void)?
+
+    /// What Notes showed of the folder: its tree in order, its notes, and each collection's
+    /// saved views. Taken on the main actor, read anywhere.
+    struct Snapshot: Sendable {
+        let tree: [NoteNode]
+        let notes: [NoteFile]
+        let views: [(collection: NoteCollection, file: NoteCollectionFile)]
+    }
+
+    /// Lists the folder as Notes does (no file's text is read here).
+    @MainActor
+    func snapshot() -> Snapshot {
+        let store = NotesStore(vault: vault)
+        store.reload()
+        return Snapshot(tree: store.tree, notes: store.notes, views: store.collections.map { ($0, store.collectionFile($0)) })
+    }
 
     struct Report: Equatable {
         /// Notes added.
@@ -73,8 +89,13 @@ struct NotesVaultImporter {
         let sha256: String
     }
 
+    /// Imports on the main actor (tests, small folders).
+    @MainActor
     @discardableResult
-    func run() throws -> Report {
+    func run() throws -> Report { try run(snapshot()) }
+
+    @discardableResult
+    func run(_ snapshot: Snapshot) throws -> Report {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: vault.path(percentEncoded: false), isDirectory: &isDirectory), isDirectory.boolValue else {
             throw Failure.noVault
@@ -82,9 +103,7 @@ struct NotesVaultImporter {
         // Read on its own first, failing on anything it can't read: what the store lists is
         // checked against it.
         let walk = try walk()
-        let store = NotesStore(vault: vault)
-        store.reload()
-        let sources = try store.notes.map(source)
+        let sources = try snapshot.notes.map(source)
         let bySourcePath = Dictionary(sources.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let manifest = try manifest(sources)
         func lines(_ key: String) throws -> [String] { try database.meta(key).map { $0.split(separator: "\n").map(String.init) } ?? [] }
@@ -98,13 +117,13 @@ struct NotesVaultImporter {
         return try database.sql.transaction {
             let first = try database.allRecords().isEmpty
             var progress = Progress()
-            try importLevel(store.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
-            progress.report.views = try importViews(store, progress: &progress)
+            try importLevel(snapshot.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
+            progress.report.views = try importViews(snapshot, progress: &progress)
             progress.report.conflicts.sort()
             progress.report.notImported = walk.notImported
             try tamper?(database)
             var problems = Set(sources.map(\.path)).symmetricDifference(walk.notes).sorted().map { "\($0): listed differently by a second read" }
-            problems += try verify(store: store, sources: sources, progress: progress, first: first)
+            problems += try verify(snapshot, sources: sources, progress: progress, first: first)
             guard problems.isEmpty else { throw Failure.verification(problems) }
             try database.setMeta("import.manifest", manifest)
             try database.setMeta("import.conflicts", progress.report.conflicts.joined(separator: "\n"))
@@ -279,11 +298,13 @@ struct NotesVaultImporter {
 
     /// The collections' saved views (the ones that differ from a fresh collection's) not in
     /// the database yet, under "all-notes" or the id of their top-level folder or note.
-    private func importViews(_ store: NotesStore, progress: inout Progress) throws -> Int {
-        for collection in store.collections {
-            let file = store.collectionFile(collection)
+    private func importViews(_ snapshot: Snapshot, progress: inout Progress) throws -> Int {
+        // As Notes writes view files.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        for (collection, file) in snapshot.views {
             guard file != NoteCollectionFile(collection: collection), let key = try viewKey(collection), try database.view(key) == nil else { continue }
-            try database.setView(String(decoding: try NotesStore.viewEncoder.encode(file), as: UTF8.self), for: key)
+            try database.setView(String(decoding: try encoder.encode(file), as: UTF8.self), for: key)
             progress.views.append(collection)
         }
         return progress.views.count
@@ -299,7 +320,7 @@ struct NotesVaultImporter {
     /// What differs between the vault and the database; empty when the import is faithful. The
     /// notes and views this run wrote are checked; a first import also checks the count and
     /// every level's order (later, the order and folders are Dash's to change).
-    private func verify(store: NotesStore, sources: [Source], progress: Progress, first: Bool) throws -> [String] {
+    private func verify(_ snapshot: Snapshot, sources: [Source], progress: Progress, first: Bool) throws -> [String] {
         var problems: [String] = []
         if first {
             let notes = try database.allRecords().filter { $0.kind == .note }.count
@@ -327,10 +348,9 @@ struct NotesVaultImporter {
                 problems.append("\(source.path): properties differ")
             }
         }
-        if first { problems += try verifyOrder(store.tree, parent: nil, path: "", names: progress.names) }
+        if first { problems += try verifyOrder(snapshot.tree, parent: nil, path: "", names: progress.names) }
         for collection in progress.views {
-            let file = store.collectionFile(collection)
-            guard let key = try viewKey(collection), let json = try database.view(key),
+            guard let file = snapshot.views.first(where: { $0.collection == collection })?.file, let key = try viewKey(collection), let json = try database.view(key),
                   (try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8))) == file else {
                 problems.append("the views of “\(collection.name)” differ")
                 continue

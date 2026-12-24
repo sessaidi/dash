@@ -114,7 +114,7 @@ struct NotesVaultImporterTests {
     // MARK: Verification
 
     /// Runs an import whose database is changed before it's checked; returns what verification found.
-    private func problems(after tamper: @escaping (NotesDatabase) throws -> Void) throws -> (problems: [String], db: NotesDatabase) {
+    private func problems(after tamper: @escaping @Sendable (NotesDatabase) throws -> Void) throws -> (problems: [String], db: NotesDatabase) {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         let db = try NotesDatabase.inMemory()
@@ -128,26 +128,26 @@ struct NotesVaultImporterTests {
         }
     }
 
-    private func top(_ db: NotesDatabase, _ title: String) throws -> NoteRecord {
+    nonisolated private static func top(_ db: NotesDatabase, _ title: String) throws -> NoteRecord {
         try #require(try db.children(of: nil).first { $0.title == title })
     }
 
     @Test func aFailedCheckLeavesTheDatabaseEmpty() throws {
-        let (problems, db) = try problems { db in try db.updateBody(try self.top(db, "Inbox").id, "changed") }
+        let (problems, db) = try problems { db in try db.updateBody(try Self.top(db, "Inbox").id, "changed") }
         #expect(problems == ["Inbox.md: text differs"])
         #expect(try db.allRecords().isEmpty && db.importSources().isEmpty && db.views().isEmpty && db.meta("import.manifest") == nil)
     }
 
     @Test func everyKindOfDifferenceIsFound() throws {
-        #expect(try problems { db in try db.setProperty("status", .text("Done"), of: try self.top(db, "Roadmap").id) }.problems
+        #expect(try problems { db in try db.setProperty("status", .text("Done"), of: try Self.top(db, "Roadmap").id) }.problems
                 == ["Roadmap.md: text differs", "Roadmap.md: properties differ"])
-        #expect(try problems { db in try db.move(try self.top(db, "Inbox").id, to: nil, at: 0) }.problems
+        #expect(try problems { db in try db.move(try Self.top(db, "Inbox").id, to: nil, at: 0) }.problems
                 == ["“the top level” is in another order"])
-        #expect(try problems { db in try db.softDelete(try self.top(db, "Inbox").id) }.problems
+        #expect(try problems { db in try db.softDelete(try Self.top(db, "Inbox").id) }.problems
                 == ["9 notes in the folder, 8 in the database", "Inbox.md: missing", "“the top level” is in another order"])
-        #expect(try problems { db in try db.rename(try self.top(db, "Guides").id, to: "Docs") }.problems
+        #expect(try problems { db in try db.rename(try Self.top(db, "Guides").id, to: "Docs") }.problems
                 == ["Guides/Inbox.md: in the wrong folder", "Guides/Setup.md: in the wrong folder", "“the top level” is in another order"])
-        #expect(try problems { db in try db.setView("{}", for: NotesDatabase.collectionID(try self.top(db, "Meetings").id)) }.problems
+        #expect(try problems { db in try db.setView("{}", for: NotesDatabase.collectionID(try Self.top(db, "Meetings").id)) }.problems
                 == ["the views of “Meetings” differ"])
     }
 
@@ -169,15 +169,15 @@ struct NotesVaultImporterTests {
         defer { try? FileManager.default.removeItem(at: vault) }
         let db = try NotesDatabase.inMemory()
         try NotesVaultImporter(vault: vault, database: db).run()
-        let roadmap = try top(db, "Roadmap")
+        let roadmap = try Self.top(db, "Roadmap")
         let q1 = try #require(try db.children(of: roadmap.id).first)
-        let meetings = try top(db, "Meetings")
+        let meetings = try Self.top(db, "Meetings")
         let standup = try #require(try db.children(of: meetings.id).first { $0.title == "Standup" })
         // In Dash: Q1 edited, Standup deleted, a note of its own, Inbox moved to the end.
         try db.updateBody(q1.id, "Edited in Dash.\n")
         try db.softDelete(standup.id)
         try db.insert(title: "Made in Dash")
-        try db.move(try top(db, "Inbox").id, to: nil, at: 99)
+        try db.move(try Self.top(db, "Inbox").id, to: nil, at: 99)
         // In the folder: Inbox and Q1 changed, a new note.
         try "# Inbox\n\nNew line.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
         try "Q1 changed in the folder.\n".write(to: vault.appending(path: "Roadmap/Q1.md"), atomically: true, encoding: .utf8)
@@ -185,12 +185,12 @@ struct NotesVaultImporterTests {
 
         let report = try NotesVaultImporter(vault: vault, database: db).run()
         #expect(report.imported == 1 && report.updated == 1 && report.skipped == 7 && report.conflicts == ["Roadmap/Q1.md"])
-        let inbox = try top(db, "Inbox")
+        let inbox = try Self.top(db, "Inbox")
         #expect(try inbox.body == "# Inbox\n\nNew line.\n" && db.links(from: inbox.id).isEmpty)
         #expect(try db.importSource("Inbox.md")?.version == inbox.version)
         #expect(try db.record(q1.id)?.body == "Edited in Dash.\n")
         #expect(try db.record(standup.id)?.deleted != nil)
-        let ideas = try top(db, "Ideas")
+        let ideas = try Self.top(db, "Ideas")
         #expect(try db.properties(of: ideas.id) == [NoteProperty("status", .text("Idea"))])
         // A new note goes right after the one before it in the folder; Dash's own order stays.
         #expect(try db.children(of: nil).map(\.title) == ["Roadmap", "Meetings", "Guides", "Ideas", "Made in Dash", "Inbox"])
@@ -274,5 +274,14 @@ struct NotesVaultImporterTests {
         #expect(imported == 2000)
         #expect(took < .seconds(10), "took \(took)")
         #expect(try db.children(of: db.children(of: nil)[0].id).count == 2000)
+    }
+
+    @Test func theImportRunsAwayFromTheMainThread() async throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let importer = NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory())
+        let snapshot = importer.snapshot()
+        let report = try await Task.detached { try importer.run(snapshot) }.value
+        #expect(report.imported == 9 && report.views == 2)
     }
 }

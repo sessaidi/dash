@@ -53,7 +53,7 @@ struct NoteImportSource: Equatable, Sendable {
 /// `migrations` and keeps copies). Notes and folders form a tree (`parent_id`, `position`);
 /// titles are unique among live siblings, ignoring case. Used from one place at a time (the
 /// notes store, on the main actor; the importer).
-final class NotesDatabase {
+final class NotesDatabase: Sendable {
     let sql: SQLDatabase
 
     static let schemaVersion = 1
