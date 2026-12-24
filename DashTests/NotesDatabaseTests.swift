@@ -1,0 +1,70 @@
+import Foundation
+import Testing
+@testable import Dash
+
+/// The notes database (schema v1), in memory: the tree, positions, unique titles, bodies,
+/// properties, links, deletion, views and import bookkeeping.
+struct NotesDatabaseTests {
+    private func database() throws -> NotesDatabase { try NotesDatabase(url: nil) }
+
+    // MARK: Schema and tree
+
+    @Test func aNewDatabaseIsAtSchemaVersionOne() throws {
+        let db = try database()
+        #expect(try db.connection.userVersion() == NotesDatabase.schemaVersion)
+        let tables = try db.connection.query("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").compactMap { $0["name"].string }
+        for table in ["nodes", "properties", "links", "revisions", "collection_views", "import_sources", "meta", "nodes_fts"] {
+            #expect(tables.contains(table), "missing \(table)")
+        }
+    }
+
+    @Test func aNoteKeepsWhatItWasGiven() throws {
+        let db = try database()
+        let created = Date(timeIntervalSince1970: 1_700_000_000.25)
+        let modified = Date(timeIntervalSince1970: 1_700_000_100.5)
+        let id = NoteID()
+        let note = try db.insert(title: "Plan", body: "# Plan\n\nShip the refund flow.\n", extraFrontMatter: "# owned by a script",
+                                 created: created, modified: modified, id: id)
+        let read = try #require(try db.record(id))
+        #expect(read == note)
+        #expect(read.kind == .note && read.parentID == nil && read.title == "Plan" && read.version == 1 && read.deleted == nil)
+        #expect(read.body == "# Plan\n\nShip the refund flow.\n" && read.extraFrontMatter == "# owned by a script")
+        #expect(abs(read.created.timeIntervalSince(created)) < 0.001 && abs(read.modified.timeIntervalSince(modified)) < 0.001)
+        #expect(read.preview == "Ship the refund flow.")
+        #expect(try db.record(NoteID()) == nil)
+    }
+
+    @Test func titlesAreUniqueAmongSiblingsIgnoringCase() throws {
+        let db = try database()
+        #expect(try db.insert(title: "Plan").title == "Plan")
+        #expect(try db.insert(title: "Plan").title == "Plan 2")
+        #expect(try db.insert(title: "plan").title == "plan 3")
+        #expect(try db.insert(title: "  ").title == "Untitled")
+        let folder = try db.insert(.folder, title: "Projects")
+        #expect(try db.insert(title: "Plan", in: folder.id).title == "Plan")
+        #expect(throws: NotesDatabase.Failure.titleTaken("PLAN")) { try db.insert(title: "PLAN", uniquing: false) }
+    }
+
+    @Test func siblingsKeepTheirPositions() throws {
+        let db = try database()
+        for title in ["A", "B", "C"] { try db.insert(title: title) }
+        try db.insert(title: "D", at: 1)
+        try db.insert(title: "E", at: 0)
+        try db.insert(title: "F", at: 99)
+        let children = try db.children(of: nil)
+        #expect(children.map(\.title) == ["E", "A", "D", "B", "C", "F"])
+        #expect(children.map(\.position) == Array(0..<6))
+    }
+
+    @Test func aPathNamesTheAncestors() throws {
+        let db = try database()
+        let meetings = try db.insert(.folder, title: "Meetings")
+        let plan = try db.insert(title: "Plan", in: meetings.id)
+        let step = try db.insert(title: "Step", in: plan.id)
+        #expect(try db.path(of: step.id) == ["Meetings", "Plan"])
+        #expect(try db.path(of: meetings.id) == [])
+        #expect(try db.children(of: plan.id).map(\.id) == [step.id])
+        #expect(Set(try db.allRecords().map(\.id)) == [meetings.id, plan.id, step.id])
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.insert(title: "Orphan", in: NoteID()) }
+    }
+}

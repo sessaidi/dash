@@ -1,0 +1,211 @@
+import Foundation
+
+/// A row of the notes database: a note (with its Markdown body, sub-notes as children) or a
+/// plain folder.
+struct NoteRecord: Identifiable, Hashable, Sendable {
+    enum Kind: String, Sendable {
+        case note, folder
+    }
+
+    let id: NoteID
+    var kind: Kind
+    var parentID: NoteID?
+    var title: String
+    /// Place among its siblings, 0 first.
+    var position: Int
+    /// The Markdown after the front matter.
+    var body: String
+    /// Front matter lines Dash doesn't model as properties (comments, nested maps…), kept as written.
+    var extraFrontMatter: String
+    /// The first lines of the body, for cards and search results.
+    var preview: String
+    var created: Date
+    var modified: Date
+    /// Bumped on every change to the body: a save made against an older version is a conflict.
+    var version: Int
+    /// When it went to Recently Deleted; nil while it's live.
+    var deleted: Date?
+}
+
+/// Dash's notes, in their own SQLite file (`notes.sqlite`), apart from Dash's other stores so a
+/// bad migration can't touch them. Notes and folders form a tree (`parent_id`, `position`);
+/// titles are unique among live siblings, ignoring case. Used from one place at a time (the
+/// notes store, on the main actor; the importer).
+final class NotesDatabase {
+    let connection: SQLiteConnection
+
+    static let schemaVersion = 1
+
+    enum Failure: LocalizedError, Equatable {
+        case titleTaken(String)
+        case notFound
+
+        var errorDescription: String? {
+            switch self {
+            case .titleTaken(let title): "There's already a page named “\(title)” here."
+            case .notFound: "That note no longer exists."
+            }
+        }
+    }
+
+    /// `url` nil keeps everything in memory (tests).
+    init(url: URL?) throws {
+        connection = try SQLiteConnection(url: url)
+        try connection.migrate(Self.migrations)
+    }
+
+    static var migrations: [SQLiteMigration] { [
+        SQLiteMigration(version: 1) { db in
+            try db.execute("""
+                CREATE TABLE nodes(
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL CHECK (kind IN ('note', 'folder')),
+                    parent_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    body TEXT NOT NULL DEFAULT '',
+                    extra_front_matter TEXT NOT NULL DEFAULT '',
+                    preview TEXT NOT NULL DEFAULT '',
+                    created REAL NOT NULL,
+                    modified REAL NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    deleted REAL);
+                CREATE UNIQUE INDEX nodes_unique_title ON nodes(ifnull(parent_id, ''), title COLLATE NOCASE) WHERE deleted IS NULL;
+                CREATE INDEX nodes_parent ON nodes(parent_id, position);
+                CREATE TABLE properties(
+                    note_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    key TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    value TEXT NOT NULL,
+                    is_list INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(note_id, key)) WITHOUT ROWID;
+                CREATE TABLE links(
+                    source_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    target_title TEXT NOT NULL COLLATE NOCASE,
+                    PRIMARY KEY(source_id, target_title)) WITHOUT ROWID;
+                CREATE INDEX links_target ON links(target_title);
+                CREATE TABLE revisions(
+                    id INTEGER PRIMARY KEY,
+                    note_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    created REAL NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    properties TEXT NOT NULL DEFAULT '[]',
+                    origin TEXT NOT NULL,
+                    hash TEXT NOT NULL);
+                CREATE INDEX revisions_note ON revisions(note_id, created);
+                CREATE TABLE collection_views(collection_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+                CREATE TABLE import_sources(
+                    path TEXT PRIMARY KEY,
+                    sha256 TEXT NOT NULL,
+                    node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+                    version INTEGER NOT NULL,
+                    imported REAL NOT NULL);
+                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE VIRTUAL TABLE nodes_fts USING fts5(id UNINDEXED, title, body, tokenize = 'trigram');
+                CREATE TRIGGER nodes_fts_insert AFTER INSERT ON nodes BEGIN
+                    INSERT INTO nodes_fts(id, title, body) VALUES (new.id, new.title, new.body);
+                END;
+                CREATE TRIGGER nodes_fts_update AFTER UPDATE OF title, body ON nodes BEGIN
+                    UPDATE nodes_fts SET title = new.title, body = new.body WHERE id = old.id;
+                END;
+                CREATE TRIGGER nodes_fts_delete AFTER DELETE ON nodes BEGIN
+                    DELETE FROM nodes_fts WHERE id = old.id;
+                END;
+                """)
+        },
+    ] }
+
+    // MARK: Reading
+
+    private static let columns = "id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified, version, deleted"
+
+    func record(_ id: NoteID) throws -> NoteRecord? {
+        try connection.query("SELECT \(Self.columns) FROM nodes WHERE id = ?", .text(id.description)).first.flatMap(Self.record)
+    }
+
+    /// The live children of `parent` (nil: the top level) in their order.
+    func children(of parent: NoteID?) throws -> [NoteRecord] {
+        try connection.query("SELECT \(Self.columns) FROM nodes WHERE ifnull(parent_id, '') = ? AND deleted IS NULL ORDER BY position, title",
+                             .text(parent?.description ?? "")).compactMap(Self.record)
+    }
+
+    /// Every live note and folder.
+    func allRecords() throws -> [NoteRecord] {
+        try connection.query("SELECT \(Self.columns) FROM nodes WHERE deleted IS NULL").compactMap(Self.record)
+    }
+
+    /// The titles of a node's ancestors, the top level's first.
+    func path(of id: NoteID) throws -> [String] {
+        var titles: [String] = []
+        var current = try record(id)?.parentID
+        while let parent = current, let node = try record(parent) {
+            titles.insert(node.title, at: 0)
+            current = node.parentID
+        }
+        return titles
+    }
+
+    private static func record(_ row: SQLiteRow) -> NoteRecord? {
+        guard let id = row["id"].string.flatMap(NoteID.init), let kind = row["kind"].string.flatMap(NoteRecord.Kind.init) else { return nil }
+        return NoteRecord(id: id, kind: kind, parentID: row["parent_id"].string.flatMap(NoteID.init), title: row["title"].string ?? "",
+                          position: row["position"].int ?? 0, body: row["body"].string ?? "",
+                          extraFrontMatter: row["extra_front_matter"].string ?? "", preview: row["preview"].string ?? "",
+                          created: Date(timeIntervalSince1970: row["created"].double ?? 0),
+                          modified: Date(timeIntervalSince1970: row["modified"].double ?? 0),
+                          version: row["version"].int ?? 1, deleted: row["deleted"].double.map(Date.init(timeIntervalSince1970:)))
+    }
+
+    // MARK: Writing
+
+    /// A new note or folder under `parent` at `index` (clamped; nil: last). The title is made
+    /// unique among its siblings ("Plan 2") unless `uniquing` is off, when a taken one throws.
+    @discardableResult
+    func insert(_ kind: NoteRecord.Kind = .note, title: String, in parent: NoteID? = nil, at index: Int? = nil,
+                body: String = "", extraFrontMatter: String = "", created: Date = .now, modified: Date? = nil,
+                id: NoteID = NoteID(), uniquing: Bool = true) throws -> NoteRecord {
+        try connection.transaction {
+            if let parent, try record(parent).map({ $0.deleted == nil }) != true { throw Failure.notFound }
+            let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = wanted.isEmpty ? "Untitled" : wanted
+            let unique = uniquing ? try uniqueTitle(base, in: parent) : base
+            guard try !isTaken(unique, in: parent) else { throw Failure.titleTaken(unique) }
+            try connection.run("""
+                INSERT INTO nodes(id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, .text(id.description), .text(kind.rawValue), SQLiteValue(parent?.description), .text(unique), .integer(Int64.max),
+                .text(body), .text(extraFrontMatter), .text(NoteRow.preview(of: body)),
+                .real(created.timeIntervalSince1970), .real((modified ?? created).timeIntervalSince1970))
+            var order = try children(of: parent).map(\.id).filter { $0 != id }
+            order.insert(id, at: min(max(index ?? order.count, 0), order.count))
+            try renumber(order)
+            guard let inserted = try record(id) else { throw Failure.notFound }
+            return inserted
+        }
+    }
+
+    /// `title`, or "title 2", "title 3"… whichever no live sibling has (ignoring case).
+    func uniqueTitle(_ title: String, in parent: NoteID?, excluding id: NoteID? = nil) throws -> String {
+        var candidate = title
+        var counter = 2
+        while try isTaken(candidate, in: parent, excluding: id) {
+            candidate = "\(title) \(counter)"
+            counter += 1
+        }
+        return candidate
+    }
+
+    private func isTaken(_ title: String, in parent: NoteID?, excluding id: NoteID? = nil) throws -> Bool {
+        try connection.scalar("""
+            SELECT count(*) FROM nodes WHERE ifnull(parent_id, '') = ? AND title = ? COLLATE NOCASE AND deleted IS NULL AND id != ?
+            """, .text(parent?.description ?? ""), .text(title), .text(id?.description ?? "")).int ?? 0 > 0
+    }
+
+    /// Gives `ids` the positions 0, 1, 2… in that order.
+    private func renumber(_ ids: [NoteID]) throws {
+        for (position, id) in ids.enumerated() {
+            try connection.run("UPDATE nodes SET position = ? WHERE id = ? AND position != ?",
+                               .integer(Int64(position)), .text(id.description), .integer(Int64(position)))
+        }
+    }
+}

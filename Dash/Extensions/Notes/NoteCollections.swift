@@ -167,6 +167,13 @@ struct NoteRow: Identifiable, Hashable {
     var id: NoteID { note.id }
 
     static func == (a: NoteRow, b: NoteRow) -> Bool { a.note == b.note && a.matter == b.matter }
+
+    /// The first lines of a body that read as text (no headings, components, fences or rules).
+    nonisolated static func preview(of body: String) -> String {
+        let lines = body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("@") && !$0.hasPrefix("```") && $0 != "---" }
+        return String(lines.prefix(3).joined(separator: " ").prefix(240))
+    }
     func hash(into hasher: inout Hasher) { hasher.combine(note) }
 
     /// A property's value; the built-ins come from the file.
@@ -333,10 +340,7 @@ extension NotesStore {
 
     func row(_ note: NoteFile) -> NoteRow {
         let (matter, body) = NoteFrontMatter.parse(read(note))
-        let preview = body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("@") && !$0.hasPrefix("```") && $0 != "---" }
-            .prefix(3).joined(separator: " ")
-        return NoteRow(note: note, matter: matter, preview: String(preview.prefix(240)))
+        return NoteRow(note: note, matter: matter, preview: NoteRow.preview(of: body))
     }
 
     /// Sets one property in a note's front matter (nil removes it); returns the note as it is now.
