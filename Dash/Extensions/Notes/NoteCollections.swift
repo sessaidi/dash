@@ -86,6 +86,12 @@ struct NoteFilterRule: Codable, Equatable, Identifiable {
     var value: String = ""
 
     private enum CodingKeys: String, CodingKey { case property, op, value }
+
+    /// The id only tells rules apart on screen; it isn't saved, so a rule read back is a new id
+    /// and the same rule.
+    static func == (a: NoteFilterRule, b: NoteFilterRule) -> Bool {
+        a.property == b.property && a.op == b.op && a.value == b.value
+    }
 }
 
 struct NoteFilter: Codable, Equatable {

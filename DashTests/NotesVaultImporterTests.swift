@@ -40,7 +40,9 @@ struct NotesVaultImporterTests {
         meetings.current = .board
         try store.save(meetings, for: .folder("Meetings"))
         var all = store.collectionFile(.all)
-        all.views["table"] = NoteViewConfig(name: "Mine", sort: [], groupBy: nil, properties: ["status"])
+        var mine = NoteViewConfig(name: "Mine", sort: [], groupBy: nil, properties: ["status"])
+        mine.filter.rules = [NoteFilterRule(property: "status", op: .isNot, value: "Done")]
+        all.views["table"] = mine
         try store.save(all, for: .all)
         return vault
     }

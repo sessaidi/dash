@@ -230,4 +230,11 @@ struct NotesFixesTests {
         model.set("folder", .text("Archive"), on: child)
         #expect(store.note(titled: "Step")?.folder == "Archive")
     }
+
+    @Test func aSavedFilterReadsBackEqual() throws {
+        let rule = NoteFilterRule(property: "status", op: .is, value: "Open")
+        let data = try JSONEncoder().encode(rule)
+        #expect(try JSONDecoder().decode(NoteFilterRule.self, from: data) == JSONDecoder().decode(NoteFilterRule.self, from: data))
+        #expect(try JSONDecoder().decode(NoteFilterRule.self, from: data) == rule)
+    }
 }
