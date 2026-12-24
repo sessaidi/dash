@@ -260,4 +260,51 @@ struct NotesDatabaseTests {
             try db.replaceContent(plan.id, with: parts, expectedVersion: 1)
         }
     }
+
+    // MARK: Recently Deleted
+
+    @Test func deletedNotesAreListedAndRestoredWithTheirSubNotes() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan")
+        let step = try db.insert(title: "Step", in: plan.id)
+        let detail = try db.insert(title: "Detail", in: step.id)
+        let early = Date(timeIntervalSince1970: 1_800_000_000), late = early.addingTimeInterval(60)
+        try db.softDelete(detail.id, at: early)
+        try db.softDelete(plan.id, at: late)
+        // Each deletion once, newest first: Plan (with Step), and Detail deleted before it.
+        #expect(try db.recentlyDeleted().map(\.id) == [plan.id, detail.id])
+
+        let restored = try db.restore(plan.id)
+        #expect(try restored.deleted == nil && db.record(step.id)?.deleted == nil)
+        #expect(try db.record(detail.id)?.deleted == early)
+        #expect(try db.children(of: nil).map(\.title) == ["Plan"])
+        // Its parent is back: it returns under it.
+        try db.restore(detail.id)
+        #expect(try db.record(detail.id)?.parentID == step.id)
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.restore(detail.id) }
+    }
+
+    @Test func aRestoredNoteWhoseParentIsGoneComesBackAtTheTopUnderAFreeTitle() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan")
+        let step = try db.insert(title: "Step", in: plan.id)
+        try db.softDelete(step.id, at: Date(timeIntervalSince1970: 1_800_000_000))
+        try db.softDelete(plan.id, at: Date(timeIntervalSince1970: 1_800_000_060))
+        try db.insert(title: "Step")
+        let back = try db.restore(step.id)
+        #expect(back.parentID == nil && back.title == "Step 2" && back.position == 1)
+    }
+
+    @Test func deletedNotesArePurgedAfterTheirTime() throws {
+        let db = try database()
+        let old = try db.insert(title: "Old")
+        let child = try db.insert(title: "Child", in: old.id)
+        let recent = try db.insert(title: "Recent")
+        try db.insert(title: "Live")
+        try db.softDelete(old.id, at: Date(timeIntervalSince1970: 1_000))
+        try db.softDelete(recent.id, at: Date(timeIntervalSince1970: 5_000))
+        #expect(try db.purgeDeleted(before: Date(timeIntervalSince1970: 2_000)) == 2)
+        #expect(try db.record(old.id) == nil && db.record(child.id) == nil && db.record(recent.id) != nil)
+        #expect(try db.children(of: nil).map(\.title) == ["Live"])
+    }
 }

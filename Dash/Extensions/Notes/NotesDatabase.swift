@@ -369,6 +369,50 @@ final class NotesDatabase {
         }
     }
 
+    // MARK: Recently Deleted
+
+    /// What was deleted, one row per deletion (a note deleted with its sub-notes is one), newest first.
+    func recentlyDeleted() throws -> [NoteRecord] {
+        let columns = Self.columns.split(separator: ", ").map { "n.\($0)" }.joined(separator: ", ")
+        return try sql.rows("""
+            SELECT \(columns) FROM nodes n WHERE n.deleted IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.deleted = n.deleted)
+            ORDER BY n.deleted DESC, n.title
+            """).compactMap(Self.record)
+    }
+
+    /// Brings a deleted note back with what was deleted along with it: under its parent when
+    /// that's live, else at the top level; last among its siblings; renamed ("Plan 2") when its
+    /// title was taken meanwhile.
+    @discardableResult
+    func restore(_ id: NoteID) throws -> NoteRecord {
+        try sql.transaction {
+            guard let node = try record(id), let deleted = node.deleted else { throw Failure.notFound }
+            let parentIsLive = try node.parentID.flatMap { try record($0) }.map { $0.deleted == nil } ?? false
+            let parent = parentIsLive ? node.parentID : nil
+            let title = try uniqueTitle(node.title, in: parent, excluding: id)
+            // Placed first, while it's still deleted (its title can't clash yet).
+            try sql.run("UPDATE nodes SET parent_id = ?, title = ?, position = ? WHERE id = ?", parent, title, Int64.max, id)
+            try sql.run("""
+                WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN subtree s ON n.parent_id = s.id WHERE n.deleted = ?)
+                UPDATE nodes SET deleted = NULL WHERE id IN subtree
+                """, id, deleted)
+            try renumber(try children(of: parent).map(\.id))
+            guard let restored = try record(id) else { throw Failure.notFound }
+            return restored
+        }
+    }
+
+    /// Removes for good what was deleted before `date`; returns how many notes and folders went.
+    @discardableResult
+    func purgeDeleted(before date: Date) throws -> Int {
+        try sql.transaction {
+            let count = try sql.row("SELECT count(*) AS n FROM nodes WHERE deleted IS NOT NULL AND deleted < ?", date)?.int("n") ?? 0
+            try sql.run("DELETE FROM nodes WHERE deleted IS NOT NULL AND deleted < ?", date)
+            return count
+        }
+    }
+
     // MARK: Collection views
 
     /// What a collection's views are kept under: "all-notes", or "node:<id>" for a folder's
