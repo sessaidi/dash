@@ -90,6 +90,15 @@ final class NotesStore {
         reload()
     }
 
+    /// Switches what holds the notes (Notes' start decides) and reads them again.
+    func use(_ backing: Backing) {
+        self.backing = backing
+        records = [:]
+        markdown = [:]
+        forgetTexts()
+        reload()
+    }
+
     var database: NotesDatabase? {
         if case .database(let database) = backing { database } else { nil }
     }

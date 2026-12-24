@@ -44,7 +44,7 @@ struct NotesTests {
         _ = try await host.runTool("notes_move", ["title": "Copy", "parent": "Standup"])
         #expect(notes.store.parent(of: notes.store.note(titled: "Copy")!)?.title == "Standup")
         #expect(try await host.runTool("notes_rename", ["title": "Copy", "new_title": "Old copy"]) == "Old copy")
-        #expect(try await host.runTool("notes_delete", ["title": "Old copy"]) == "moved to the Trash")
+        #expect(try await host.runTool("notes_delete", ["title": "Old copy"]) == "moved to Recently Deleted")
         #expect(notes.store.note(titled: "Old copy") == nil)
         // The writing tools teach the component syntax up front.
         let create = try #require(notes.tools.first { $0.name == "notes_create" })

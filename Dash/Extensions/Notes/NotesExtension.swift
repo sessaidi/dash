@@ -21,11 +21,14 @@ final class NotesExtension: DashExtension {
     let databases: [DatabaseSpec] = [
         .owned("notes", migrations: NotesDatabase.migrations, summary: "Your notes, their versions and what's recently deleted."),
     ]
-    /// The notes database, once Dash opened it at start. The views still read the folder until
-    /// notes move into it.
+    /// The notes database, once Dash opened it at start.
     private(set) var database: NotesDatabase?
-    /// Why the notes database couldn't be opened: said in Settings, never replaced by an empty one.
+    /// Why the notes database couldn't be opened: said in Notes and Settings, never replaced by
+    /// an empty one.
     private(set) var databaseError: String?
+    /// Why the notes folder couldn't be brought into the database: notes stay in the folder, and
+    /// it's tried again at the next start.
+    private(set) var importError: String?
     /// The note open in the Notes view (so Dashii knows what "this note" is), and whether it's
     /// being edited. An id: two notes in different folders can share a title.
     var openNote: NoteID?
@@ -57,18 +60,43 @@ final class NotesExtension: DashExtension {
         // Started again after a restore or an erase: the same database, read afresh.
         do {
             guard let sql = try host.database("notes", of: self).sql else { throw ToolError("The notes database isn't a SQL database.") }
-            database = NotesDatabase(sql)
+            let database = NotesDatabase(sql)
+            self.database = database
             databaseError = nil
+            importFolderIfNeeded(into: database)
         } catch {
             database = nil
             databaseError = error.localizedDescription
+            importError = nil
+            store.use(.unavailable("Notes couldn't open their database: \(error.localizedDescription)"))
         }
-        store.reload()
         // Folder collections were named by slug before they had their own ids: keep the remembered one.
         if !store.collections.contains(where: { $0.id == selectedCollection }),
            let match = store.collections.dropFirst().first(where: { NoteCollection.slug($0.name) == selectedCollection }) {
             selectedCollection = match.id
         }
+    }
+
+    /// The first time, the notes folder is copied into the database (the folder is only read).
+    /// After that, or when the database already has notes, it's never read again: an emptied
+    /// database stays empty. A copy that can't be verified leaves notes in the folder for now.
+    private func importFolderIfNeeded(into database: NotesDatabase) {
+        importError = nil
+        let hasNotes = (try? database.allRecords().isEmpty == false) ?? false
+        if !defaults.bool(forKey: "notes.imported"), !hasNotes {
+            do {
+                try NotesVaultImporter(vault: store.vault, database: database).run()
+            } catch NotesVaultImporter.Failure.noVault {
+                // Nothing to bring: notes start in the database.
+            } catch {
+                importError = error.localizedDescription
+                DashLog.error("Notes stay in their folder: \(error.localizedDescription)", category: "notes")
+                store.use(.files)
+                return
+            }
+        }
+        defaults.set(true, forKey: "notes.imported")
+        store.use(.database(database))
     }
 
     func setVault(_ url: URL) {
@@ -238,14 +266,15 @@ final class NotesExtension: DashExtension {
                 try store.write(try DashiiBlocks.answering(request.block, with: request.markdown, in: store.read(note)), to: note)
                 return .string("answered")
             },
-            DashiiTool(name: "notes_delete", description: "Move a note, and its sub-notes, to the macOS Trash (the user can restore it from there). Use after merging notes, or when asked to remove one.",
+            DashiiTool(name: "notes_delete", description: "Delete a note and its sub-notes. They're kept in Recently Deleted for 30 days (notes still in a folder go to the macOS Trash), so the user can get them back. Use after merging notes, or when asked to remove one.",
                        properties: ["title": JSONSchema.string("Note title.")], required: ["title"], requiresApproval: true) { [weak self] input in
                 guard let self else { return nil }
                 let title = try input.toolInput(TitleInput.self).title
                 guard let note = store.note(titled: title) else { throw ToolError("No note titled “\(title)”.") }
                 let children = store.subtreeHeight(note) > 1
+                let place = store.database == nil ? "the Trash" : "Recently Deleted"
                 try store.delete(note)
-                return .string("moved to the Trash" + (children ? " with its sub-notes" : ""))
+                return .string("moved to \(place)" + (children ? " with its sub-notes" : ""))
             },
             DashiiTool(name: "notes_rename", description: "Rename a note (its sub-notes follow). [[Links]] to the old title are not rewritten; mention that to the user.",
                        properties: ["title": JSONSchema.string("Current title."), "new_title": JSONSchema.string("New title.")],
