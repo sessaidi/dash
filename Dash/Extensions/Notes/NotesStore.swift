@@ -477,8 +477,16 @@ final class NotesStore {
     func create(title: String, markdown: String = "", folder: String? = nil) throws -> NoteFile {
         if let database = try writableDatabase() {
             let parts = NoteMarkdownCodec.decode(markdown)
-            let record = try database.insert(title: Self.fileName(title.isEmpty ? "Untitled" : title), in: try node(at: folder ?? "", in: database),
-                                             body: parts.body, frontMatter: parts.frontMatter)
+            let name = Self.fileName(title.isEmpty ? "Untitled" : title)
+            let parent = try node(at: folder ?? "", in: database)
+            // A folder of that name here (one `[[link]]` names): it becomes the note, its pages its sub-notes.
+            if let folder = try database.children(of: parent).first(where: { $0.kind == .folder && $0.title.caseInsensitiveCompare(name) == .orderedSame }) {
+                try database.turnIntoNote(folder.id, with: parts)
+                reload()
+                guard let note = note(id: folder.id) else { throw NotesDatabase.Failure.notFound }
+                return note
+            }
+            let record = try database.insert(title: name, in: parent, body: parts.body, frontMatter: parts.frontMatter)
             reload()
             guard let note = note(id: record.id) else { throw NotesDatabase.Failure.notFound }
             return note

@@ -171,4 +171,14 @@ struct NotesDatabaseStoreTests {
         #expect(first.folder == "Meetings/2026" && second.folder == "Meetings/2026")
         #expect(try db.children(of: nil).map(\.title) == ["Meetings"])
     }
+
+    @Test func aNoteNamedLikeAFolderBecomesThatFolder() throws {
+        let (store, db) = try make()
+        let standup = try store.create(title: "Standup", folder: "Meetings")
+        let meetings = try store.create(title: "Meetings", markdown: "All our meetings.\n")
+        #expect(meetings.title == "Meetings" && store.read(meetings) == "All our meetings.\n")
+        #expect(try db.children(of: nil).map(\.kind) == [.note])
+        #expect(store.parent(of: try #require(store.note(id: standup.id)))?.id == meetings.id)
+        #expect(store.note(titled: "Meetings 2") == nil)
+    }
 }

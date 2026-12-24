@@ -282,6 +282,16 @@ final class NotesDatabase {
         }
     }
 
+    /// Makes a folder a note with this content; what was in it becomes its sub-notes.
+    @discardableResult
+    func turnIntoNote(_ id: NoteID, with parts: NoteMarkdownParts) throws -> NoteRecord {
+        try sql.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            try sql.run("UPDATE nodes SET kind = 'note' WHERE id = ?", id)
+            return try replaceContent(id, with: parts)
+        }
+    }
+
     /// The titles a note's `[[links]]` point at.
     func links(from id: NoteID) throws -> [String] {
         try sql.rows("SELECT target_title FROM links WHERE source_id = ? ORDER BY target_title", id)
