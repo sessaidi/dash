@@ -287,6 +287,18 @@ final class NotesDatabase {
         return node
     }
 
+    /// Replaces a note's body, extra front matter lines and properties at once: one new version.
+    @discardableResult
+    func replaceContent(_ id: NoteID, with parts: NoteMarkdownParts, expectedVersion: Int? = nil, modified: Date = .now) throws -> NoteRecord {
+        try connection.transaction {
+            try updateBody(id, parts.body, expectedVersion: expectedVersion, modified: modified)
+            try connection.run("UPDATE nodes SET extra_front_matter = ? WHERE id = ?", .text(parts.extraFrontMatter), .text(id.description))
+            try writeProperties(parts.properties, of: id)
+            guard let saved = try record(id) else { throw Failure.notFound }
+            return saved
+        }
+    }
+
     /// The titles a note's `[[links]]` point at.
     func links(from id: NoteID) throws -> [String] {
         try connection.query("SELECT target_title FROM links WHERE source_id = ? ORDER BY target_title", .text(id.description))

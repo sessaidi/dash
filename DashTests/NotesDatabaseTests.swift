@@ -238,4 +238,16 @@ struct NotesDatabaseTests {
         #expect(try db.importSource("Projects/Plan.md")?.nodeID == nil)
         #expect(try db.importSource("Missing.md") == nil)
     }
+
+    @Test func replacingAllOfANotesContentIsOneVersion() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", body: "v1 [[A]]", properties: [NoteProperty("status", .text("Open"))])
+        let parts = NoteMarkdownParts(properties: [NoteProperty("tags", .list(["x"]))], extraFrontMatter: "# note", body: "v2 [[B]]")
+        let saved = try db.replaceContent(plan.id, with: parts, expectedVersion: 1)
+        #expect(saved.version == 2 && saved.body == "v2 [[B]]" && saved.extraFrontMatter == "# note" && saved.preview == "v2 [[B]]")
+        #expect(try db.properties(of: plan.id) == parts.properties && db.links(from: plan.id) == ["B"])
+        #expect(throws: NotesDatabase.Failure.versionConflict(expected: 1, actual: 2)) {
+            try db.replaceContent(plan.id, with: parts, expectedVersion: 1)
+        }
+    }
 }
