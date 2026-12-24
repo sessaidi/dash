@@ -1,7 +1,7 @@
 import Foundation
 
 /// The routes tests call: Go `httptest.NewRequest` and `http.NewRequest(WithContext)`, supertest
-/// `request(app).get(…)` and test clients (`client.get(…)`, `self.client.post(…)`, `testClient.get(…)`)
+/// `request(app).get(…)` (NestJS: `request(app.getHttpServer())`) and test clients (`client.get(…)`, `self.client.post(…)`, `testClient.get(…)`)
 /// in test files. Each is a `tests_endpoint` ref from the test function with the route it calls;
 /// `TestLinks` resolves it to a route the repository defines: `test —tests→ endpoint`.
 struct TestRequestExtractor: CodeExtractor {
@@ -18,7 +18,7 @@ struct TestRequestExtractor: CodeExtractor {
         let patterns: [(regex: String, methodArgument: Int?)] = [
             (#"\b(?:httptest\.NewRequest|http\.NewRequest)\s*\("#, 0),
             (#"\bhttp\.NewRequestWithContext\s*\("#, 1),
-            (#"\brequest\s*\(\s*[\w.]+\s*\)\s*\.(get|post|put|patch|delete)\s*\("#, nil),
+            (#"\brequest\s*\(\s*[\w.]+(?:\(\s*\))?\s*\)\s*\.(get|post|put|patch|delete)\s*\("#, nil),
             (#"\b\w*[cC]lient(?:\(\))?\.(get|post|put|patch|delete)\s*\("#, nil),
         ]
         for (pattern, methodArgument) in patterns where file.text.range(of: pattern, options: .regularExpression) != nil {

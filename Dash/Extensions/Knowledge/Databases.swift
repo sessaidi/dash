@@ -254,6 +254,22 @@ enum SQLQuery {
 enum SQLScript {
     private static let name = "(" + SQLText.name + ")"
 
+    /// The script with the down sections of goose, sql-migrate (`-- +goose Down`, `-- +migrate Down`)
+    /// and dbmate (`-- migrate:down`) blanked: undoing a migration isn't part of the history. Same
+    /// length, so offsets and lines stay true; an up marker ends a down section.
+    static func withoutDownSections(_ text: String) -> String {
+        guard text.contains("+goose") || text.contains("+migrate") || text.contains("migrate:") else { return text }
+        let marker = SourceScan.regex(#"(?i)^\s*--\s*(?:\+(?:goose|migrate)\s+|migrate:)(up|down)\b"#)
+        var down = false
+        return text.components(separatedBy: "\n").map { line in
+            let string = line as NSString
+            if let match = marker.firstMatch(in: line, range: NSRange(location: 0, length: string.length)) {
+                down = string.substring(with: match.range(at: 1)).lowercased() == "down"
+            }
+            return down ? String(repeating: " ", count: string.length) : line
+        }.joined(separator: "\n")
+    }
+
     static func extract(_ file: ExtractionInput) -> Extraction {
         var result = Extraction()
         var schema: String?
@@ -278,7 +294,7 @@ enum SQLScript {
         }
         func first(_ pattern: String, _ sql: String) -> [String]? { SourceScan.matches("(?is)^" + pattern, in: sql).first }
 
-        for statement in SQLText.statements(file.text) {
+        for statement in SQLText.statements(withoutDownSections(file.text)) {
             line = file.line(at: statement.offset)
             let sql = SQLText.collapsed(String(statement.sql.prefix(200_000)))
             if let match = first(#"SET\s+(?:LOCAL\s+|SESSION\s+)?search_path\s*(?:TO|=)\s*(.+)$"#, sql) ?? first(#"SET\s+SCHEMA\s+(\S+)"#, sql) ?? first(#"USE\s+("# + SQLText.identifier + ")$", sql) {
@@ -379,7 +395,7 @@ enum SQLInCode {
             let contentStart = match.range.location + (triple ? 3 : 1)
             guard let end = literalEnd(file.units, from: contentStart, quote: quote, triple: triple) else { continue }
             let body = file.string.substring(with: NSRange(location: contentStart, length: min(end - contentStart, 20_000)))
-            guard looksLikeSQL(body) else { continue }
+            guard looksLikeSQL(body), !isDocstring(file, at: match.range.location) else { continue }
             let found = SQLQuery.tables(body)
             guard !found.reads.isEmpty || !found.writes.isEmpty else { continue }
             let line = file.line(at: match.range.location)
@@ -407,12 +423,53 @@ enum SQLInCode {
         return nil
     }
 
-    /// Uppercase SQL, or lowercase with something only SQL has (English "Select a file from…" isn't).
+    /// Uppercase SQL, or lowercase shaped like a statement with something only SQL has: words such
+    /// as "where", "set" or "values" are English too ("Update the user using…, where present").
     static func looksLikeSQL(_ body: String) -> Bool {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let keyword = trimmed.split(whereSeparator: \.isWhitespace).first else { return false }
         if keyword == keyword.uppercased() { return true }
-        return trimmed.range(of: #"(?i)\bwhere\b|\bjoin\b|\$\d|\*|\bgroup\s+by\b|\border\s+by\b|\blimit\b|\bvalues\b|\bset\b|\binto\b|\breturning\b|="#, options: .regularExpression) != nil
+        func has(_ pattern: String) -> Bool {
+            SourceScan.regex("(?is)" + pattern).firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil
+        }
+        return switch keyword.lowercased() {
+        case "select": has(#"^select\b.+?\bfrom\b"#) && (has(selectList) || has(condition) || has(clause))
+        case "insert", "replace": has(insert)
+        case "update": has(update)
+        case "delete": has(#"^delete\s+from\s"#) && has(condition)
+        case "with": has(#"^with\s+(?:recursive\s+)?"# + SQLText.identifier + #"\s*(?:\([^)]*\)\s*)?as\s*(?:not\s+)?(?:materialized\s*)?\("#)
+        case "merge": has(#"^merge\s+into\s.+?\bwhen\s+(?:not\s+)?matched\b"#)
+        default: false
+        }
+    }
+
+    /// `*`, an aggregate, or several plain names.
+    private static let selectList = #"^select\s+(?:distinct\s+)?(?:(?:\w+\.)?\*|(?:count|sum|min|max|avg|coalesce)\s*\(|"#
+        + SQLText.name + #"(?:\s*,\s*"# + SQLText.name + #")+\s+from\b)"#
+    /// A WHERE comparing something, or given by a placeholder.
+    private static let condition = #"\bwhere\s+(?:not\s+|\(\s*)*(?:exists\s*\(|[({%$]|(?:[\w.]+\s+and\s+)*[\w."`\[\]]+(?:\([^)]*\))?(?:::\w+)?\s*"#
+        + #"(?:[=<>~]|!=|->|@>|is\s+(?:not\s+)?(?:null|true|false|distinct)\b|(?:not\s+)?in\s*(?:[($:?@%{]|unnest)|(?:not\s+)?i?like\s*['"$:?@%{]|between\s+\S+\s+and\b))"#
+    /// A join, ordering or limit, or a numbered parameter.
+    private static let clause = #"\bjoin\s+"# + SQLText.name + #"(?:\s+(?:as\s+)?"# + SQLText.identifier
+        + #")?\s+(?:on|using)\b|\b(?:group|order)\s+by\b|\blimit\s+[\d$:?@%{]|\$\d"#
+    private static let insert = #"^(?:insert\s+(?:ignore\s+)?|replace\s+)into\s+"# + SQLText.name
+        + #"\s*(?:\(\s*"# + SQLText.identifier + #"\s*[,)]|values\b|select\b|set\b|default\s+values\b)"#
+    private static let update = #"^update\s+(?:only\s+)?"# + SQLText.name + #"(?:\s+(?:as\s+)?"# + SQLText.identifier
+        + #")?\s+set\s+(?:"# + SQLText.name + #"\s*=|[({%$])"#
+
+    /// The string a Python module, class or function starts with: documentation, whatever it says.
+    private static func isDocstring(_ file: ExtractionInput, at offset: Int) -> Bool {
+        guard file.language == "python" else { return false }
+        guard ["", "r", "u"].contains(file.lineText(before: offset).trimmingCharacters(in: .whitespaces).lowercased()) else { return false }
+        var line = file.line(at: offset)
+        while line > 1 {
+            let before = file.lineText(before: file.offset(ofLine: line) - 1).trimmingCharacters(in: .whitespacesAndNewlines)
+            line -= 1
+            if before.isEmpty || before.hasPrefix("#") { continue }
+            // Past "def f():" or "class A:", not a dictionary's `"key":`.
+            return before.range(of: #"(?<!["'\s])\s*:\s*(?:#.*)?$"#, options: .regularExpression) != nil
+        }
+        return true
     }
 
     /// The function around the literal; for a constant outside any function, the functions of

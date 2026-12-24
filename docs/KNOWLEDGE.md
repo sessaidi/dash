@@ -22,7 +22,7 @@ images, owners and packages.
 | gRPC | `.proto` services, rpcs, messages; Go, TS/JS and Python code registering or calling a service | `grpc:<pkg>.<Service>`, `proto:<pkg>.<Message>` | `symbol —implements→ rpc_service`, `symbol —calls_rpc→ rpc_service` |
 | GraphQL | `.graphql` files and `gql` templates; gqlgen, Apollo and NestJS resolvers | `graphql:<Type>`, `graphql:Query.<field>` | `graphql_field —handled_by→ symbol` |
 | Messaging | Kafka, Pub/Sub, SQS, SNS, NATS and RabbitMQ clients in Go, TS/JS and Python; Terraform; Strimzi and Config Connector manifests | `topic:<system>:<name>` | `symbol —publishes→ topic`, `symbol —consumes→ topic` |
-| Databases | SQL migrations (replayed in order for the columns), Prisma, Django, SQLAlchemy, TypeORM and GORM models, SQL in string literals | `table:<schema>.<name>` | `file —migrates→ table`, `symbol —reads_table→ table`, `—writes_table→` |
+| Databases | SQL migrations (replayed in order for the columns, down migrations and goose, sql-migrate and dbmate down sections left out), Prisma, Django, SQLAlchemy, TypeORM and GORM models, SQL in string literals | `table:<schema>.<name>` | `file —migrates→ table`, `symbol —reads_table→ table`, `—writes_table→` |
 | Workloads | Kubernetes manifests, Helm values (base and overlays merged), Terraform Kubernetes, Cloud Run and Helm resources | `workload:<repo>:<Kind>/<name>` | `service —deploys→ workload`, `workload —uses_image→ image`, `workload —sets_env→ env` |
 | Images | Dockerfile `FROM` stages, compose `image:` | `image:<name>` | `file —uses_image→ image` |
 | CI jobs | GitHub Actions, CircleCI, GitLab CI | `ci:<repo>:<workflow>/<job>` | `ci_job —deploys→ service` (or `—about→`) |

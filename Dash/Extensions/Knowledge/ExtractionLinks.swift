@@ -111,8 +111,11 @@ enum ExtractionLinks {
             // Known exactly (the decorated function, a file's exported handler).
             if candidate.hasPrefix("sym:") { return [KnowledgeEdge(src: ref.src, dst: candidate, kind: ref.kind, source: source)] }
             let parts = candidate.split(separator: ".").map(String.init)
-            guard let name = parts.last, let ids = index[name], !ids.isEmpty else { continue }
+            guard let name = parts.last, let named = index[name], !named.isEmpty else { continue }
             func location(_ id: String) -> String { CodeIndexer.path(ofSymbol: id, root: root) }
+            // A generated mock has every method of what it stands for: it's only meant when nothing else is.
+            let real = named.filter { !SourceScan.isTest(location($0)) }
+            let ids = real.isEmpty ? named : real
             // `handlers.Users.Get`: "users" names the type (or Go package) the function belongs to.
             let hint = parts.count >= 2 ? parts[parts.count - 2].lowercased() : ""
             let pointed = hint.count < 3 ? [] : ids.filter { id in

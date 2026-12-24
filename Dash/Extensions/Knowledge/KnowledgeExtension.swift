@@ -106,7 +106,8 @@ final class KnowledgeExtension: DashExtension {
             counts = (try? await store?.counts()) ?? [:]
         }
         loop?.cancel()
-        loop = Task { [weak self] in
+        // In the background, all of it: work it waits for would be raised to its own priority.
+        loop = Task(priority: .background) { [weak self] in
             try? await Task.sleep(for: .seconds(20))  // after launch settles
             while !Task.isCancelled {
                 // Low Power Mode or a hot Mac: indexing can wait.
@@ -172,7 +173,7 @@ final class KnowledgeExtension: DashExtension {
         if changed || !weighed { try? await store.updateWeights() }
         if ingested || !embedded {
             status = "Reading tickets, docs and notes for meaning…"
-            try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
+            try? await Task.detached(priority: .background) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
             try? await store.setMeta("embed-entities", "1")
         }
         if changed { try? await store.reclaim() }
@@ -181,11 +182,14 @@ final class KnowledgeExtension: DashExtension {
         revision += 1
     }
 
-    /// Off the main actor: parsing a large repository takes a while.
-    nonisolated static func index(_ path: String, store: KnowledgeStore, history: Bool) async throws -> CodeIndexer.Report {
-        try await Task.detached(priority: .utility) {
+    /// Off the main actor: parsing a large repository takes a while. At the caller's priority (what a
+    /// task waits for is raised to its own), so the scheduled refresh runs in the background.
+    nonisolated static func index(_ path: String, store: KnowledgeStore, history: Bool,
+                                 extractors: [any CodeExtractor] = CodeExtractors.all) async throws -> CodeIndexer.Report {
+        try await Task.detached(priority: .background) {
             var indexer = CodeIndexer(root: URL(fileURLWithPath: path), store: store)
             indexer.readHistory = history
+            indexer.extractors = extractors
             let report = try await indexer.index()
             // Modules, flows and vectors follow the code: recomputed when files changed (or never were).
             let analyzed = try await store.meta("analysis-v1:" + indexer.repoID) != nil
@@ -287,7 +291,7 @@ final class KnowledgeExtension: DashExtension {
         let path = url.standardizedFileURL.path
         guard !repositories.contains(path) else { return }
         repositories.append(path)
-        Task { await refresh() }
+        Task(priority: .utility) { await refresh() }
     }
 
     /// Folders where people keep checkouts, searched three levels deep (the Agents code folder first).
@@ -589,7 +593,7 @@ final class KnowledgeExtension: DashExtension {
         try await save(try JSONValue.parse(text).decode(Understanding.self), for: directory, store: store)
     }
 
-    private func save(_ understanding: Understanding, for node: KnowledgeNode, store: KnowledgeStore) async throws {
+    func save(_ understanding: Understanding, for node: KnowledgeNode, store: KnowledgeStore) async throws {
         var text = understanding.summary
         if !understanding.responsibilities.isEmpty {
             text += "\n\nResponsibilities:\n" + understanding.responsibilities.map { "- \($0)" }.joined(separator: "\n")
@@ -599,8 +603,7 @@ final class KnowledgeExtension: DashExtension {
             KnowledgeNode(id: "concept:" + node.repo + ":" + Self.slug(concept.name), kind: "concept", name: concept.name,
                           qualified: concept.name, repo: node.repo, signature: concept.description, source: "claude")
         }
-        try await store.ensure(Array(concepts))
-        try await store.upsert(concepts.map { KnowledgeEdge(src: node.id, dst: $0.id, kind: "about", source: "claude") })
+        try await store.replaceConcepts(of: node.id, repo: node.repo, Array(concepts))
     }
 
     /// A repository's overview from its top-level directories' notes and its README.
@@ -752,7 +755,9 @@ final class KnowledgeExtension: DashExtension {
                 let request = try input.toolInput(SearchInput.self)
                 let limit = min(request.limit ?? 20, 60)
                 let kinds = request.kind.map { [$0] } ?? []
-                let lexical = try await store.search(request.query, kinds: kinds, limit: limit)
+                var lexical = try await store.search(request.query, kinds: kinds, limit: limit)
+                // Nothing has every word: it's a question ("where do we retry payments").
+                if lexical.isEmpty { lexical = try await store.search(request.query, kinds: kinds, limit: limit, question: true) }
                 // By meaning too (on-device vectors), fused with the name/word matches.
                 let semantic = await self?.semanticSearch(request.query, limit: limit) ?? []
                 guard !semantic.isEmpty else { return .array(lexical.map { Self.json($0) }) }
@@ -894,7 +899,7 @@ final class KnowledgeExtension: DashExtension {
             },
             DashiiTool(
                 name: "knowledge_impact",
-                description: "What a change to a symbol or file would affect: callers (three hops), files importing it, the tests covering it and its callers, files that usually change with it, and who knows it best. Use before changing or reviewing code.",
+                description: "What a change to a symbol or file would affect: callers (three hops), files importing it (for Go and Terraform, its package or module), the tests covering it and its callers, files that usually change with it, and who knows it best. Use before changing or reviewing code.",
                 properties: ["id": JSONSchema.string("Symbol or file id from knowledge_search.")], required: ["id"]
             ) { [weak self] input in
                 guard let self, let store else { return nil }
@@ -1000,6 +1005,13 @@ final class KnowledgeExtension: DashExtension {
                 }
             }
         }
+        // Go and Terraform import a folder, not its files.
+        if let file = try await store.node(fileID), ["go", "terraform"].contains(file.language) {
+            let folder = (file.path as NSString).deletingLastPathComponent
+            let package = folder.isEmpty ? file.repo : "dir:" + String(file.repo.dropFirst(5)) + "/" + folder
+            importers += try await store.neighbors(package, kinds: ["imports"], limit: 200)
+                .filter { $0.incoming && $0.node.language == file.language }.map { Self.json($0.node) }
+        }
         // Tests of the callers' files too: they exercise this code indirectly.
         var indirectTests = Set<String>()
         for entry in callerFiles.prefix(25) {
@@ -1023,16 +1035,27 @@ final class KnowledgeExtension: DashExtension {
         // Studied things first (concepts, directories with notes), then code.
         var seen = Set<String>()
         var picked: [KnowledgeNode] = []
-        for kinds in [["concept"], ["directory", "repo"], ["doc"], ["service", "endpoint", "host", "rpc_service", "rpc", "graphql_field", "topic", "table", "workload", "flag", "config"], ["file", "symbol"], ["ticket", "pr", "note", "meeting"]] {
-            for node in try await store.search(question, kinds: kinds, limit: limit) where seen.insert(node.id).inserted {
+        let subject = KnowledgeWords.subject(of: question.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }).joined(separator: " ")
+        let groups = [["concept"], ["directory", "repo"], ["doc"], ["service", "endpoint", "host", "rpc_service", "rpc", "graphql_field", "topic", "table", "workload", "flag", "config"], ["file", "symbol"], ["ticket", "pr", "note", "meeting"]]
+        for kinds in groups {
+            for node in try await store.search(subject, kinds: kinds, limit: limit) where seen.insert(node.id).inserted {
                 picked.append(node)
             }
         }
         // Prefer what Claude has summarized, keep the order otherwise.
-        let ranked = picked.enumerated().sorted { a, b in
+        var ranked = picked.enumerated().sorted { a, b in
             let (sa, sb) = (a.element.summary.isEmpty ? 1 : 0, b.element.summary.isEmpty ? 1 : 0)
             return sa != sb ? sa < sb : a.offset < b.offset
-        }.map(\.element).prefix(limit)
+        }.map(\.element)
+        // Too few have every word of the question: then what has some of them, and what's close in meaning.
+        if ranked.count < limit {
+            let kinds = groups.flatMap { $0 }
+            let some = try await store.search(question, kinds: kinds, limit: limit, question: true)
+            let close = try await store.nodes(ids: await semanticSearch(question, limit: limit)).filter { kinds.contains($0.kind) }
+            let byID = Dictionary((some + close).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            ranked += KnowledgeAnalysis.fuse([some.map(\.id), close.map(\.id)]).filter { seen.insert($0).inserted }.compactMap { byID[$0] }
+        }
+        ranked = Array(ranked.prefix(limit))
         var results: [JSONValue] = []
         var directorySummaries: [String: String] = [:]
         for node in ranked {

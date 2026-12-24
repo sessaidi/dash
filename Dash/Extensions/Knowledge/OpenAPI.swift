@@ -69,7 +69,8 @@ struct OpenAPIExtractor: CodeExtractor {
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             let indent = raw.prefix { $0 == " " }.count
             let entry = keyValue(trimmed)
-            if indent == 0 {
+            // A list's items may be written at its key's own indentation (`servers:` then `- url: …`).
+            if indent == 0 && !trimmed.hasPrefix("-") {
                 section = entry?.key ?? ""
                 if section == "basePath" { basePath = entry?.value }
                 pathIndent = nil; methodIndent = nil; path = nil; open = nil
@@ -126,17 +127,30 @@ struct OpenAPIExtractor: CodeExtractor {
               let paths = object["paths"] as? [String: Any] else { return nil }
         let servers = (object["servers"] as? [[String: Any]])?.compactMap { $0["url"] as? String } ?? []
         let prefix = prefix(basePath: object["basePath"] as? String, servers: servers)
-        let string = text as NSString
+        let lines = pathLines(text)
         var operations: [Operation] = []
         for (path, item) in paths.sorted(by: { $0.key < $1.key }) where path.hasPrefix("/") {
             guard let item = item as? [String: Any] else { continue }
-            let offset = string.range(of: "\"" + path + "\"").location
-            let line = offset == NSNotFound ? 1 : string.substring(to: offset).reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+            let line = lines[path] ?? 1
             for (method, operation) in item.sorted(by: { $0.key < $1.key }) where EndpointExtractor.methods.contains(method.uppercased()) {
                 operations.append(Operation(method: method.uppercased(), path: EndpointExtractor.join(prefix, path), line: line,
                                             operationID: (operation as? [String: Any])?["operationId"] as? String))
             }
         }
         return operations
+    }
+
+    /// The line of each `"/path":` key, read in one pass.
+    private static func pathLines(_ text: String) -> [String: Int] {
+        let string = text as NSString
+        let units = Array(text.utf16)
+        var lines: [String: Int] = [:]
+        var line = 1, position = 0
+        for match in SourceScan.regex(#""(\\?/[^"\n]*)"\s*:"#).matches(in: text, range: NSRange(location: 0, length: string.length)) {
+            while position < match.range.location { if units[position] == 10 { line += 1 }; position += 1 }
+            let path = string.substring(with: match.range(at: 1)).replacingOccurrences(of: "\\/", with: "/")
+            if lines[path] == nil { lines[path] = line }
+        }
+        return lines
     }
 }

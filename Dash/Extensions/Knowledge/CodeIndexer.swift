@@ -141,7 +141,7 @@ struct CodeIndexer: Sendable {
             let (fileGraph, kept) = autoreleasepool { () -> (KnowledgeStore.FileGraph, ChangedFile) in
                 let text = prepared.text
                 let parsed = CodeParser.parse(text, language: language)
-                var (nodes, edges, symbolIDs) = graph(for: path, parsed: parsed, hash: hash, goModule: goModule, files: files)
+                var (nodes, edges, symbolIDs) = graph(for: path, parsed: parsed, hash: hash, goModule: goModule, paths: context.paths())
                 let extra = configAndDecisions(text, path: path, language: language, files: files)
                 nodes += extra.nodes
                 edges += extra.edges
@@ -161,15 +161,20 @@ struct CodeIndexer: Sendable {
             report.symbols += kept.symbols.count
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
-        for path in files { try await process(path, force: false) }
+        var pace = KnowledgePace()
+        for path in files {
+            try await process(path, force: false)
+            await pace.breathe()
+        }
         let current = Set(files)
         let gone = indexed.keys.filter { !current.contains($0) }
         for path in gone where goConstants.removeValue(forKey: path) != nil { constantDirectories.insert(Self.directory(of: path)) }
         // Files that read what changed elsewhere are parsed again though their own text is the same
         // (everything was parsed when nothing was known).
-        let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, files: files, sameFiles: sameFiles)
+        let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, gone: gone, files: files, sameFiles: sameFiles)
         for path in files where readers.contains(path) && !parsedPaths.contains(path) {
             try await process(path, force: true)
+            await pace.breathe()
         }
         for path in gone {
             touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path))
@@ -307,9 +312,10 @@ struct CodeIndexer: Sendable {
 
     /// Files whose graph depends on other files that changed, beyond their own text: Go files of a
     /// package whose constants changed, and the Go files importing it; and when files came or went
-    /// (`sameFiles` false), manifests, tsconfig and CI workflows (they name the repository's paths)
-    /// and files with relative imports that didn't resolve to a file.
-    func dependents(of constantDirectories: Set<String>, files: [String], sameFiles: Bool) async throws -> Set<String> {
+    /// (`sameFiles` false), manifests, tsconfig and CI workflows (they name the repository's paths),
+    /// files with relative imports that didn't resolve to a file and files importing one that's gone
+    /// (`util.js` renamed `util.ts` is still `./util`).
+    func dependents(of constantDirectories: Set<String>, gone: [String], files: [String], sameFiles: Bool) async throws -> Set<String> {
         guard !constantDirectories.isEmpty || !sameFiles else { return [] }
         var result = Set<String>()
         for path in files where path.hasSuffix(".go") && !path.hasSuffix("_test.go") && constantDirectories.contains(Self.directory(of: path)) {
@@ -317,11 +323,15 @@ struct CodeIndexer: Sendable {
         }
         let imports = try await store.importTargets(repo: repoID)
         let packages = Set(constantDirectories.map { $0.isEmpty ? repoID : directoryID($0) })
+        // Their edges go with the nodes: read here, before those are removed.
+        let folders = Set(files.flatMap(Self.ancestors))
+        let removed = Set(gone.map(fileID)).union(Set(gone.flatMap(Self.ancestors)).subtracting(folders).map(directoryID))
         let filePrefix = "file:" + root.path + "/"
         for (file, targets) in imports where file.hasPrefix(filePrefix) {
             let path = String(file.dropFirst(filePrefix.count))
             if path.hasSuffix(".go") && !targets.isDisjoint(with: packages) { result.insert(path) }
             if !sameFiles && targets.contains(where: Self.isUnresolvedRelative) { result.insert(path) }
+            if !targets.isDisjoint(with: removed) { result.insert(path) }
         }
         if !sameFiles {
             for path in files {
@@ -343,11 +353,12 @@ struct CodeIndexer: Sendable {
         return false
     }
 
-    /// A hash of the string constants a Go file declares, nil when it has none.
+    /// A hash of what a package's other files read from a Go file, nil when it's nothing: the string
+    /// constants it declares, and all of a file using goji, which may mount the routes another lists.
     static func constantsHash(_ text: String) -> String? {
-        let constants = SourceScan.goConstants(text)
-        guard !constants.isEmpty else { return nil }
-        return KnowledgeAnalysis.stableHash(constants.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n"))
+        var shared = SourceScan.goConstants(text).sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }
+        if text.contains("\"goji.io") { shared.append(KnowledgeAnalysis.stableHash(text)) }
+        return shared.isEmpty ? nil : KnowledgeAnalysis.stableHash(shared.joined(separator: "\n"))
     }
 
     /// `inherits` edges from a type to the repository's types named as its supertypes: those in its
@@ -434,6 +445,8 @@ struct CodeIndexer: Sendable {
         for name in reads { edges.append(KnowledgeEdge(src: file, dst: "env:" + name, kind: "reads_env", source: "code")) }
         for name in sets { edges.append(KnowledgeEdge(src: file, dst: "env:" + name, kind: "sets_env", source: "code")) }
         if language == "markdown", KnowledgeAnalysis.isDecision(path: path, text: text) {
+            // Its title and text go through secret masking, like other documents.
+            let text = Sanitizer.clean(text)
             let record = KnowledgeAnalysis.decision(text)
             let id = "decision:" + root.path + "/" + path
             nodes.append(KnowledgeNode(id: id, kind: "decision", name: record.title, qualified: record.title, repo: repoID, path: path,
@@ -456,7 +469,7 @@ struct CodeIndexer: Sendable {
     func fileID(_ path: String) -> String { "file:" + root.path + "/" + path }
     func directoryID(_ path: String) -> String { "dir:" + root.path + "/" + path }
 
-    private func graph(for path: String, parsed: ParsedFile, hash: String, goModule: String?, files: [String])
+    private func graph(for path: String, parsed: ParsedFile, hash: String, goModule: String?, paths: (files: Set<String>, directories: Set<String>))
         -> (nodes: [KnowledgeNode], edges: [KnowledgeEdge], symbolIDs: [String]) {
         let file = fileID(path)
         let directory = (path as NSString).deletingLastPathComponent
@@ -478,7 +491,7 @@ struct CodeIndexer: Sendable {
             edges.append(KnowledgeEdge(src: owner?.id ?? file, dst: id, kind: "defines", source: "code"))
         }
         for name in parsed.imports {
-            if let target = resolveImport(name, from: directory, language: parsed.language, goModule: goModule, files: files) {
+            if let target = resolveImport(name, from: directory, language: parsed.language, goModule: goModule, paths: paths) {
                 edges.append(KnowledgeEdge(src: file, dst: target, kind: "imports", source: "code"))
             } else {
                 let package = "pkg:\(parsed.language):\(name)"
@@ -491,25 +504,23 @@ struct CodeIndexer: Sendable {
 
     /// Imports that point inside the repository: relative JS/TS paths, and Go packages under
     /// the module in go.mod.
-    private func resolveImport(_ name: String, from directory: String, language: String, goModule: String?, files: [String]) -> String? {
+    private func resolveImport(_ name: String, from directory: String, language: String, goModule: String?,
+                               paths: (files: Set<String>, directories: Set<String>)) -> String? {
         if language == "go", let goModule, name == goModule || name.hasPrefix(goModule + "/") {
             let path = String(name.dropFirst(goModule.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return path.isEmpty ? repoID : directoryID(path)
         }
         // Relative paths: Markdown links, Terraform module sources, Makefile includes.
         if ["markdown", "terraform", "makefile"].contains(language), !name.hasPrefix("/"), !name.contains("://") {
-            let joined = ((directory as NSString).appendingPathComponent(name.removingPercentEncoding ?? name) as NSString).standardizingPath
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if files.contains(joined) { return fileID(joined) }
-            if files.contains(where: { $0.hasPrefix(joined + "/") }) { return directoryID(joined) }
-            return nil
+            guard let joined = SourceScan.join(directory, name.removingPercentEncoding ?? name) else { return nil }
+            if paths.files.contains(joined) { return fileID(joined) }
+            return paths.directories.contains(joined) ? directoryID(joined) : nil
         }
         if ["typescript", "javascript", "vue"].contains(language), name.hasPrefix(".") {
-            let joined = ((directory as NSString).appendingPathComponent(name) as NSString).standardizingPath
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let candidates = [joined] + ["ts", "tsx", "js", "jsx", "mjs", "vue"].flatMap { [joined + "." + $0, joined + "/index." + $0] }
-            let known = Set(files)
-            if let match = candidates.first(where: known.contains) { return fileID(match) }
+            guard let joined = SourceScan.join(directory, name) else { return nil }
+            let index = joined.isEmpty ? "index." : joined + "/index."
+            let candidates = [joined] + ["ts", "tsx", "js", "jsx", "mjs", "vue"].flatMap { [joined + "." + $0, index + $0] }
+            if let match = candidates.first(where: paths.files.contains) { return fileID(match) }
         }
         return nil
     }

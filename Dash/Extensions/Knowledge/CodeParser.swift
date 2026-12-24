@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 
 /// What the indexer reads from one source file: declarations, imports, and the names each
@@ -15,7 +16,8 @@ struct ParsedFile: Sendable, Equatable {
         var line: Int
         var endLine: Int
         var signature: String
-        /// Names called inside its body: `foo(` and `x.foo(`.
+        /// Names called inside its body: `foo(` and `x.foo(`. A type's are those outside its
+        /// methods: computed properties, initial values, `deinit`.
         var calls: Set<String>
         /// Supertypes, adopted protocols, implemented interfaces, embedded Go structs and
         /// interfaces, as written without generic arguments: `Sendable`, `io.Reader`.
@@ -149,7 +151,7 @@ enum CodeParser {
                 symbols.append(ParsedFile.Symbol(
                     name: declaration.name, kind: kind, container: container, line: index + 1,
                     endLine: endLine(from: index, lines: lines, language: language),
-                    signature: String(trimmed.prefix(200)), calls: [],
+                    signature: signature(String(trimmed), limit: 200), calls: [],
                     inherits: typeKinds.contains(declaration.kind) ? inherits(trimmed, language: language) : []))
                 if typeKinds.contains(declaration.kind) {
                     containers.append((declaration.name, level))
@@ -286,6 +288,32 @@ enum CodeParser {
         return before.filter { $0 == "\"" }.count % 2 == 0 ? String(before) : line
     }
 
+    private static let quoted = try! NSRegularExpression(pattern: #"(["'`])((?:\\.|(?!\1).)+)\1"#)
+    private static let secretBefore = try! NSRegularExpression(
+        pattern: #"(?i)(\w*(?:passw|pwd|secret|token|api_?key|private_?key|access_?key|credential)\w*)["']?\s*(?::[^=,()]*)?=\s*$"#)
+
+    /// A declaration's line as its signature, cut to `limit`: a string given to something named like a
+    /// secret (`def login(password="…")`), or shaped like one, is masked. Types and names stay.
+    static func signature(_ line: String, limit: Int = 160) -> String {
+        // A minified file is one endless line.
+        let line = String(line.trimmingCharacters(in: .whitespaces).prefix(2_000))
+        guard line.contains(where: { "\"'`".contains($0) }) else { return String(line.prefix(limit)) }
+        let string = line as NSString
+        var result = "", end = 0
+        for match in quoted.matches(in: line, range: NSRange(location: 0, length: string.length)) {
+            let content = match.range(at: 2)
+            let text = string.substring(with: content)
+            result += string.substring(with: NSRange(location: end, length: content.location - end))
+            let before = NSRange(location: 0, length: match.range.location)
+            // `case token = "token"` gives a name, not a secret.
+            let name = secretBefore.firstMatch(in: line, range: before).map { string.substring(with: $0.range(at: 1)) }
+            let isSecret = name.map { $0.lowercased() != text.lowercased() && text.count >= 4 } ?? false
+            result += isSecret ? Sanitizer.mask : Sanitizer.clean(text)
+            end = content.location + content.length
+        }
+        return String((result + string.substring(from: end)).prefix(limit))
+    }
+
     static func firstMatch(_ pattern: String, in text: String, group: Int = 1) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -313,7 +341,8 @@ enum CodeParser {
                 guard let match = regex.firstMatch(in: trimmed, range: range),
                       let nameRange = Range(match.range(at: nameGroup), in: trimmed) else { continue }
                 let name = String(trimmed[nameRange])
-                guard !keywords.contains(name) || name == "init" else { continue }
+                // After `func` or `class` any name is a declaration's; a bare `if (…) {` isn't a method.
+                guard kind != "method" || containerGroup != nil || !keywords.contains(name) else { continue }
                 // "keyword": the declaring keyword (group 1) is the kind, e.g. struct or protocol.
                 let kind = kind == "keyword" ? Range(match.range(at: 1), in: trimmed).map { String(trimmed[$0]) } ?? "type" : kind
                 let container = containerGroup.flatMap { Range(match.range(at: $0), in: trimmed) }.map { String(trimmed[$0]) }

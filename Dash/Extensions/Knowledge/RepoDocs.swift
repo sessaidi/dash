@@ -24,7 +24,9 @@ struct RepoDocExtractor: CodeExtractor {
     func extract(_ file: ExtractionInput) -> Extraction {
         let text = file.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 20 else { return Extraction() }
-        let outline = Self.outline(text, language: file.language)
+        // Title, headings and text alike.
+        let masked = Sanitizer.clean(text)
+        let outline = Self.outline(masked, language: file.language)
         let id = Self.id(root: file.root, path: file.path)
         var result = Extraction()
         let sections = outline.headings.prefix(30).joined(separator: " · ")
@@ -32,7 +34,7 @@ struct RepoDocExtractor: CodeExtractor {
         let fallback = base.uppercased() == "README" ? ((file.directory.isEmpty ? file.repoName : (file.directory as NSString).lastPathComponent) + " " + base) : base
         result.nodes.append(KnowledgeNode(id: id, kind: "doc", name: outline.title ?? fallback, qualified: file.path,
                                           repo: file.repoID, path: file.path, line: 1, language: file.language,
-                                          signature: String(Sanitizer.clean(text).prefix(Self.maxText)),
+                                          signature: String(masked.prefix(Self.maxText)),
                                           summary: sections.isEmpty ? "" : String(("Sections: " + sections).prefix(600)), source: "code"))
         result.edges.append(KnowledgeEdge(src: id, dst: file.fileID, kind: "defined_in"))
         result.edges.append(KnowledgeEdge(src: id, dst: file.directory.isEmpty ? file.repoID : file.directoryID(file.directory), kind: "documents"))

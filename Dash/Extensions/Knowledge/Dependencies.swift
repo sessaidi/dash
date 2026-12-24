@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 import SQLite3
 
@@ -49,7 +50,8 @@ struct DependencyExtractor: CodeExtractor {
             guard seen.insert(id).inserted, id != manifest.module.map({ Self.id(language: manifest.language, name: $0) }) else { continue }
             result.nodes.append(Self.node(id: id, language: manifest.language))
             result.edges.append(KnowledgeEdge(src: owner, dst: id, kind: "depends_on"))
-            if !dependency.version.isEmpty { result.refs.append(KnowledgeRef(src: id, kind: Self.refKind, names: [dependency.version])) }
+            // An npm version can be a git URL with a token in it.
+            if !dependency.version.isEmpty { result.refs.append(KnowledgeRef(src: id, kind: Self.refKind, names: [Sanitizer.clean(dependency.version)])) }
         }
         if let module = manifest.module, !module.isEmpty {
             let id = Self.id(language: manifest.language, name: module)
@@ -218,12 +220,16 @@ extension KnowledgeStore {
         return result
     }
 
-    /// (dependent, dependency) repositories: one depends on a package a manifest of the other declares.
+    /// (dependent, dependency) repositories: one depends on a package a manifest of the other
+    /// declares. An npm package is one package, whether its id says typescript or javascript (which
+    /// depends on the tsconfig.json of the folder naming it).
     func repositoryDependencies() throws -> [(src: String, dst: String)] {
         try pairs("""
             SELECT DISTINCT CASE WHEN a.kind = 'repo' THEN a.id ELSE a.repo END, f.repo
             FROM edges d JOIN nodes a ON a.id = d.src
-            JOIN edges def ON def.src = d.dst AND def.kind = 'defined_in'
+            JOIN edges def ON def.src IN (d.dst, CASE substr(d.dst, 1, 15)
+              WHEN 'pkg:javascript:' THEN 'pkg:typescript:' || substr(d.dst, 16)
+              WHEN 'pkg:typescript:' THEN 'pkg:javascript:' || substr(d.dst, 16) END) AND def.kind = 'defined_in'
             JOIN nodes f ON f.id = def.dst
             WHERE d.kind = 'depends_on' AND d.dst >= 'pkg:' AND d.dst < 'pkg;' AND f.repo != ''
             """, []).filter { $0.src != $0.dst && !$0.src.isEmpty }

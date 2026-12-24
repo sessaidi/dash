@@ -50,17 +50,19 @@ enum TreeSitterParser {
               // Grammars such as Go's expect the last line to end: one more newline changes no line.
               let tree = parser.parse(text.hasSuffix("\n") ? text : text + "\n"), let root = tree.rootNode else { return nil }
         let source = Source(text: text)
-        let keywords = CodeParser.Rules.for(language).keywords
 
         var definitions: [(node: Node, role: String)] = []
-        var calls: [(offset: UInt32, name: String)] = []
+        var found: [(offset: UInt32, name: String, bare: Bool)] = []
         var imports = Set<String>()
         for match in query.execute(in: tree) {
             for capture in match.captures {
                 switch capture.name {
-                case "call":
+                case "call", "member":
+                    found.append((capture.node.byteRange.lowerBound, source.text(capture.node), capture.name == "call"))
+                case "component":
+                    // `<UserCard/>` uses a component; `<div>` is an element of the page.
                     let name = source.text(capture.node)
-                    if !keywords.contains(name) { calls.append((capture.node.byteRange.lowerBound, name)) }
+                    if name.first?.isUppercase == true { found.append((capture.node.byteRange.lowerBound, name, false)) }
                 case "import":
                     imports.insert(unquote(source.text(capture.node)))
                 case "import.dynamic":
@@ -77,13 +79,12 @@ enum TreeSitterParser {
                 }
             }
         }
-        calls.sort { $0.offset < $1.offset }
 
         let reader = Reader(family: grammar.family, source: source)
-        var symbols: [(order: UInt32, symbol: ParsedFile.Symbol)] = []
+        var symbols: [(order: UInt32, range: Range<UInt32>, body: Range<UInt32>?, symbol: ParsedFile.Symbol)] = []
         for (node, role) in definitions {
-            guard let definition = reader.definition(node, role: role),
-                  !keywords.contains(definition.name) || definition.name == "init" else { continue }
+            guard let definition = reader.definition(node, role: role), !definition.name.isEmpty,
+                  definition.name != "constructor" || grammar.family != .typescript else { continue }
             var container = definition.container ?? reader.container(of: node) ?? ""
             if container == definition.name { container = "" }
             let kind = definition.kind == "function" && !container.isEmpty ? "method" : definition.kind
@@ -92,19 +93,44 @@ enum TreeSitterParser {
             let end = node.pointRange.upperBound
             // A node ending at the start of a line ends on the line before.
             let endRow = end.column == 0 && end.row > start ? end.row : end.row + 1
-            var symbol = ParsedFile.Symbol(
+            let symbol = ParsedFile.Symbol(
                 name: definition.name, kind: kind, container: container, line: Int(start) + 1, endLine: Int(endRow),
-                signature: String(source.line(Int(start)).trimmingCharacters(in: .whitespaces).prefix(160)),
+                signature: CodeParser.signature(source.line(Int(start))),
                 calls: [], inherits: definition.inherits)
-            if ["function", "method"].contains(kind), let body = definition.body {
-                symbol.calls = names(in: body.byteRange, calls: calls)
-            }
-            symbols.append((anchor.byteRange.lowerBound, symbol))
+            let body = ["function", "method"].contains(kind) ? definition.body?.byteRange : nil
+            symbols.append((anchor.byteRange.lowerBound, node.byteRange, body, symbol))
+        }
+
+        // `len(x)` is the language's own unless the file declares a `len`; `queue.len()` never is.
+        let declared = Set(symbols.lazy.map(\.symbol).filter { $0.kind == "function" }.map(\.name))
+        let builtins = Self.builtins[grammar.family, default: []].subtracting(declared)
+        let calls = found.filter { !($0.bare && builtins.contains($0.name)) && !($0.name == "init" && grammar.family == .swift) }
+            .map { (offset: $0.offset, name: $0.name) }.sorted { $0.offset < $1.offset }
+        for index in symbols.indices {
+            if let body = symbols[index].body { symbols[index].symbol.calls = names(in: body, calls: calls) }
+        }
+        // Calls outside any function's body (computed properties, initial values, `deinit`, class
+        // attributes, default arguments) are the innermost declaration's; a file's own have none.
+        let outermost = symbols.indices.sorted { (symbols[$0].range.lowerBound, symbols[$1].range.upperBound) < (symbols[$1].range.lowerBound, symbols[$0].range.upperBound) }
+        var next = 0
+        var enclosing: [Int] = []
+        for call in calls {
+            while next < outermost.count, symbols[outermost[next]].range.lowerBound <= call.offset { enclosing.append(outermost[next]); next += 1 }
+            while let last = enclosing.last, symbols[last].range.upperBound <= call.offset { enclosing.removeLast() }
+            if let innermost = enclosing.last { symbols[innermost].symbol.calls.insert(call.name) }
         }
         symbols.sort { $0.order < $1.order }
         return Result(parsed: ParsedFile(language: language, symbols: symbols.map(\.symbol), imports: imports.sorted()),
                       clean: !root.hasError)
     }
+
+    /// Functions of the language itself, when called by their bare name.
+    private static let builtins: [Family: Set<String>] = [
+        .swift: ["print", "assert"],
+        .go: ["make", "len", "cap", "append", "panic", "recover", "copy", "delete", "close", "new", "print", "string", "int", "byte", "error"],
+        .typescript: ["require"],
+        .python: ["len", "str", "int", "dict", "list", "set", "range", "isinstance", "super", "print", "open"],
+    ]
 
     /// The names called within a byte range, from the calls sorted by offset.
     private static func names(in range: Range<UInt32>, calls: [(offset: UInt32, name: String)]) -> Set<String> {
@@ -135,20 +161,27 @@ enum TreeSitterParser {
         /// Nil when the query doesn't compile against the grammar: the line-based parser takes over.
         let query: Query?
 
-        init(_ language: OpaquePointer, family: Family) {
+        init(_ language: OpaquePointer, family: Family, extra: String = "") {
             self.language = Language(language: language)
             self.family = family
-            self.query = try? Query(language: self.language, data: Data(Self.queries[family, default: ""].utf8))
+            self.query = try? Query(language: self.language, data: Data((Self.queries[family, default: ""] + extra).utf8))
         }
 
         static let swift = Grammar(tree_sitter_swift(), family: .swift)
         static let go = Grammar(tree_sitter_go(), family: .go)
         static let typescript = Grammar(tree_sitter_typescript(), family: .typescript)
-        static let tsx = Grammar(tree_sitter_tsx(), family: .typescript)
+        static let tsx = Grammar(tree_sitter_tsx(), family: .typescript, extra: """
+
+            (jsx_opening_element name: (identifier) @component)
+            (jsx_opening_element name: (member_expression property: (property_identifier) @component))
+            (jsx_self_closing_element name: (identifier) @component)
+            (jsx_self_closing_element name: (member_expression property: (property_identifier) @component))
+            """)
         static let python = Grammar(tree_sitter_python(), family: .python)
 
         /// Captures: a definition by its role (`type`, `function`, `typealias`), `import`,
-        /// `call` (the called name: `foo` in `foo()` and `x.foo()`).
+        /// `call` and `member` (the called name: `foo` in `foo()` and in `x.foo()`), `component`
+        /// (a JSX element's name).
         static let queries: [Family: String] = [
             .swift: """
                 (class_declaration) @type
@@ -159,7 +192,7 @@ enum TreeSitterParser {
                 (typealias_declaration) @typealias
                 (import_declaration (identifier) @import)
                 (call_expression . (simple_identifier) @call)
-                (call_expression . (navigation_expression suffix: (navigation_suffix suffix: (simple_identifier) @call)))
+                (call_expression . (navigation_expression suffix: (navigation_suffix suffix: (simple_identifier) @member)))
                 """,
             .go: """
                 (function_declaration) @function
@@ -168,13 +201,15 @@ enum TreeSitterParser {
                 (type_alias) @typealias
                 (import_spec path: (_) @import)
                 (call_expression function: (identifier) @call)
-                (call_expression function: (selector_expression field: (field_identifier) @call))
+                (call_expression function: (selector_expression field: (field_identifier) @member))
                 """,
             .typescript: """
                 (function_declaration) @function
                 (generator_function_declaration) @function
                 (method_definition) @function
                 (variable_declarator value: [(arrow_function) (function_expression)]) @function
+                (assignment_expression left: (member_expression) right: [(arrow_function) (function_expression)]) @function
+                (public_field_definition value: [(arrow_function) (function_expression)]) @function
                 (class_declaration) @type
                 (abstract_class_declaration) @type
                 (interface_declaration) @type
@@ -184,7 +219,7 @@ enum TreeSitterParser {
                 (export_statement source: (string (string_fragment) @import))
                 (call_expression function: [(identifier) (import)] @require arguments: (arguments . (string (string_fragment) @import.dynamic)))
                 (call_expression function: (identifier) @call)
-                (call_expression function: (member_expression property: (property_identifier) @call))
+                (call_expression function: (member_expression property: (property_identifier) @member))
                 (new_expression constructor: (identifier) @call)
                 """,
             .python: """
@@ -195,7 +230,7 @@ enum TreeSitterParser {
                 (import_from_statement module_name: (_) @import)
                 (future_import_statement) @import.future
                 (call function: (identifier) @call)
-                (call function: (attribute attribute: (identifier) @call))
+                (call function: (attribute attribute: (identifier) @member))
                 """,
         ]
     }
@@ -361,6 +396,12 @@ enum TreeSitterParser {
         // MARK: TypeScript and JavaScript
 
         private func typescript(_ node: Node, role: String) -> Definition? {
+            // CommonJS: `exports.getUser = async (req, res) => …`, `module.exports.getUser = function …`.
+            if node.nodeType == "assignment_expression" {
+                guard let left = node.child(byFieldName: "left"), let object = left.child(byFieldName: "object").map(text),
+                      ["exports", "module.exports"].contains(object), let property = left.child(byFieldName: "property") else { return nil }
+                return Definition(name: text(property), kind: "function", anchor: property, body: node.child(byFieldName: "right")?.child(byFieldName: "body"))
+            }
             guard let nameNode = node.child(byFieldName: "name") else { return nil }
             let name = text(nameNode)
             switch node.nodeType {
@@ -368,8 +409,8 @@ enum TreeSitterParser {
                 return Definition(name: name, kind: "function", anchor: nameNode, body: node.child(byFieldName: "body"))
             case "method_definition":
                 return Definition(name: name, kind: "method", anchor: nameNode, body: node.child(byFieldName: "body"))
-            case "variable_declarator":
-                guard nameNode.nodeType == "identifier" else { return nil }
+            case "variable_declarator", "public_field_definition":
+                guard ["identifier", "property_identifier", "private_property_identifier"].contains(nameNode.nodeType ?? "") else { return nil }
                 return Definition(name: name, kind: "function", anchor: nameNode, body: node.child(byFieldName: "value")?.child(byFieldName: "body"))
             case "class_declaration", "abstract_class_declaration":
                 var inherits: [String] = []

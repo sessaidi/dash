@@ -26,8 +26,9 @@ struct FeatureFlagExtractor: CodeExtractor {
     static let sdkCall = SourceScan.regex(#"(?<![\w$])(\w*Variation(?:Detail)?|variation(?:Detail)?|(?:get)?(?:Boolean|String|Integer|Int|Float|Number|Object)Value(?:Details)?|get_(?:boolean|string|integer|float|object)_value(?:_details)?|isEnabled|IsEnabled|is_enabled|getVariant|GetVariant|get_variant|getTreatment|GetTreatment|get_treatment|checkGate|CheckGate|check_gate|getFeatureGate|isOn|IsOn|is_on|getFeatureValue|get_feature_value)\s*\("#)
     static let wrapperCall = SourceScan.regex(#"(?<![\w$])([A-Za-z_]\w*(?:[Ff]lag|[Ff]eature|[Tt]oggle)\w*)\s*\("#)
     static let flagConstant = SourceScan.regex(#"[(,]\s*((?:[A-Za-z_]\w*\.)?(?:Flag|FF|kFlag|kFeature|FeatureFlag)[A-Z_]\w*|(?:[A-Za-z_]\w*\.)?[a-zA-Z]\w*(?:Flag|FeatureFlag|Toggle))\s*(?=[,)])"#)
-    /// Wrapper names that write, declare or parse rather than check.
-    static let notChecks = #"^(?i)(set|add|register|define|create|update|delete|remove|new|parse|with|override|mock|fake|stub|reset|clear|list|all)"#
+    /// Wrapper names that write, declare or parse rather than check (cobra's `MarkFlagRequired` and
+    /// viper's `BindPFlag` are about command-line flags).
+    static let notChecks = #"^(?i)(set|add|register|define|create|update|delete|remove|new|parse|with|override|mark|bind|mock|fake|stub|reset|clear|list|all)"#
 
     func extract(_ file: ExtractionInput) -> Extraction {
         file.language == "json" ? Self.definitions(file) : Self.checks(file)
@@ -50,6 +51,8 @@ struct FeatureFlagExtractor: CodeExtractor {
         for match in file.matches(sdkCall) {
             let open = match.range.location + match.range.length - 1
             guard !skipped(match.range.location), let arguments = file.arguments(at: open) else { continue }
+            // A flag's value is asked with a default; `attribute.StringValue("http")` only makes a value.
+            if arguments.ranges.count < 2, file.text(match.range(at: 1)).lowercased().contains("value") { continue }
             if let flag = arguments.ranges.lazy.compactMap({ key(file.text($0)) }).first { found.append((flag, file.line(at: match.range.location))) }
         }
         for match in file.matches(wrapperCall) {

@@ -99,7 +99,10 @@ enum YAMLTree {
             if Self.split(content) != nil { return map(indent: indent) }
             let line = first + index
             index += 1
-            return YAMLNode(value: .scalar(Self.scalar(content)), line: line)
+            // A template ("{{ .Values.x }}") isn't a flow mapping.
+            if content.hasPrefix("{{") { return YAMLNode(value: .scalar(content), line: line) }
+            // A list item's block scalar or flow collection, under its dash.
+            return value(content, indent: minIndent - 1, line: line)
         }
 
         private mutating func list(indent: Int) -> YAMLNode {
@@ -107,7 +110,11 @@ enum YAMLTree {
             var items: [YAMLNode] = []
             while true {
                 skipBlank()
-                guard index < lines.count, Self.indent(lines[index]) == indent else { break }
+                guard index < lines.count else { break }
+                let current = Self.indent(lines[index])
+                // Deeper lines nothing claimed: the rest of a multi-line scalar.
+                if current > indent { index += 1; continue }
+                guard current == indent else { break }
                 let content = Self.content(lines[index], indent: indent)
                 guard Self.isItem(content) else { break }
                 if content == "-" {
@@ -149,7 +156,7 @@ enum YAMLTree {
             return YAMLNode(value: .map(entries), line: line)
         }
 
-        /// What follows a key: a nested block, a block scalar, a flow list or a scalar.
+        /// What follows a key or a dash: a nested block, a block scalar, a flow list or a scalar.
         private mutating func value(_ rest: String, indent: Int, line: Int) -> YAMLNode {
             let rest = Self.withoutProperties(rest)
             if rest.isEmpty {
@@ -166,8 +173,11 @@ enum YAMLTree {
             }
             if rest.hasPrefix("[") {
                 var text = rest
-                while !Self.balanced(text), index < lines.count, Self.indent(lines[index]) > indent {
-                    text += " " + Self.content(lines[index], indent: Self.indent(lines[index]))
+                var open = Self.unclosed(rest)
+                while open > 0, index < lines.count, Self.indent(lines[index]) > indent {
+                    let more = Self.content(lines[index], indent: Self.indent(lines[index]))
+                    text += " " + more
+                    open += Self.unclosed(more)
                     index += 1
                 }
                 let inner = text.dropFirst().prefix { $0 != "]" }
@@ -275,8 +285,9 @@ enum YAMLTree {
             return String(text)
         }
 
-        static func balanced(_ text: String) -> Bool {
-            text.filter { $0 == "[" }.count <= text.filter { $0 == "]" }.count
+        /// Opening minus closing brackets.
+        static func unclosed(_ text: String) -> Int {
+            text.reduce(0) { $1 == "[" ? $0 + 1 : $1 == "]" ? $0 - 1 : $0 }
         }
     }
 }

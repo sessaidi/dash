@@ -141,7 +141,7 @@ struct ConfigKeyExtractor: CodeExtractor {
         let text = file.text
         switch file.language {
         case "go":
-            if text.contains("spf13/viper") { patterns.append((#"\.(?:Get\w*|IsSet|UnmarshalKey|Sub)\(\s*([^,()]+?)\s*[,)]"#, 1)) }
+            if text.contains("spf13/viper") { patterns.append((#"\.(?:Get(?!env)\w*|IsSet|UnmarshalKey|Sub)\(\s*([^,()]+?)\s*[,)]"#, 1)) }
             if text.contains("knadh/koanf") { patterns.append((#"\.(?:String|Int|Int64|Bool|Float64|Duration|Strings|StringMap|Get|Exists|Unmarshal|MustString|MustInt|MustBool)\(\s*([^,()]+?)\s*[,)]"#, 1)) }
         case "typescript", "javascript":
             if text.range(of: #"(?:from\s+|require\()\s*["'](?:config|nconf)["']"#, options: .regularExpression) != nil {
@@ -160,6 +160,8 @@ struct ConfigKeyExtractor: CodeExtractor {
         var found: [(String, Int)] = []
         for (pattern, groups) in patterns {
             for match in SourceScan.regex(pattern).matches(in: text, range: NSRange(location: 0, length: file.string.length)) {
+                // A command-line flag's value (`cmd.Flags().GetString("port")`) isn't a config key.
+                if file.language == "go", file.receiver(before: match.range.location).lowercased().contains("flag") { continue }
                 let line = file.line(at: match.range.location)
                 let parts: [String?] = switch groups {
                 case 0: [file.text(match.range(at: 1))]

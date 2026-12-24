@@ -380,7 +380,7 @@ struct KnowledgeSettings: View {
                     Spacer()
                     Button("Understand More") { Task { await knowledge.learn(budget: knowledge.understandBudget) } }
                         .disabled(knowledge.isWorking)
-                    Button("Index Now") { Task { await knowledge.refresh() } }.disabled(knowledge.isWorking)
+                    Button("Index Now") { Task(priority: .utility) { await knowledge.refresh() } }.disabled(knowledge.isWorking)
                 }
             }
         }

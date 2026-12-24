@@ -16,7 +16,7 @@ extension KnowledgeStore {
             """
         }
         let columns: [(table: String, columns: [String])] = [
-            ("nodes", ["id", "repo", "url"]), ("edges", ["src", "dst", "source"]), ("refs", ["file", "repo", "src"]),
+            ("nodes", ["id", "repo", "url"]), ("edges", ["src", "dst", "source"]), ("refs", ["file", "repo", "src", "names"]),
             ("repo_keys", ["repo"]), ("file_stamps", ["repo"]), ("vectors", ["id", "repo"]), ("meta", ["key"]),
         ]
         try transaction {
