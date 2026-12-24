@@ -161,4 +161,14 @@ struct NotesDatabaseStoreTests {
         // The store changed because of this save: the editor isn't reloaded from it.
         #expect(!buffer.diskChanged(saved) && buffer.text == text)
     }
+
+    // MARK: Folders
+
+    @Test func aFolderPathIsTrimmedPartByPart() throws {
+        let (store, db) = try make()
+        let first = try store.create(title: "One", folder: "Meetings / 2026")
+        let second = try store.create(title: "Two", folder: " Meetings/2026 ")
+        #expect(first.folder == "Meetings/2026" && second.folder == "Meetings/2026")
+        #expect(try db.children(of: nil).map(\.title) == ["Meetings"])
+    }
 }
