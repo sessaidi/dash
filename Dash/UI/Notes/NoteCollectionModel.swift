@@ -26,8 +26,9 @@ final class NoteCollectionModel {
         reload()
     }
 
-    /// Re-reads the notes (after an edit, or when the vault changed).
+    /// Re-reads the notes and the saved views (after an edit, a change elsewhere, or a restore).
     func reload() {
+        file = store.collectionFile(collection)
         rows = store.rows(in: collection)
         revision += 1
     }

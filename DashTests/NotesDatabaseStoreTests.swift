@@ -198,4 +198,15 @@ struct NotesDatabaseStoreTests {
         try store.delete(try #require(store.note(id: report.id)))
         #expect(try store.create(title: "New", folder: "Reports").folder == "Reports")
     }
+
+    @Test func aCollectionReadsItsViewsAgainWhenReloaded() throws {
+        let (store, db) = try make()
+        try store.create(title: "Plan")
+        let model = NoteCollectionModel(store: store, collection: .all)
+        model.viewType = .board
+        // As a restore from Settings leaves it: the views from before.
+        try db.setView(String(decoding: try NotesStore.viewEncoder.encode(NoteCollectionFile(collection: .all)), as: UTF8.self), for: "all-notes")
+        model.reload()
+        #expect(model.viewType == .table)
+    }
 }
