@@ -115,4 +115,18 @@ struct NotesStorageTests {
         notes.start(host: host)
         #expect(notes.store.database != nil && notes.importError == nil && notes.store.notes.count == 9)
     }
+
+    @Test func notesExtensionsWriteHaveADashAddress() throws {
+        let notes = notes()
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "notes-address-\(UUID())")!),
+                                     extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
+        notes.start(host: host)
+        let url = try host.createNote(title: "Weekly report", markdown: "# Report\n", folder: "Reports")
+        let note = try #require(notes.store.note(titled: "Weekly report"))
+        #expect(url == NotesStore.url(of: note.id, title: "Weekly report") && url.scheme == "dash")
+        #expect(url.lastPathComponent == "Weekly report.md")
+        // Made again: the same note, rewritten.
+        #expect(try host.createNote(title: "Weekly report", markdown: "# Report, again\n", folder: "Reports") == url)
+        #expect(notes.store.read(note) == "# Report, again\n")
+    }
 }
