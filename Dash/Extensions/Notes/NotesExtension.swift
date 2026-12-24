@@ -19,7 +19,8 @@ final class NotesExtension: DashExtension {
 
     let store: NotesStore
     let databases: [DatabaseSpec] = [
-        .owned("notes", migrations: NotesDatabase.migrations, summary: "Your notes, their versions and what's recently deleted."),
+        // A copy a day for a week, plus the one right after the import and those Dash makes itself.
+        .owned("notes", migrations: NotesDatabase.migrations, summary: "Your notes, their versions and what's recently deleted.").keeping(copies: 10),
     ]
     /// The notes database, once Dash opened it at start.
     private(set) var database: NotesDatabase?
@@ -29,6 +30,9 @@ final class NotesExtension: DashExtension {
     /// Why the notes folder couldn't be brought into the database: notes stay in the folder, and
     /// it's tried again at the next start.
     private(set) var importError: String?
+    /// The copy made at start (after the import, or the day's), for tests to wait on.
+    @ObservationIgnored private(set) var copying: Task<Void, Never>?
+    @ObservationIgnored private var copyLoop: Task<Void, Never>?
     /// The note open in the Notes view (so Dashii knows what "this note" is), and whether it's
     /// being edited. An id: two notes in different folders can share a title.
     var openNote: NoteID?
@@ -101,6 +105,41 @@ final class NotesExtension: DashExtension {
         return report
     }
 
+    /// A copy of the notes database when the last one is more than a day old (or there's none).
+    func copyIfDue(now: Date = .now) async {
+        guard store.database != nil, let copies = host as? any DatabaseCopying else { return }
+        if let last = await copies.lastDatabaseCopy("notes", of: id), now.timeIntervalSince(last) < 86_400 { return }
+        await copy(reason: "daily", with: copies)
+    }
+
+    private func copy(reason: String, with copies: any DatabaseCopying) async {
+        do {
+            try await copies.copyDatabase("notes", of: id, reason: reason)
+        } catch {
+            DashLog.error("The notes database couldn't be copied: \(error.localizedDescription)", category: "notes")
+        }
+    }
+
+    /// Right after an import, a copy of what it made; then one a day while Dash runs.
+    private func startCopies(afterImport: Bool) {
+        copying?.cancel()
+        copyLoop?.cancel()
+        copying = Task { [weak self] in
+            guard let self else { return }
+            if afterImport, let copies = host as? any DatabaseCopying {
+                await copy(reason: "imported", with: copies)
+            } else {
+                await copyIfDue()
+            }
+        }
+        copyLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                await self?.copyIfDue()
+            }
+        }
+    }
+
     /// What Notes says above its notes when they aren't in their database as they should be.
     var notice: String? {
         if let databaseError {
@@ -118,9 +157,11 @@ final class NotesExtension: DashExtension {
     private func importFolderIfNeeded(into database: NotesDatabase) {
         importError = nil
         let hasNotes = (try? database.allRecords().isEmpty == false) ?? false
+        var imported = false
         if !defaults.bool(forKey: "notes.imported"), !hasNotes {
             do {
                 try NotesVaultImporter(vault: store.vault, database: database).run()
+                imported = true
             } catch NotesVaultImporter.Failure.noVault {
                 // Nothing to bring: notes start in the database.
             } catch {
@@ -133,6 +174,13 @@ final class NotesExtension: DashExtension {
         defaults.set(true, forKey: "notes.imported")
         store.use(.database(database))
         store.purgeDeleted()
+        startCopies(afterImport: imported)
+    }
+
+    func stop() {
+        copying?.cancel()
+        copyLoop?.cancel()
+        copyLoop = nil
     }
 
     func setVault(_ url: URL) {

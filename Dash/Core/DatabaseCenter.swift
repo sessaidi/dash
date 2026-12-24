@@ -163,11 +163,11 @@ final class DatabaseCenter {
         return all.reduce(0) { $0 + ((try? ($1 as? URL)?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
-    func backUp(_ spec: DatabaseSpec, of owner: any DashExtension) async throws {
+    func backUp(_ spec: DatabaseSpec, of owner: any DashExtension, reason: String = "manual") async throws {
         guard let files else { return }
         try save(spec, of: owner)
         let id = owner.id
-        try await Task.detached { _ = try files.backUp(spec, of: id) }.value
+        try await Task.detached { _ = try files.backUp(spec, of: id, reason: reason) }.value
         revision += 1
     }
 
@@ -215,5 +215,26 @@ final class DatabaseCenter {
     private func save(_ spec: DatabaseSpec, of owner: any DashExtension) throws {
         guard let context = open[Self.key(spec.name, owner)]?.container?.mainContext, context.hasChanges else { return }
         try context.save()
+    }
+}
+
+/// Copies of a database its extension asks for, beside the ones Dash makes on its own (before its
+/// tables change, before a restore): Notes makes one right after its import, then one a day.
+protocol DatabaseCopying: Sendable {
+    /// Copies the database `name` of the extension `owner` (its id).
+    func copyDatabase(_ name: String, of owner: String, reason: String) async throws
+    /// When the newest copy was made; nil when there's none.
+    func lastDatabaseCopy(_ name: String, of owner: String) async -> Date?
+}
+
+extension ExtensionHost: DatabaseCopying {
+    func copyDatabase(_ name: String, of owner: String, reason: String) async throws {
+        guard let item = extensions.first(where: { $0.id == owner }), let spec = item.databases.first(where: { $0.name == name }) else { return }
+        try await databases.backUp(spec, of: item, reason: reason)
+    }
+
+    func lastDatabaseCopy(_ name: String, of owner: String) async -> Date? {
+        guard let item = extensions.first(where: { $0.id == owner }) else { return nil }
+        return databases.status(of: item, counting: false).first { $0.spec.name == name }?.backups.map(\.date).max()
     }
 }

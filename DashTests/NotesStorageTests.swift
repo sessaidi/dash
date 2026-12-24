@@ -143,4 +143,30 @@ struct NotesStorageTests {
         notes.start(host: host)
         #expect(try database.record(old.id) == nil && database.record(recent.id) != nil)
     }
+
+    // MARK: Copies
+
+    @Test func aCopyIsMadeRightAfterTheImportThenOnceADay() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-copies-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let notes = notes(vault: vault)
+        let host = try TestHost([notes])
+        host.databaseFolder = folder
+        notes.start(host: host)
+        await notes.copying?.value
+        let spec = try #require(notes.databases.first)
+        let copies = { DatabaseFiles(root: folder).backups(spec, of: notes.id) }
+        #expect(copies().count == 1 && copies().first?.url.lastPathComponent.contains("imported") == true)
+
+        // Started again the same day: no new copy.
+        notes.stop()
+        notes.start(host: host)
+        await notes.copying?.value
+        #expect(copies().count == 1)
+        // A day later: one more.
+        await notes.copyIfDue(now: .now.addingTimeInterval(25 * 3600))
+        #expect(copies().count == 2 && copies().contains { $0.url.lastPathComponent.contains("daily") })
+        #expect(spec.copies >= 7)
+    }
 }
