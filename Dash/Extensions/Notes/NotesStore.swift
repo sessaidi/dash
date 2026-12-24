@@ -53,6 +53,8 @@ final class NotesStore {
         case database(NotesDatabase)
         /// The notes database couldn't be opened: no notes, nothing written, the reason said.
         case unavailable(String)
+        /// Notes hasn't started (or is off): nothing read or written until it picks one of the above.
+        case notStarted
     }
 
     private(set) var backing = Backing.files
@@ -78,8 +80,9 @@ final class NotesStore {
     @ObservationIgnored private var records: [NoteID: NoteRecord] = [:]
     @ObservationIgnored private var markdown: [NoteID: (version: Int, text: String)] = [:]
 
-    init(vault: URL) {
+    init(vault: URL, backing: Backing = .files) {
         self.vault = vault
+        self.backing = backing
         memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.forgetTexts() }
     }
 
@@ -97,6 +100,11 @@ final class NotesStore {
         markdown = [:]
         forgetTexts()
         reload()
+    }
+
+    /// The notes are the vault's files.
+    var isFiles: Bool {
+        if case .files = backing { true } else { false }
     }
 
     var database: NotesDatabase? {
@@ -173,7 +181,7 @@ final class NotesStore {
         switch backing {
         case .files: reloadFiles()
         case .database(let database): reloadDatabase(database)
-        case .unavailable:
+        case .unavailable, .notStarted:
             notes = []
             order = [:]
             byID = [:]
@@ -385,6 +393,7 @@ final class NotesStore {
 
     /// Sorts a folder alphabetically again (forgets its hand-arranged order).
     func resetOrder(of folder: String) {
+        guard (try? writableDatabase()) != nil || isFiles else { return }
         if let database = try? writableDatabase() {
             // nil is the top level: `try?` would read it as "no such folder".
             let parent: NoteID?
@@ -413,6 +422,7 @@ final class NotesStore {
         case .files: nil
         case .database(let database): database
         case .unavailable(let reason): throw ToolErrorMessage(reason)
+        case .notStarted: throw ToolErrorMessage("Notes hasn't started yet, or is turned off.")
         }
     }
 
@@ -441,7 +451,7 @@ final class NotesStore {
             let text = record.frontMatter + record.body
             markdown[note.id] = (record.version, text)
             return text
-        case .unavailable: return ""
+        case .unavailable, .notStarted: return ""
         }
         guard let stamp = FileStamp(note.url) else { return "" }
         if let cached = texts[note.url], cached.stamp == stamp { return cached.text }

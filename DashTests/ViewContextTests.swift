@@ -18,6 +18,7 @@ struct ViewContextTests {
     @Test func summaryNamesTheOpenNote() throws {
         let host = try host()
         let notes = try #require(host.ext(NotesExtension.self))
+        notes.start(host: host)
         let parent = try notes.store.create(title: "Guides \(UUID().uuidString.prefix(4))")
         let child = try notes.store.createChild(of: parent, title: "gcloud")
         defer { try? notes.store.delete(parent) }
@@ -38,6 +39,7 @@ struct ViewContextTests {
     @Test func showOpensNotesAndPages() async throws {
         let host = try host()
         let notes = try #require(host.ext(NotesExtension.self))
+        notes.start(host: host)
         let note = try notes.store.create(title: "Shown \(UUID().uuidString.prefix(4))")
         defer { try? notes.store.delete(note) }
         _ = try await tool("view_show", host).run(["note": .string(note.title)])

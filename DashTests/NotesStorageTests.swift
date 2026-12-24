@@ -230,4 +230,28 @@ struct NotesStorageTests {
         #expect(copies().count == 2 && copies().contains { $0.url.lastPathComponent.contains("daily") })
         #expect(spec.copies >= 7)
     }
+
+    // MARK: Before it starts, and while it's off
+
+    @Test func beforeItStartsNotesNeitherReadsNorWrites() throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let before = try NotesVaultImporterTests.snapshot(vault)
+        let notes = notes(vault: vault)
+        notes.store.reload()
+        #expect(notes.store.notes.isEmpty)
+        #expect(throws: (any Error).self) { try notes.store.create(title: "Too early") }
+        #expect(try NotesVaultImporterTests.snapshot(vault) == before)
+    }
+
+    @Test func notesTurnedOffWriteNothingForOthers() throws {
+        let notes = notes()
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "notes-off-\(UUID())")!),
+                                     extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
+        notes.start(host: host)
+        host.setEnabled(notes, false)
+        #expect(throws: (any Error).self) { try host.createNote(title: "Report", markdown: "x", folder: nil) }
+        #expect(throws: (any Error).self) { try host.createNewNote(title: "Report", markdown: "x", folder: nil) }
+        #expect(notes.store.note(titled: "Report") == nil)
+    }
 }

@@ -52,7 +52,8 @@ final class NotesExtension: DashExtension {
     init(defaults: UserDefaults = DashDefaults.shared, vault: URL? = nil) {
         self.defaults = defaults
         let saved = defaults.string(forKey: "notes.vault").map { URL(fileURLWithPath: $0, isDirectory: true) }
-        store = NotesStore(vault: vault ?? saved ?? NotesStore.defaultVault)
+        // Nothing is read or written until `start` picks where the notes are.
+        store = NotesStore(vault: vault ?? saved ?? NotesStore.defaultVault, backing: .notStarted)
         selectedCollection = defaults.string(forKey: "notes.collection") ?? NoteCollection.all.id
     }
 
@@ -208,10 +209,12 @@ final class NotesExtension: DashExtension {
         importFolderIfNeeded(into: database)
     }
 
+    /// Turned off, or about to start again after a restore: nothing read or written meanwhile.
     func stop() {
         copying?.cancel()
         copyLoop?.cancel()
         copyLoop = nil
+        store.use(.notStarted)
     }
 
     func setVault(_ url: URL) {

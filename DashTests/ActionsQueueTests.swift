@@ -122,6 +122,7 @@ struct ActionsQueueTests {
         let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "actions-\(UUID())")!),
                                      extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
         host.ext(BasicsExtension.self)?.start(host: host)
+        notes.start(host: host)
         let mine = try notes.store.create(title: "Plan", markdown: "My plan\n")
         let record = try await host.propose("dash.note.create", ["title": "Plan", "markdown": "Overwritten?"], by: .flow("Digest"))
         #expect(record.status == .done && record.result?["note"] == "Plan 2")

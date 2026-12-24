@@ -46,7 +46,7 @@ struct RootView: View {
         ZStack(alignment: .trailing) {
             ZStack(alignment: .leading) {
             Group {
-                if host.mainView == "notes", let notes = host.ext(NotesExtension.self) {
+                if host.mainView == "notes", let notes = host.ext(NotesExtension.self), host.isEnabled(notes) {
                     NotesView(notes: notes)
                         .navigationTitle("Notes")
                 } else if host.mainView == "knowledge", let knowledge = host.ext(KnowledgeExtension.self) {
@@ -173,7 +173,7 @@ private struct Sidebar: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if let notes = host.ext(NotesExtension.self) {
+                    if let notes = host.ext(NotesExtension.self), host.isEnabled(notes) {
                         Button { host.mainView = "notes" } label: {
                             row("Notes", icon: "note.text", key: "notes", tinted: true, selected: host.mainView == "notes")
                         }

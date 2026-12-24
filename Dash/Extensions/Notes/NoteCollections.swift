@@ -365,6 +365,7 @@ extension NotesStore {
     /// The collection's saved views and definitions, or a fresh file when there's none yet. A file
     /// under the old slug name counts only when it was saved for this very folder.
     func collectionFile(_ collection: NoteCollection) -> NoteCollectionFile {
+        if !isFiles, database == nil { return NoteCollectionFile(collection: collection) }
         if let database {
             guard let key = viewKey(collection, in: database), let json = try? database.view(key),
                   var file = try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)) else { return NoteCollectionFile(collection: collection) }
@@ -387,6 +388,7 @@ extension NotesStore {
 
     func save(_ file: NoteCollectionFile, for collection: NoteCollection) throws {
         if case .unavailable(let reason) = backing { throw ToolErrorMessage(reason) }
+        if case .notStarted = backing { throw ToolErrorMessage("Notes hasn't started yet, or is turned off.") }
         if let database {
             guard let key = viewKey(collection, in: database) else { throw NotesDatabase.Failure.notFound }
             try database.setView(String(decoding: try Self.viewEncoder.encode(file), as: UTF8.self), for: key)
