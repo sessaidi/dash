@@ -53,6 +53,8 @@ struct NotesStorageTests {
         #expect(notes.databaseError?.contains("damaged") == true)
         // No empty notes, no import from the folder, nothing written anywhere.
         #expect(notes.store.notes.isEmpty)
+        #expect(notes.notice?.hasPrefix("Notes couldn't open their database:") == true)
+        #expect(notes.notice?.contains("Settings") == true)
         #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
         #expect(try NotesVaultImporterTests.snapshot(vault) == before)
     }
@@ -67,7 +69,7 @@ struct NotesStorageTests {
         let notes = notes(vault: vault, defaults: defaults)
         let host = try TestHost([notes])
         notes.start(host: host)
-        #expect(notes.store.database != nil && notes.importError == nil)
+        #expect(notes.store.database != nil && notes.importError == nil && notes.notice == nil)
         #expect(notes.store.notes.count == 9)
         #expect(notes.store.tree.map(\.title) == ["Roadmap", "Meetings", "Inbox", "Guides"])
         #expect(try NotesVaultImporterTests.snapshot(vault) == before)
@@ -104,6 +106,7 @@ struct NotesStorageTests {
         notes.start(host: host)
         #expect(notes.store.database == nil && notes.store.notes.count == 10)
         #expect(notes.importError?.contains("Binary.md") == true)
+        #expect(notes.notice?.contains("still in their folder") == true && notes.notice?.contains("Binary.md") == true)
         #expect(try notes.database?.allRecords().isEmpty == true)
 
         // Fixed by the next start: imported then.

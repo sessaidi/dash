@@ -77,6 +77,17 @@ final class NotesExtension: DashExtension {
         }
     }
 
+    /// What Notes says above its notes when they aren't in their database as they should be.
+    var notice: String? {
+        if let databaseError {
+            return "Notes couldn't open their database: \(databaseError). Restore a copy in Settings › Notes › Database."
+        }
+        if let importError {
+            return "Your notes are still in their folder, because copying them into Dash's database didn't check out: \(importError). Dash tries again the next time it starts."
+        }
+        return nil
+    }
+
     /// The first time, the notes folder is copied into the database (the folder is only read).
     /// After that, or when the database already has notes, it's never read again: an emptied
     /// database stays empty. A copy that can't be verified leaves notes in the folder for now.
@@ -328,24 +339,16 @@ private struct NotesSettings: View {
     @State private var templates = false
 
     var body: some View {
-        SettingsPage("Notes", "Where notes are kept: plain Markdown files you can open anywhere.") {
-            SettingsGroup("Storage", footer: "Plain Markdown files, so a sync plugin (git) or any editor can use them. Link notes with [[Title]].") {
-                SettingsRow("Stored in", (notes.store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath) {
+        SettingsPage("Notes", "Where notes are kept, and how Dashii helps with them.") {
+            SettingsGroup("Storage", footer: inDatabase ? "Notes live in Dash's notes database, copied before every change to its tables. Link notes with [[Title]]."
+                          : "Plain Markdown files, so a sync plugin (git) or any editor can use them. Link notes with [[Title]].") {
+                if let notice = notes.notice {
+                    Text(notice).font(.callout).foregroundStyle(.orange)
+                }
+                SettingsRow("Stored in", inDatabase ? "Dash's notes database" : (notes.store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath) {
                     Text("\(notes.store.notes.count) notes").foregroundStyle(.secondary)
                 }
-                SettingsRow("Vault", "The folder Dash reads and writes notes in.") {
-                    HStack(spacing: 8) {
-                        Button("Show in Finder") { NSWorkspace.shared.open(notes.store.vault) }
-                        Button("Choose Folder…") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseDirectories = true
-                            panel.canChooseFiles = false
-                            panel.canCreateDirectories = true
-                            panel.prompt = "Use as Vault"
-                            if panel.runModal() == .OK, let url = panel.url { notes.setVault(url) }
-                        }
-                    }
-                }
+                if !inDatabase { vaultRow }
                 SettingsRow("Export as PDF", "Choose individual notes or export your entire vault.") {
                     Button("Export…") { exporting = true }.disabled(notes.store.notes.isEmpty)
                 }
@@ -367,6 +370,25 @@ private struct NotesSettings: View {
                 Button("Done") { templates = false }.keyboardShortcut(.defaultAction).padding()
             }
             .frame(width: 640, height: 580)
+        }
+    }
+
+    private var inDatabase: Bool { notes.store.database != nil }
+
+    /// The folder of Markdown files, while notes are still kept there.
+    private var vaultRow: some View {
+        SettingsRow("Vault", "The folder Dash reads and writes notes in.") {
+            HStack(spacing: 8) {
+                Button("Show in Finder") { NSWorkspace.shared.open(notes.store.vault) }
+                Button("Choose Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = false
+                    panel.canCreateDirectories = true
+                    panel.prompt = "Use as Vault"
+                    if panel.runModal() == .OK, let url = panel.url { notes.setVault(url) }
+                }
+            }
         }
     }
 }

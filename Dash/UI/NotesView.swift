@@ -42,6 +42,16 @@ struct NotesView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // Notes not in their database as they should be: said above them.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let notice = notes.notice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.12))
+            }
+        }
         .onAppear {
             store.reload()
             loadCollection()
@@ -133,7 +143,9 @@ struct NotesView: View {
             }
         }, moreMenu: {
             Button("Export All as PDF…", systemImage: "doc.richtext") { exportPDF(nil) }
-            Button("Show Vault in Finder", systemImage: "folder") { NSWorkspace.shared.open(store.vault) }
+            if store.database == nil {
+                Button("Show Vault in Finder", systemImage: "folder") { NSWorkspace.shared.open(store.vault) }
+            }
         })
     }
 
@@ -178,8 +190,12 @@ struct NotesView: View {
         }
         Button("Export as PDF…", systemImage: "doc.richtext") { open(note); exportPDF(note) }
         Divider()
-        Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([note.url]) }
-        Button("Move to Trash", systemImage: "trash", role: .destructive) { delete(note) }
+        if store.database == nil {
+            Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([note.url]) }
+            Button("Move to Trash", systemImage: "trash", role: .destructive) { delete(note) }
+        } else {
+            Button("Delete", systemImage: "trash", role: .destructive) { delete(note) }
+        }
     }
 
     // MARK: Editor
