@@ -120,20 +120,20 @@ struct NoteFrontMatter: Equatable {
     }
 
     /// The index of the line closing a front matter block that opens on the first line.
-    private static func closingLine(_ lines: [String]) -> Int? {
+    static func closingLine(_ lines: [String]) -> Int? {
         guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
         return lines.indices.dropFirst().first { lines[$0].trimmingCharacters(in: .whitespaces) == "---" }
     }
 
     /// The key a top-level `key: value` line sets; nil for comments, list items and indented lines.
-    private static func keyName(_ line: String) -> String? {
+    static func keyName(_ line: String) -> String? {
         guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("-"),
               !line.hasPrefix("#") else { return nil }
         let key = line[..<colon].trimmingCharacters(in: .whitespaces)
         return key.isEmpty ? nil : key
     }
 
-    private static func line(_ key: String, _ value: Value) -> String {
+    static func line(_ key: String, _ value: Value) -> String {
         switch value {
         case .text(let text): "\(key): \(quoted(text))"
         case .list(let values): "\(key): [\(values.map(quoted).joined(separator: ", "))]"
