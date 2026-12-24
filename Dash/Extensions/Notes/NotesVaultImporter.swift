@@ -6,7 +6,10 @@ import Foundation
 /// `NotesStore` that never saves, so what's imported is exactly what Notes showed. Everything
 /// goes in one transaction and is checked before it's committed (note count, folder paths,
 /// sibling order, bodies and properties after a Markdown round trip, views); any difference
-/// rolls it all back.
+/// rolls it all back. Run again, it brings only what changed in the folder since: an unchanged
+/// file is skipped, a changed one replaces its note unless the note was edited (or deleted) in
+/// Dash since, which is reported as a conflict and left alone; a new file becomes a new note
+/// right after the one before it in the folder.
 @MainActor
 struct NotesVaultImporter {
     let vault: URL
@@ -43,6 +46,15 @@ struct NotesVaultImporter {
         }
     }
 
+    /// What a run did so far, and what its verification looks at.
+    private struct Progress {
+        var report = Report()
+        /// Notes written by this run, by path: their text, folder and title are checked.
+        var written: [String: NoteID] = [:]
+        /// Collections whose views this run added.
+        var views: [NoteCollection] = []
+    }
+
     /// A note file of the vault and what it holds.
     private struct Source {
         let file: NoteFile
@@ -62,19 +74,24 @@ struct NotesVaultImporter {
         let sources = try store.notes.map(source)
         let bySourcePath = Dictionary(sources.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let manifest = try manifest(sources)
-        var report = Report()
-        try database.connection.transaction {
-            let hadNotes = try !database.allRecords().isEmpty
-            var ids: [String: NoteID] = [:]
-            try importLevel(store.tree, parent: nil, sources: bySourcePath, ids: &ids, report: &report)
-            report.views = try importViews(store)
+        if try database.meta("import.manifest") == manifest {
+            let conflicts = try database.meta("import.conflicts").map { $0.split(separator: "\n").map(String.init) } ?? []
+            return Report(skipped: sources.count, conflicts: conflicts, alreadyImported: true)
+        }
+        return try database.connection.transaction {
+            let first = try database.allRecords().isEmpty
+            var progress = Progress()
+            try importLevel(store.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
+            progress.report.views = try importViews(store, progress: &progress)
+            progress.report.conflicts.sort()
             try tamper?(database)
-            let problems = try verify(store: store, sources: sources, ids: ids, checkCount: !hadNotes)
+            let problems = try verify(store: store, sources: sources, progress: progress, first: first)
             guard problems.isEmpty else { throw Failure.verification(problems) }
             try database.setMeta("import.manifest", manifest)
+            try database.setMeta("import.conflicts", progress.report.conflicts.joined(separator: "\n"))
             try database.setMeta("import.date", ISO8601DateFormatter().string(from: .now))
+            return progress.report
         }
-        return report
     }
 
     // MARK: Reading the vault
@@ -105,61 +122,101 @@ struct NotesVaultImporter {
 
     // MARK: Writing the database
 
-    /// One level of the tree, in the order Notes shows it, then each row's own level.
-    private func importLevel(_ nodes: [NoteNode], parent: NoteID?, sources: [String: Source], ids: inout [String: NoteID],
-                             report: inout Report) throws {
-        for (index, node) in nodes.enumerated() {
-            let id: NoteID
+    /// One level of the tree, in the order Notes shows it, then each row's own level. `blocked`:
+    /// the level's parent couldn't be made, so nothing new can go under it.
+    private func importLevel(_ nodes: [NoteNode], parent: NoteID?, blocked: Bool, sources: [String: Source],
+                             progress: inout Progress) throws {
+        // This level's rows already in the database, in the folder's order: a new one goes after the last.
+        var placed: [NoteID] = []
+        func nextIndex() throws -> Int {
+            guard let last = placed.last, let record = try database.record(last) else { return 0 }
+            return record.position + 1
+        }
+        for node in nodes {
+            var id: NoteID?
             if let file = node.note, let source = sources[Self.path(of: file)] {
-                let parts = NoteMarkdownCodec.decode(source.text)
-                let record = try database.insert(title: file.title, in: parent, at: index, body: parts.body,
-                                                  extraFrontMatter: parts.extraFrontMatter, properties: parts.properties,
-                                                  created: file.created ?? file.modified, modified: file.modified, uniquing: false)
-                try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
-                report.imported += 1
-                if NoteMarkdownCodec.encode(parts) == source.text { report.byteExact += 1 }
-                id = record.id
-                ids[source.path] = id
-            } else {
-                id = try database.insert(.folder, title: node.title, in: parent, at: index, uniquing: false).id
-                report.folders += 1
+                if let known = try database.importSource(source.path), let nodeID = known.nodeID, let record = try database.record(nodeID) {
+                    id = nodeID
+                    if record.deleted == nil { placed.append(nodeID) }
+                    if known.sha256 == source.sha256 {
+                        progress.report.skipped += 1
+                    } else if record.deleted == nil, record.version == known.version {
+                        let updated = try database.replaceContent(nodeID, with: NoteMarkdownCodec.decode(source.text), modified: file.modified)
+                        try database.recordImportSource(path: source.path, sha256: source.sha256, node: nodeID, version: updated.version)
+                        progress.report.updated += 1
+                        progress.written[source.path] = nodeID
+                    } else {
+                        progress.report.conflicts.append(source.path)
+                    }
+                } else if blocked {
+                    progress.report.conflicts.append(source.path)
+                } else {
+                    do {
+                        let parts = NoteMarkdownCodec.decode(source.text)
+                        let record = try database.insert(title: file.title, in: parent, at: try nextIndex(), body: parts.body,
+                                                          extraFrontMatter: parts.extraFrontMatter, properties: parts.properties,
+                                                          created: file.created ?? file.modified, modified: file.modified, uniquing: false)
+                        try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
+                        progress.report.imported += 1
+                        if NoteMarkdownCodec.encode(parts) == source.text { progress.report.byteExact += 1 }
+                        progress.written[source.path] = record.id
+                        placed.append(record.id)
+                        id = record.id
+                    } catch NotesDatabase.Failure.titleTaken, NotesDatabase.Failure.notFound {
+                        progress.report.conflicts.append(source.path)
+                    }
+                }
+            } else if !blocked {
+                if let existing = try database.children(of: parent).first(where: {
+                    $0.kind == .folder && $0.title.caseInsensitiveCompare(node.title) == .orderedSame
+                }) {
+                    id = existing.id
+                } else {
+                    do {
+                        id = try database.insert(.folder, title: node.title, in: parent, at: try nextIndex(), uniquing: false).id
+                        progress.report.folders += 1
+                    } catch NotesDatabase.Failure.titleTaken, NotesDatabase.Failure.notFound {}
+                }
+                if let id { placed.append(id) }
             }
-            try importLevel(node.children ?? [], parent: id, sources: sources, ids: &ids, report: &report)
+            try importLevel(node.children ?? [], parent: id, blocked: id == nil, sources: sources, progress: &progress)
         }
     }
 
-    /// The collections' saved views (the ones that differ from a fresh collection's), under
-    /// "all-notes" or the id of their top-level folder or note.
-    private func importViews(_ store: NotesStore) throws -> Int {
-        var count = 0
+    /// The collections' saved views (the ones that differ from a fresh collection's) not in
+    /// the database yet, under "all-notes" or the id of their top-level folder or note.
+    private func importViews(_ store: NotesStore, progress: inout Progress) throws -> Int {
         for collection in store.collections {
             let file = store.collectionFile(collection)
-            guard file != NoteCollectionFile(collection: collection) else { continue }
-            let key: String
-            if collection.folder.isEmpty {
-                key = NotesDatabase.collectionID(nil)
-            } else {
-                guard let node = try database.children(of: nil).first(where: { $0.title == collection.folder }) else { continue }
-                key = NotesDatabase.collectionID(node.id)
-            }
+            guard file != NoteCollectionFile(collection: collection), let key = try viewKey(collection), try database.view(key) == nil else { continue }
             try database.setView(String(decoding: try NotesStore.viewEncoder.encode(file), as: UTF8.self), for: key)
-            count += 1
+            progress.views.append(collection)
         }
-        return count
+        return progress.views.count
+    }
+
+    private func viewKey(_ collection: NoteCollection) throws -> String? {
+        guard !collection.folder.isEmpty else { return NotesDatabase.collectionID(nil) }
+        return try database.children(of: nil).first { $0.title == collection.folder }.map { NotesDatabase.collectionID($0.id) }
     }
 
     // MARK: Verification
 
-    /// What differs between the vault and the database; empty when the import is faithful.
-    private func verify(store: NotesStore, sources: [Source], ids: [String: NoteID], checkCount: Bool) throws -> [String] {
+    /// What differs between the vault and the database; empty when the import is faithful. The
+    /// notes and views this run wrote are checked; a first import also checks the count and
+    /// every level's order (later, the order and folders are Dash's to change).
+    private func verify(store: NotesStore, sources: [Source], progress: Progress, first: Bool) throws -> [String] {
         var problems: [String] = []
-        if checkCount {
+        if first {
             let notes = try database.allRecords().filter { $0.kind == .note }.count
             if notes != sources.count { problems.append("\(sources.count) notes in the folder, \(notes) in the database") }
         }
         for source in sources.sorted(by: { $0.path < $1.path }) {
-            let known = try ids[source.path] ?? database.importSource(source.path)?.nodeID
-            guard let id = known, let record = try database.record(id), record.deleted == nil else {
+            guard let id = progress.written[source.path] else {
+                if first, !progress.report.conflicts.contains(source.path) { problems.append("\(source.path): missing") }
+                continue
+            }
+            guard let record = try database.record(id), record.deleted == nil else {
                 problems.append("\(source.path): missing")
                 continue
             }
@@ -172,13 +229,10 @@ struct NotesVaultImporter {
                 problems.append("\(source.path): text or properties differ")
             }
         }
-        problems += try verifyOrder(store.tree, parent: nil, path: "")
-        for collection in store.collections {
+        if first { problems += try verifyOrder(store.tree, parent: nil, path: "") }
+        for collection in progress.views {
             let file = store.collectionFile(collection)
-            guard file != NoteCollectionFile(collection: collection) else { continue }
-            let key = collection.folder.isEmpty ? NotesDatabase.collectionID(nil)
-                : try database.children(of: nil).first { $0.title == collection.folder }.map { NotesDatabase.collectionID($0.id) }
-            guard let key, let json = try database.view(key),
+            guard let key = try viewKey(collection), let json = try database.view(key),
                   (try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8))) == file else {
                 problems.append("the views of “\(collection.name)” differ")
                 continue

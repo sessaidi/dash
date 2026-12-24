@@ -148,4 +148,52 @@ struct NotesVaultImporterTests {
         #expect(try problems { db in try db.setView("{}", for: NotesDatabase.collectionID(try self.top(db, "Meetings").id)) }.problems
                 == ["the views of “Meetings” differ"])
     }
+
+    // MARK: Running again
+
+    @Test func runningTwiceOnTheSameFolderChangesNothing() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let db = try NotesDatabase(url: nil)
+        try NotesVaultImporter(vault: vault, database: db).run()
+        let before = try db.allRecords().sorted { $0.id.description < $1.id.description }
+        let again = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(again.alreadyImported && again.skipped == 9 && again.imported == 0 && again.updated == 0)
+        #expect(try db.allRecords().sorted { $0.id.description < $1.id.description } == before)
+    }
+
+    @Test func aChangedFolderBringsOnlyWhatChangedAndNeverOverwritesDashEdits() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let db = try NotesDatabase(url: nil)
+        try NotesVaultImporter(vault: vault, database: db).run()
+        let roadmap = try top(db, "Roadmap")
+        let q1 = try #require(try db.children(of: roadmap.id).first)
+        let meetings = try top(db, "Meetings")
+        let standup = try #require(try db.children(of: meetings.id).first { $0.title == "Standup" })
+        // In Dash: Q1 edited, Standup deleted, a note of its own, Inbox moved to the end.
+        try db.updateBody(q1.id, "Edited in Dash.\n")
+        try db.softDelete(standup.id)
+        try db.insert(title: "Made in Dash")
+        try db.move(try top(db, "Inbox").id, to: nil, at: 99)
+        // In the folder: Inbox and Q1 changed, a new note.
+        try "# Inbox\n\nNew line.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
+        try "Q1 changed in the folder.\n".write(to: vault.appending(path: "Roadmap/Q1.md"), atomically: true, encoding: .utf8)
+        try "---\nstatus: Idea\n---\nAn idea.\n".write(to: vault.appending(path: "Ideas.md"), atomically: true, encoding: .utf8)
+
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(report.imported == 1 && report.updated == 1 && report.skipped == 7 && report.conflicts == ["Roadmap/Q1.md"])
+        let inbox = try top(db, "Inbox")
+        #expect(try inbox.body == "# Inbox\n\nNew line.\n" && db.links(from: inbox.id).isEmpty)
+        #expect(try db.importSource("Inbox.md")?.version == inbox.version)
+        #expect(try db.record(q1.id)?.body == "Edited in Dash.\n")
+        #expect(try db.record(standup.id)?.deleted != nil)
+        let ideas = try top(db, "Ideas")
+        #expect(try db.properties(of: ideas.id) == [NoteProperty("status", .text("Idea"))])
+        // A new note goes right after the one before it in the folder; Dash's own order stays.
+        #expect(try db.children(of: nil).map(\.title) == ["Roadmap", "Meetings", "Guides", "Ideas", "Made in Dash", "Inbox"])
+        // And once more: nothing left to bring, the conflict still said.
+        let last = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(last.alreadyImported && last.conflicts == ["Roadmap/Q1.md"])
+    }
 }
