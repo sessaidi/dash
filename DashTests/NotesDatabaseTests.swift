@@ -181,4 +181,24 @@ struct NotesDatabaseTests {
         #expect(try db.properties(of: plan.id) == [NoteProperty("kind", .text("guide"))])
         #expect(throws: NotesDatabase.Failure.notFound) { try db.setProperty("status", .text("x"), of: NoteID()) }
     }
+
+    // MARK: Deleting
+
+    @Test func deletingANoteTakesItsSubNotesAndFreesItsTitle() throws {
+        let db = try database()
+        let a = try db.insert(title: "A")
+        let plan = try db.insert(title: "Plan", body: "See [[A]]")
+        let step = try db.insert(title: "Step", in: plan.id)
+        let c = try db.insert(title: "C")
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        try db.softDelete(plan.id, at: when)
+        #expect(try db.children(of: nil).map(\.id) == [a.id, c.id])
+        #expect(try db.children(of: nil).map(\.position) == [0, 1])
+        #expect(Set(try db.allRecords().map(\.id)) == [a.id, c.id])
+        #expect(try db.record(plan.id)?.deleted == when && (try db.record(step.id)?.deleted) == when)
+        #expect(try db.backlinks(to: "A").isEmpty)
+        #expect(try db.insert(title: "Plan").title == "Plan")
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.softDelete(plan.id) }
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.updateBody(step.id, "x") }
+    }
 }

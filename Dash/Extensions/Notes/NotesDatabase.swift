@@ -335,6 +335,19 @@ final class NotesDatabase {
         }
     }
 
+    /// Sends a note or folder, with everything under it, to Recently Deleted: hidden from the
+    /// tree, its title free again, its rows kept until purged.
+    func softDelete(_ id: NoteID, at date: Date = .now) throws {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            try connection.run("""
+                WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN subtree s ON n.parent_id = s.id)
+                UPDATE nodes SET deleted = ? WHERE id IN subtree AND deleted IS NULL
+                """, .text(id.description), .real(date.timeIntervalSince1970))
+            try renumber(try children(of: node.parentID).map(\.id))
+        }
+    }
+
     /// `title`, or "title 2", "title 3"… whichever no live sibling has (ignoring case).
     func uniqueTitle(_ title: String, in parent: NoteID?, excluding id: NoteID? = nil) throws -> String {
         var candidate = title
