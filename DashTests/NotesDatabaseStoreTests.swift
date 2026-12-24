@@ -50,4 +50,57 @@ struct NotesDatabaseStoreTests {
         #expect(store.note(id: plan.id) == nil && store.note(id: step.id) == nil)
         #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
     }
+
+    // MARK: Writing
+
+    @Test func writingKeepsPropertiesAndBodyInTheirPlaces() throws {
+        let (store, db) = try make()
+        let plan = try store.create(title: "Plan: Q1", markdown: "---\nstatus: Open\n---\nBody [[Risks]]\n", folder: "Projects/2026")
+        #expect(plan.title == "Plan- Q1" && plan.folder == "Projects/2026")
+        let projects = try #require(try db.children(of: nil).first)
+        #expect(projects.kind == .folder && projects.title == "Projects")
+        #expect(try db.children(of: projects.id).map(\.kind) == [.folder])
+        #expect(try db.properties(of: plan.id) == [NoteProperty("status", .text("Open"))])
+        #expect(try db.record(plan.id)?.body == "Body [[Risks]]\n" && db.links(from: plan.id) == ["Risks"])
+
+        try store.write("---\nstatus: Done\ntags: [a]\n---\nShipped.\n", to: plan)
+        #expect(try db.properties(of: plan.id) == [NoteProperty("status", .text("Done")), NoteProperty("tags", .list(["a"]))])
+        #expect(store.read(try #require(store.note(id: plan.id))) == "---\nstatus: Done\ntags: [a]\n---\nShipped.\n")
+        try store.setProperty("status", nil, on: try #require(store.note(id: plan.id)))
+        #expect(try db.properties(of: plan.id) == [NoteProperty("tags", .list(["a"]))])
+
+        #expect(try store.create(title: "Plan: Q1", folder: "Projects/2026").title == "Plan- Q1 2")
+        #expect(try store.create(title: "").title == "Untitled")
+        let copy = try store.duplicate(try #require(store.note(id: plan.id)))
+        let original = try #require(store.note(id: plan.id))
+        #expect(copy.title == "Plan- Q1 copy" && store.read(copy) == store.read(original))
+        let child = try store.createChild(of: copy, title: "Step")
+        #expect(try store.parent(of: child)?.id == copy.id && db.record(child.id)?.parentID == copy.id)
+        #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
+    }
+
+    @Test func renamesMovesAndDeletesChangeTheDatabase() throws {
+        let (store, db) = try make()
+        let plan = try store.create(title: "Plan")
+        let step = try store.createChild(of: plan, title: "Step")
+        try store.create(title: "Risks")
+        #expect(throws: ToolErrorMessage.self) { try store.rename(plan, to: "risks") }
+        let roadmap = try store.rename(plan, to: "Roadmap")
+        #expect(try roadmap.id == plan.id && db.record(plan.id)?.title == "Roadmap")
+        #expect(store.note(id: step.id)?.folder == "Roadmap")
+
+        let archived = try store.move(roadmap, toFolder: "Archive", at: 0)
+        #expect(archived.folder == "Archive" && store.note(id: step.id)?.folder == "Archive/Roadmap")
+        #expect(try db.children(of: nil).map(\.title) == ["Risks", "Archive"])
+
+        try store.create(title: "Zed")
+        try store.create(title: "Alpha")
+        store.resetOrder(of: "")
+        #expect(store.tree.map(\.title) == ["Alpha", "Risks", "Zed", "Archive"])
+
+        try store.delete(try #require(store.note(id: plan.id)))
+        #expect(store.note(id: plan.id) == nil && store.note(id: step.id) == nil)
+        #expect(try db.record(step.id)?.deleted != nil)
+        #expect(!FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)))
+    }
 }

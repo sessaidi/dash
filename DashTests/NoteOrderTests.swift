@@ -5,14 +5,12 @@ import Testing
 @MainActor
 @Suite("Note order")
 struct NoteOrderTests {
-    func store() -> NotesStore {
-        NotesStore(vault: FileManager.default.temporaryDirectory.appending(path: "dash-order-\(UUID())", directoryHint: .isDirectory))
-    }
+    func store(_ backing: NotesBacking) -> NotesStore { .forTests(backing, "order") }
 
     func titles(_ store: NotesStore) -> [String] { store.tree.map(\.title) }
 
-    @Test func reorderPersistsAcrossReloads() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func reorderPersistsAcrossReloads(_ backing: NotesBacking) throws {
+        let store = store(backing)
         let a = try store.create(title: "A")
         try store.create(title: "B")
         let c = try store.create(title: "C")
@@ -30,8 +28,8 @@ struct NoteOrderTests {
         #expect(titles(store) == ["0 first by name", "A", "B", "C"])
     }
 
-    @Test func dropInsideMakesASubPage() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func dropInsideMakesASubPage(_ backing: NotesBacking) throws {
+        let store = store(backing)
         let plan = try store.create(title: "Plan")
         let idea = try store.create(title: "Idea")
         try store.createChild(of: idea, title: "Detail")
@@ -49,8 +47,8 @@ struct NoteOrderTests {
         #expect(store.children(of: out).map(\.title) == ["Detail"])
     }
 
-    @Test func subPageOrderFollowsMovesAndRenames() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func subPageOrderFollowsMovesAndRenames(_ backing: NotesBacking) throws {
+        let store = store(backing)
         let parent = try store.create(title: "Parent")
         try store.createChild(of: parent, title: "One")
         let two = try store.createChild(of: parent, title: "Two")
@@ -63,8 +61,8 @@ struct NoteOrderTests {
         #expect(store.children(of: nested).map(\.title) == ["Two", "One"])
     }
 
-    @Test func refusesCyclesDepthAndClashes() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func refusesCyclesDepthAndClashes(_ backing: NotesBacking) throws {
+        let store = store(backing)
         let top = try store.create(title: "Top")
         let child = try store.createChild(of: top, title: "Child")
         #expect(throws: (any Error).self) { try store.move(top, .inside, child) }

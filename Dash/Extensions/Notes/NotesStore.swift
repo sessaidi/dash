@@ -304,7 +304,13 @@ final class NotesStore {
     /// Moves `note` (with its sub-pages) into `folder` ("" is the top level) at position `index`.
     @discardableResult
     func move(_ note: NoteFile, toFolder folder: String, at index: Int) throws -> NoteFile {
+        let database = try writableDatabase()
         if folder == note.folder {
+            if let database {
+                try database.move(note.id, to: try node(at: folder, in: database), at: index)
+                reload()
+                return self.note(id: note.id) ?? note
+            }
             arrange(note.title, in: folder, at: index)
             saveOrder()
             return note
@@ -314,6 +320,15 @@ final class NotesStore {
         let newDepth = folder.isEmpty ? 1 : folder.split(separator: "/").count + 1
         guard newDepth + subtreeHeight(note) - 1 <= Self.maxDepth else {
             throw ToolError("That would nest “\(note.title)” or its sub-pages more than \(Self.maxDepth) levels deep.")
+        }
+        if let database {
+            do {
+                try database.move(note.id, to: try node(at: folder, in: database), at: index)
+            } catch NotesDatabase.Failure.titleTaken {
+                throw ToolError("“\(folder.isEmpty ? "The top level" : folder)” already has a page named “\(note.title)”.")
+            }
+            reload()
+            return self.note(id: note.id) ?? note
         }
         let directory = folder.isEmpty ? vault : vault.appending(path: folder, directoryHint: .isDirectory)
         let destination = directory.appending(path: "\(note.title).md")
@@ -352,6 +367,17 @@ final class NotesStore {
 
     /// Sorts a folder alphabetically again (forgets its hand-arranged order).
     func resetOrder(of folder: String) {
+        if let database = try? writableDatabase() {
+            // nil is the top level: `try?` would read it as "no such folder".
+            let parent: NoteID?
+            do { parent = try node(at: folder, in: database, creating: false) } catch { return }
+            let rows = ((try? database.children(of: parent)) ?? []).sorted {
+                ($0.kind == .folder ? 1 : 0, $0.title.lowercased()) < ($1.kind == .folder ? 1 : 0, $1.title.lowercased())
+            }
+            for (index, row) in rows.enumerated() { try? database.move(row.id, to: parent, at: index) }
+            reload()
+            return
+        }
         order[folder] = nil
         saveOrder()
     }
@@ -360,6 +386,32 @@ final class NotesStore {
         let kept = order
         reload()
         if keepingOrder { order = kept }
+    }
+
+    /// The database to write to; nil while the notes are files. Throws why there's nothing to
+    /// write to when the database couldn't be opened.
+    private func writableDatabase() throws -> NotesDatabase? {
+        switch backing {
+        case .files: nil
+        case .database(let database): database
+        case .unavailable(let reason): throw ToolErrorMessage(reason)
+        }
+    }
+
+    /// The node a folder path names (nil: the top level); missing folders are made, as folders,
+    /// unless `creating` is off.
+    private func node(at folder: String, in database: NotesDatabase, creating: Bool = true) throws -> NoteID? {
+        var parent: NoteID?
+        for part in folder.split(separator: "/").map(String.init) {
+            if let child = try database.children(of: parent).first(where: { $0.title.caseInsensitiveCompare(part) == .orderedSame }) {
+                parent = child.id
+            } else if creating {
+                parent = try database.insert(.folder, title: part, in: parent, uniquing: false).id
+            } else {
+                throw NotesDatabase.Failure.notFound
+            }
+        }
+        return parent
     }
 
     func read(_ note: NoteFile) -> String {
@@ -384,6 +436,11 @@ final class NotesStore {
     }
 
     func write(_ text: String, to note: NoteFile) throws {
+        if let database = try writableDatabase() {
+            try database.replaceContent(note.id, with: NoteMarkdownCodec.decode(text))
+            reload()
+            return
+        }
         try text.write(to: note.url, atomically: true, encoding: .utf8)
         reload()
     }
@@ -391,6 +448,14 @@ final class NotesStore {
     /// A new note; the title is made safe for a file name and kept unique within its folder.
     @discardableResult
     func create(title: String, markdown: String = "", folder: String? = nil) throws -> NoteFile {
+        if let database = try writableDatabase() {
+            let parts = NoteMarkdownCodec.decode(markdown)
+            let record = try database.insert(title: Self.fileName(title.isEmpty ? "Untitled" : title), in: try node(at: folder ?? "", in: database),
+                                             body: parts.body, extraFrontMatter: parts.extraFrontMatter, properties: parts.properties)
+            reload()
+            guard let note = note(id: record.id) else { throw NotesDatabase.Failure.notFound }
+            return note
+        }
         let directory = folder.map { vault.appending(path: $0, directoryHint: .isDirectory) } ?? vault
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let base = Self.fileName(title.isEmpty ? "Untitled" : title)
@@ -409,6 +474,15 @@ final class NotesStore {
     func rename(_ note: NoteFile, to title: String) throws -> NoteFile {
         let name = Self.fileName(title)
         guard !name.isEmpty, name != note.title else { return note }
+        if let database = try writableDatabase() {
+            do {
+                try database.rename(note.id, to: name)
+            } catch NotesDatabase.Failure.titleTaken {
+                throw ToolErrorMessage("A note named “\(name)” already exists.")
+            }
+            reload()
+            return self.note(id: note.id) ?? note
+        }
         let url = note.url.deletingLastPathComponent().appending(path: "\(name).md")
         guard !FileManager.default.fileExists(atPath: url.path) else { throw ToolErrorMessage("A note named “\(name)” already exists.") }
         // A folder named like the new title would become the note's sub-notes (or stop its own from following).
@@ -436,6 +510,11 @@ final class NotesStore {
 
     /// Moves the note, and its sub-notes, to the Trash (recoverable).
     func delete(_ note: NoteFile) throws {
+        if let database = try writableDatabase() {
+            try database.softDelete(note.id)
+            reload()
+            return
+        }
         let children = childFolderURL(note)
         try FileManager.default.trashItem(at: note.url, resultingItemURL: nil)
         if FileManager.default.fileExists(atPath: children.path) { try FileManager.default.trashItem(at: children, resultingItemURL: nil) }

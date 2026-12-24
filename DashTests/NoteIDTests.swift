@@ -6,6 +6,8 @@ import Testing
 /// it, a new file gets a new one.
 @MainActor
 struct NoteIDTests {
+    private func store(_ backing: NotesBacking) -> NotesStore { .forTests(backing, "note-ids") }
+
     private func store() -> NotesStore {
         NotesStore(vault: FileManager.default.temporaryDirectory.appending(path: "dash-note-ids-\(UUID().uuidString)", directoryHint: .isDirectory))
     }
@@ -17,8 +19,8 @@ struct NoteIDTests {
         #expect(NoteID("not an id") == nil)
     }
 
-    @Test func aRenameKeepsTheIdsOfTheNoteAndItsSubNotes() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func aRenameKeepsTheIdsOfTheNoteAndItsSubNotes(_ backing: NotesBacking) throws {
+        let store = store(backing)
         defer { try? FileManager.default.removeItem(at: store.vault) }
         let plan = try store.create(title: "Plan", markdown: "plan\n")
         let step = try store.createChild(of: plan, title: "Step", markdown: "step\n")
@@ -30,8 +32,8 @@ struct NoteIDTests {
         #expect(store.note(id: plan.id).map(store.read) == "plan\n")
     }
 
-    @Test func aMoveKeepsTheIdsOfTheNoteAndItsSubNotes() throws {
-        let store = store()
+    @Test(arguments: NotesBacking.allCases) func aMoveKeepsTheIdsOfTheNoteAndItsSubNotes(_ backing: NotesBacking) throws {
+        let store = store(backing)
         defer { try? FileManager.default.removeItem(at: store.vault) }
         let plan = try store.create(title: "Plan", markdown: "", folder: "Projects")
         let step = try store.createChild(of: plan, title: "Step", markdown: "")
