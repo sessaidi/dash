@@ -38,6 +38,16 @@ struct NoteProperty: Equatable, Sendable {
     }
 }
 
+/// A Markdown file a note was imported from: its path in the old folder, its SHA-256, and the
+/// note's version right after the import (a later version means it was edited in Dash).
+struct NoteImportSource: Equatable, Sendable {
+    let path: String
+    let sha256: String
+    let nodeID: NoteID?
+    let version: Int
+    let imported: Date
+}
+
 /// Dash's notes, in their own SQLite file (`notes.sqlite`), apart from Dash's other stores so a
 /// bad migration can't touch them. Notes and folders form a tree (`parent_id`, `position`);
 /// titles are unique among live siblings, ignoring case. Used from one place at a time (the
@@ -370,6 +380,37 @@ final class NotesDatabase {
         Dictionary(try connection.query("SELECT collection_id, json FROM collection_views").map {
             ($0["collection_id"].string ?? "", $0["json"].string ?? "")
         }, uniquingKeysWith: { first, _ in first })
+    }
+
+    // MARK: Import bookkeeping
+
+    func meta(_ key: String) throws -> String? {
+        try connection.scalar("SELECT value FROM meta WHERE key = ?", .text(key)).string
+    }
+
+    func setMeta(_ key: String, _ value: String) throws {
+        try connection.run("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", .text(key), .text(value))
+    }
+
+    func importSource(_ path: String) throws -> NoteImportSource? {
+        try connection.query("SELECT * FROM import_sources WHERE path = ?", .text(path)).first.map(Self.importSource)
+    }
+
+    /// Every imported file, by path.
+    func importSources() throws -> [NoteImportSource] {
+        try connection.query("SELECT * FROM import_sources ORDER BY path").map(Self.importSource)
+    }
+
+    func recordImportSource(path: String, sha256: String, node: NoteID?, version: Int, at date: Date = .now) throws {
+        try connection.run("INSERT OR REPLACE INTO import_sources(path, sha256, node_id, version, imported) VALUES (?, ?, ?, ?, ?)",
+                           .text(path), .text(sha256), SQLiteValue(node?.description), .integer(Int64(version)),
+                           .real(date.timeIntervalSince1970))
+    }
+
+    private static func importSource(_ row: SQLiteRow) -> NoteImportSource {
+        NoteImportSource(path: row["path"].string ?? "", sha256: row["sha256"].string ?? "",
+                         nodeID: row["node_id"].string.flatMap(NoteID.init), version: row["version"].int ?? 1,
+                         imported: Date(timeIntervalSince1970: row["imported"].double ?? 0))
     }
 
     /// `title`, or "title 2", "title 3"… whichever no live sibling has (ignoring case).

@@ -216,4 +216,26 @@ struct NotesDatabaseTests {
         #expect(try db.view(NotesDatabase.collectionID(folder.id)) == #"{"current":"table","views":{}}"#)
         #expect(try db.views() == ["all-notes": #"{"current":"table"}"#, "node:\(folder.id)": #"{"current":"table","views":{}}"#])
     }
+
+    @Test func importBookkeepingRemembersSourcesAndMeta() throws {
+        let db = try database()
+        #expect(try db.meta("import.manifest") == nil)
+        try db.setMeta("import.manifest", "abc")
+        try db.setMeta("import.manifest", "def")
+        #expect(try db.meta("import.manifest") == "def")
+
+        let plan = try db.insert(title: "Plan")
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        try db.recordImportSource(path: "Projects/Plan.md", sha256: "aa11", node: plan.id, version: 1, at: when)
+        try db.recordImportSource(path: "A.md", sha256: "bb22", node: nil, version: 1, at: when)
+        let source = NoteImportSource(path: "Projects/Plan.md", sha256: "aa11", nodeID: plan.id, version: 1, imported: when)
+        #expect(try db.importSource("Projects/Plan.md") == source)
+        #expect(try db.importSources().map(\.path) == ["A.md", "Projects/Plan.md"])
+        try db.recordImportSource(path: "Projects/Plan.md", sha256: "cc33", node: plan.id, version: 2, at: when)
+        #expect(try db.importSource("Projects/Plan.md")?.sha256 == "cc33")
+        // A purged note leaves its source without a node.
+        try db.connection.run("DELETE FROM nodes WHERE id = ?", .text(plan.id.description))
+        #expect(try db.importSource("Projects/Plan.md")?.nodeID == nil)
+        #expect(try db.importSource("Missing.md") == nil)
+    }
 }
