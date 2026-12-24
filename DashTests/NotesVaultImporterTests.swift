@@ -134,7 +134,7 @@ struct NotesVaultImporterTests {
 
     @Test func aFailedCheckLeavesTheDatabaseEmpty() throws {
         let (problems, db) = try problems { db in try db.updateBody(try Self.top(db, "Inbox").id, "changed") }
-        #expect(problems == ["Inbox.md: text differs"])
+        #expect(problems == ["Inbox.md: dates differ", "Inbox.md: text differs"])
         #expect(try db.allRecords().isEmpty && db.importSources().isEmpty && db.views().isEmpty && db.meta("import.manifest") == nil)
     }
 
@@ -149,6 +149,15 @@ struct NotesVaultImporterTests {
                 == ["Guides/Inbox.md: in the wrong folder", "Guides/Setup.md: in the wrong folder", "“the top level” is in another order"])
         #expect(try problems { db in try db.setView("{}", for: NotesDatabase.collectionID(try Self.top(db, "Meetings").id)) }.problems
                 == ["the views of “Meetings” differ"])
+        // A note dropped outright, a date lost, a saved filter changed.
+        #expect(try problems { db in try db.sql.run("DELETE FROM nodes WHERE id = ?", try Self.top(db, "Inbox").id) }.problems
+                == ["9 notes in the folder, 8 in the database", "Inbox.md: missing", "“the top level” is in another order"])
+        #expect(try problems { db in try db.sql.run("UPDATE nodes SET modified = 0 WHERE id = ?", try Self.top(db, "Inbox").id) }.problems
+                == ["Inbox.md: dates differ"])
+        #expect(try problems { db in
+            let json = try #require(try db.view("all-notes"))
+            try db.setView(json.replacingOccurrences(of: "\"Done\"", with: "\"Open\""), for: "all-notes")
+        }.problems == ["the views of “All notes” differ"])
     }
 
     // MARK: Running again

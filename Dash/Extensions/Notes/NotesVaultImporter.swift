@@ -351,6 +351,8 @@ struct NotesVaultImporter: Sendable {
             let parts = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
             let folder = parts.indices.map { progress.names[parts[...$0].joined(separator: "/")] ?? parts[$0] }
             if try database.path(of: id) != folder { problems.append("\(source.path): in the wrong folder") }
+            // Imported notes keep the file's dates (an update keeps its creation date).
+            if abs(record.modified.timeIntervalSince(source.file.modified)) > 1 { problems.append("\(source.path): dates differ") }
             // Against the file's own text, not a decoding of it: the database must give it back as it was.
             if record.frontMatter + record.body != source.text { problems.append("\(source.path): text differs") }
             if try database.properties(of: id) != NoteMarkdownCodec.decode(source.text).properties {
