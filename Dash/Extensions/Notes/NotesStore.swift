@@ -38,6 +38,8 @@ struct NoteFile: Identifiable, Hashable {
     var title: String { url.deletingPathExtension().lastPathComponent }
     /// The folder inside the vault ("" at the top level).
     let folder: String
+    /// The database's version of the note (0 for a file): a save made against an older one is refused.
+    var version = 0
 }
 
 /// Dash's notes, linked with `[[Title]]`: in the notes database once they were imported, else
@@ -211,7 +213,7 @@ final class NotesStore {
         }
         let found = all.filter { $0.kind == .note }.map { record in
             NoteFile(url: Self.url(of: record.id, title: record.title), modified: record.modified, created: record.created,
-                     id: record.id, folder: path(record))
+                     id: record.id, folder: path(record), version: record.version)
         }
         notes = found.sorted { $0.modified > $1.modified }
         byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -463,9 +465,11 @@ final class NotesStore {
         return text
     }
 
-    func write(_ text: String, to note: NoteFile) throws {
+    /// Saves a note's Markdown. With `expectedVersion` (the version the editor opened), a note
+    /// changed since (by Dashii, a tool, another window) isn't written over: that throws.
+    func write(_ text: String, to note: NoteFile, expectedVersion: Int? = nil) throws {
         if let database = try writableDatabase() {
-            try database.replaceContent(note.id, with: NoteMarkdownCodec.decode(text))
+            try database.replaceContent(note.id, with: NoteMarkdownCodec.decode(text), expectedVersion: expectedVersion)
             reload()
             return
         }

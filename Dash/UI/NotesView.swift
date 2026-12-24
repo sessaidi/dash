@@ -16,6 +16,10 @@ struct NotesView: View {
     /// The open note's title as last read from the store, to tell a rename made elsewhere from
     /// a title being typed.
     @State private var knownTitle = ""
+    /// The note's version the editor's text builds on: a save against an older one is refused.
+    @State private var openedVersion = 0
+    /// The note changed elsewhere while there were edits here: nothing saves until the user picks.
+    @State private var conflict = false
     /// The collection on screen when no note is open.
     @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
@@ -122,6 +126,9 @@ struct NotesView: View {
             title = current.title
         }
         buffer.diskChanged(store.read(current))
+        // Nothing typed since: the editor has this version now. With edits, it keeps the one
+        // they were made on, so their save is checked against it.
+        if !buffer.isEdited { openedVersion = current.version }
     }
 
     private func exportPDF(_ note: NoteFile?) {
@@ -289,6 +296,18 @@ struct NotesView: View {
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
+            if conflict {
+                HStack(spacing: 10) {
+                    Label("This note changed elsewhere while you typed. Your text is still here, not saved.", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                    Spacer()
+                    Button("Show the New Version") { takeNewVersion(note) }
+                    Button("Keep My Text") { save(buffer.text, to: note.id, overwriting: true) }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background(.orange.opacity(0.12))
+            }
             Divider()
             if preview {
                 ScrollViewReader { proxy in
@@ -365,6 +384,8 @@ struct NotesView: View {
         selection = note.id
         notes.openNote = note.id
         buffer.load(store.read(note))
+        openedVersion = note.version
+        conflict = false
         title = note.title
         knownTitle = note.title
         error = nil
@@ -442,15 +463,33 @@ struct NotesView: View {
         save(buffer.text, to: selection)
     }
 
-    /// Writes to the note where it is now. A trashed one isn't brought back.
-    private func save(_ snapshot: String, to id: NoteID) {
+    /// Writes to the note where it is now. A trashed one isn't brought back. The open note is
+    /// saved against the version its text builds on, unless the user chose to keep their text.
+    private func save(_ snapshot: String, to id: NoteID, overwriting: Bool = false) {
         guard let note = store.note(id: id) else { return }
+        let isOpen = selection == id
+        guard !(isOpen && conflict && !overwriting) else { return }
         do {
-            try store.write(snapshot, to: note)
-            if selection == id { buffer.didSave(snapshot) }
+            try store.write(snapshot, to: note, expectedVersion: isOpen && !overwriting && store.database != nil ? openedVersion : nil)
+            if isOpen {
+                buffer.didSave(snapshot)
+                openedVersion = store.note(id: id)?.version ?? openedVersion
+                conflict = false
+                error = nil
+            }
+        } catch NotesDatabase.Failure.versionConflict {
+            if isOpen { conflict = true }
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Drops the edits for the note as it is now.
+    private func takeNewVersion(_ note: NoteFile) {
+        guard let current = store.note(id: note.id) else { return }
+        buffer.load(store.read(current))
+        openedVersion = current.version
+        conflict = false
     }
 
     /// The editor's right-click actions on selected text.

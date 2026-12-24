@@ -209,4 +209,20 @@ struct NotesDatabaseStoreTests {
         model.reload()
         #expect(model.viewType == .table)
     }
+
+    @Test func aSaveMadeAgainstAnOlderVersionIsRefused() throws {
+        let (store, _) = try make()
+        let note = try store.create(title: "Plan", markdown: "Mine.\n")
+        let opened = try #require(store.note(id: note.id)?.version)
+        // Dashii rewrites it while the editor still has the version it opened.
+        try store.write("Dashii's.\n", to: note)
+        #expect(store.note(id: note.id)?.version == opened + 1)
+        #expect(throws: NotesDatabase.Failure.versionConflict(expected: opened, actual: opened + 1)) {
+            try store.write("My typing.\n", to: note, expectedVersion: opened)
+        }
+        #expect(store.read(try #require(store.note(id: note.id))) == "Dashii's.\n")
+        // Kept on purpose: written over.
+        try store.write("My typing.\n", to: note, expectedVersion: opened + 1)
+        #expect(store.read(try #require(store.note(id: note.id))) == "My typing.\n")
+    }
 }
