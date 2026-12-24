@@ -333,4 +333,15 @@ struct NotesStorageTests {
         #expect(!host.openNoteLink(URL(string: "https://example.com/note")!))
         #expect(NotesStore.noteID(in: URL(string: "dash://ask?q=hi")!) == nil)
     }
+
+    @Test func whatTheImportLeftOutOrRenamedIsKeptToShow() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try "Spaces.\n".write(to: vault.appending(path: "Plan .md"), atomically: true, encoding: .utf8)
+        let notes = notes(vault: vault)
+        notes.start(host: try TestHost([notes]))
+        await notes.importing?.value
+        #expect(notes.notImported == ["notes.txt"])
+        #expect(notes.renamedAtImport == ["Plan .md → Plan"])
+    }
 }

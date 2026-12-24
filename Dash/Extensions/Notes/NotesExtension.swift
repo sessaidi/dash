@@ -275,6 +275,17 @@ final class NotesExtension: DashExtension {
         return true
     }
 
+    /// What the old folder holds that isn't a note (images, other files, empty folders): never
+    /// brought in, so the folder must not be moved to the Trash while it has any.
+    var notImported: [String] { importLines("import.notImported") }
+
+    /// Notes and folders brought in under another name ("Plan .md → Plan").
+    var renamedAtImport: [String] { importLines("import.renamed") }
+
+    private func importLines(_ key: String) -> [String] {
+        ((try? store.database?.meta(key)) ?? nil).map { $0.split(separator: "\n").map(String.init) } ?? []
+    }
+
     /// The database is new where notes were expected: the user may bring the old folder in again.
     var canImportFolderAgain: Bool {
         if case .unavailable(let reason) = store.backing { return reason == Self.lostDatabase && database != nil }
@@ -524,6 +535,7 @@ private struct NotesSettings: View {
     @State private var exporting = false
     @State private var templates = false
     @State private var exported: String?
+    @State private var showingImport = false
 
     var body: some View {
         SettingsPage("Notes", "Where notes are kept, and how Dashii helps with them.") {
@@ -536,6 +548,11 @@ private struct NotesSettings: View {
                     Text("\(notes.store.notes.count) notes").foregroundStyle(.secondary)
                 }
                 if !inDatabase { vaultRow }
+                if inDatabase, !notes.notImported.isEmpty || !notes.renamedAtImport.isEmpty {
+                    SettingsRow("From the old folder", "What wasn't brought in, and what came in under another name.") {
+                        Button("Show…") { showingImport = true }
+                    }
+                }
                 if inDatabase {
                     SettingsRow("Export as Markdown", exported ?? "Every note as a Markdown file, in folders, as they were in the notes folder.") {
                         Button("Export…") {
@@ -559,6 +576,22 @@ private struct NotesSettings: View {
             }
         }
         .sheet(isPresented: $exporting) { NoteExportSheet(store: notes.store, current: nil) }
+        .sheet(isPresented: $showingImport) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("From the old notes folder").font(.title3.weight(.semibold))
+                if !notes.notImported.isEmpty {
+                    Text("Not notes, so not brought in. They're still in the folder:").font(.callout)
+                    List(notes.notImported, id: \.self) { Text($0).font(.callout.monospaced()) }
+                }
+                if !notes.renamedAtImport.isEmpty {
+                    Text("Brought in under another name:").font(.callout)
+                    List(notes.renamedAtImport, id: \.self) { Text($0).font(.callout) }
+                }
+                HStack { Spacer(); Button("Done") { showingImport = false }.keyboardShortcut(.defaultAction) }
+            }
+            .padding(20)
+            .frame(width: 520, height: 420)
+        }
         .sheet(isPresented: $templates) {
             VStack {
                 AISettingsView(scope: .extension(notes.id), tasks: notes.aiTasks)
