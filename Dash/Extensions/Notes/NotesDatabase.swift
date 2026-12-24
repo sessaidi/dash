@@ -40,12 +40,14 @@ final class NotesDatabase {
         case titleTaken(String)
         case notFound
         case insideItself
+        case versionConflict(expected: Int, actual: Int)
 
         var errorDescription: String? {
             switch self {
             case .titleTaken(let title): "There's already a page named “\(title)” here."
             case .notFound: "That note no longer exists."
             case .insideItself: "A page can't go inside itself or one of its own sub-pages."
+            case .versionConflict: "This note changed since it was opened."
             }
         }
     }
@@ -181,8 +183,47 @@ final class NotesDatabase {
             var order = try children(of: parent).map(\.id).filter { $0 != id }
             order.insert(id, at: min(max(index ?? order.count, 0), order.count))
             try renumber(order)
+            try saveLinks(of: id, body: body)
             guard let inserted = try record(id) else { throw Failure.notFound }
             return inserted
+        }
+    }
+
+    /// Saves a note's body: a new version, its preview and its links follow. With
+    /// `expectedVersion`, a note changed since that version isn't overwritten.
+    @discardableResult
+    func updateBody(_ id: NoteID, _ body: String, expectedVersion: Int? = nil, modified: Date = .now) throws -> NoteRecord {
+        try connection.transaction {
+            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
+            if let expectedVersion, expectedVersion != node.version {
+                throw Failure.versionConflict(expected: expectedVersion, actual: node.version)
+            }
+            try connection.run("UPDATE nodes SET body = ?, preview = ?, modified = ?, version = version + 1 WHERE id = ?",
+                               .text(body), .text(NoteRow.preview(of: body)), .real(modified.timeIntervalSince1970), .text(id.description))
+            try saveLinks(of: id, body: body)
+            guard let saved = try record(id) else { throw Failure.notFound }
+            return saved
+        }
+    }
+
+    /// The titles a note's `[[links]]` point at.
+    func links(from id: NoteID) throws -> [String] {
+        try connection.query("SELECT target_title FROM links WHERE source_id = ? ORDER BY target_title", .text(id.description))
+            .compactMap { $0["target_title"].string }
+    }
+
+    /// The live notes linking to `title` (ignoring case), by title.
+    func backlinks(to title: String) throws -> [NoteID] {
+        try connection.query("""
+            SELECT n.id FROM links l JOIN nodes n ON n.id = l.source_id
+            WHERE l.target_title = ? AND n.deleted IS NULL ORDER BY n.title
+            """, .text(title)).compactMap { $0["id"].string.flatMap(NoteID.init) }
+    }
+
+    private func saveLinks(of id: NoteID, body: String) throws {
+        try connection.run("DELETE FROM links WHERE source_id = ?", .text(id.description))
+        for target in NotesStore.links(in: body) where !target.isEmpty {
+            try connection.run("INSERT OR IGNORE INTO links(source_id, target_title) VALUES (?, ?)", .text(id.description), .text(target))
         }
     }
 

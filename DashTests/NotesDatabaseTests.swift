@@ -115,4 +115,44 @@ struct NotesDatabaseTests {
         #expect(throws: NotesDatabase.Failure.notFound) { try db.move(plan.id, to: NoteID(), at: 0) }
         #expect(try db.record(plan.id)?.parentID == nil)
     }
+
+    // MARK: Bodies and links
+
+    @Test func savingABodyBumpsItsVersionPreviewAndLinks() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", body: "See [[Roadmap]].\n", created: .distantPast)
+        #expect(try db.links(from: plan.id) == ["Roadmap"])
+        #expect(try db.backlinks(to: "roadmap") == [plan.id])
+        let saved = try db.updateBody(plan.id, "# Plan\n\nNow [[Ship|ship it]] and [[Ship#Steps]].\n")
+        #expect(saved.version == 2 && saved.modified > plan.modified)
+        #expect(saved.body == "# Plan\n\nNow [[Ship|ship it]] and [[Ship#Steps]].\n")
+        #expect(saved.preview == "Now [[Ship|ship it]] and [[Ship#Steps]].")
+        #expect(try db.links(from: plan.id) == ["Ship"])
+        #expect(try db.backlinks(to: "Roadmap").isEmpty)
+        #expect(try db.backlinks(to: "SHIP") == [plan.id])
+    }
+
+    @Test func aSaveAgainstAnOlderVersionIsAConflict() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", body: "v1")
+        try db.updateBody(plan.id, "v2", expectedVersion: 1)
+        #expect(throws: NotesDatabase.Failure.versionConflict(expected: 1, actual: 2)) {
+            try db.updateBody(plan.id, "stale edit", expectedVersion: 1)
+        }
+        #expect(try db.record(plan.id)?.body == "v2")
+        #expect(throws: NotesDatabase.Failure.notFound) { try db.updateBody(NoteID(), "x") }
+    }
+
+    @Test func fullTextSearchFollowsTitlesAndBodies() throws {
+        let db = try database()
+        let plan = try db.insert(title: "Plan", body: "Ship the refund flow.")
+        func matches(_ text: String) throws -> [String] {
+            try db.connection.query("SELECT id FROM nodes_fts WHERE nodes_fts MATCH ?", .text("\"\(text)\"")).compactMap { $0["id"].string }
+        }
+        #expect(try matches("efun") == [plan.id.description])
+        try db.updateBody(plan.id, "Nothing here.")
+        #expect(try matches("efun").isEmpty)
+        try db.rename(plan.id, to: "Quarterly roadmap")
+        #expect(try matches("terly") == [plan.id.description])
+    }
 }
