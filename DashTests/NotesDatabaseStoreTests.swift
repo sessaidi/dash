@@ -18,7 +18,7 @@ struct NotesDatabaseStoreTests {
     @Test func notesComeFromTheDatabaseAsTheViewsKnowThem() throws {
         let (store, db) = try make()
         let meetings = try db.insert(.folder, title: "Meetings")
-        let standup = try db.insert(title: "Daily standup", in: meetings.id, body: "Daily.\n", properties: [NoteProperty("owner", .text("Ada"))])
+        let standup = try db.insert(title: "Daily standup", in: meetings.id, body: "Daily.\n", frontMatter: "---\nowner: Ada\n---\n")
         let archive = try db.insert(.folder, title: "Archive", in: meetings.id)
         let old = try db.insert(title: "Old", in: archive.id, modified: .distantPast)
         let plan = try db.insert(title: "Plan", body: "See [[Daily standup]].\n")
@@ -146,5 +146,19 @@ struct NotesDatabaseStoreTests {
         #expect(store.recentlyDeleted().count == 1)
         store.purgeDeleted(now: .now.addingTimeInterval(31 * 86_400))
         #expect(try store.recentlyDeleted().isEmpty && db.record(plan.id) == nil)
+    }
+
+    @Test(arguments: NoteMarkdownCodecTests.texts) func whatTheEditorSavesComesBackAsTyped(_ text: String) throws {
+        let (store, _) = try make()
+        let note = try store.create(title: "Typed")
+        var buffer = NoteBuffer()
+        buffer.load(store.read(note))
+        buffer.text = text
+        try store.write(buffer.text, to: try #require(store.note(id: note.id)))
+        buffer.didSave(buffer.text)
+        let saved = store.read(try #require(store.note(id: note.id)))
+        #expect(saved == text)
+        // The store changed because of this save: the editor isn't reloaded from it.
+        #expect(!buffer.diskChanged(saved) && buffer.text == text)
     }
 }

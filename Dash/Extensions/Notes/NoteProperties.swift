@@ -57,7 +57,8 @@ struct NoteFrontMatter: Equatable {
             index += 1
             guard let key = keyName(line), let colon = line.firstIndex(of: ":") else { continue }
             let raw = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if raw.hasPrefix("[") && raw.hasSuffix("]") {
+            // `[[Link]]` is a link, not a list.
+            if raw.hasPrefix("[") && raw.hasSuffix("]") && !raw.hasPrefix("[[") {
                 matter.entries.append((key, .list(Self.items(String(raw.dropFirst().dropLast())))))
             } else if raw.isEmpty {
                 // A YAML block list on the next lines: "  - value".

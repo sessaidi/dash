@@ -225,7 +225,7 @@ struct NotesVaultImporter {
                     do {
                         let parts = NoteMarkdownCodec.decode(source.text)
                         let record = try database.insert(title: file.title, in: parent, at: try nextIndex(), body: parts.body,
-                                                          extraFrontMatter: parts.extraFrontMatter, properties: parts.properties,
+                                                          frontMatter: parts.frontMatter,
                                                           created: file.created ?? file.modified, modified: file.modified, uniquing: false)
                         try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
                         progress.report.imported += 1
@@ -294,10 +294,10 @@ struct NotesVaultImporter {
             if record.title != source.file.title { problems.append("\(source.path): titled “\(record.title)”") }
             let folder = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
             if try database.path(of: id) != folder { problems.append("\(source.path): in the wrong folder") }
-            let expected = NoteMarkdownCodec.decode(source.text)
-            let stored = NoteMarkdownParts(properties: try database.properties(of: id), extraFrontMatter: record.extraFrontMatter, body: record.body)
-            if stored != expected || NoteMarkdownCodec.decode(NoteMarkdownCodec.encode(stored)) != expected {
-                problems.append("\(source.path): text or properties differ")
+            // Against the file's own text, not a decoding of it: the database must give it back as it was.
+            if record.frontMatter + record.body != source.text { problems.append("\(source.path): text differs") }
+            if try database.properties(of: id) != NoteMarkdownCodec.decode(source.text).properties {
+                problems.append("\(source.path): properties differ")
             }
         }
         if first { problems += try verifyOrder(store.tree, parent: nil, path: "") }

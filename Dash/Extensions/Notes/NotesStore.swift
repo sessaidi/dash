@@ -76,7 +76,6 @@ final class NotesStore {
 
     /// The database's records and Markdown (with its version), while backed by the database.
     @ObservationIgnored private var records: [NoteID: NoteRecord] = [:]
-    @ObservationIgnored private var properties: [NoteID: [NoteProperty]] = [:]
     @ObservationIgnored private var markdown: [NoteID: (version: Int, text: String)] = [:]
 
     init(vault: URL) {
@@ -186,7 +185,6 @@ final class NotesStore {
         let all: [NoteRecord]
         do {
             all = try database.allRecords()
-            properties = try database.allProperties()
         } catch {
             // Never shown as no notes (and written over): unavailable until it reads again.
             DashLog.error("The notes database couldn't be read: \(error.localizedDescription)", category: "notes")
@@ -440,8 +438,7 @@ final class NotesStore {
         case .database:
             guard let record = records[note.id] else { return "" }
             if let cached = markdown[note.id], cached.version == record.version { return cached.text }
-            let text = NoteMarkdownCodec.encode(NoteMarkdownParts(properties: properties[note.id] ?? [],
-                                                                  extraFrontMatter: record.extraFrontMatter, body: record.body))
+            let text = record.frontMatter + record.body
             markdown[note.id] = (record.version, text)
             return text
         case .unavailable: return ""
@@ -471,7 +468,7 @@ final class NotesStore {
         if let database = try writableDatabase() {
             let parts = NoteMarkdownCodec.decode(markdown)
             let record = try database.insert(title: Self.fileName(title.isEmpty ? "Untitled" : title), in: try node(at: folder ?? "", in: database),
-                                             body: parts.body, extraFrontMatter: parts.extraFrontMatter, properties: parts.properties)
+                                             body: parts.body, frontMatter: parts.frontMatter)
             reload()
             guard let note = note(id: record.id) else { throw NotesDatabase.Failure.notFound }
             return note

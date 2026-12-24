@@ -76,8 +76,7 @@ struct NotesMarkdownExporter {
             let below = directory.appending(path: name, directoryHint: .isDirectory)
             if child.kind == .note {
                 let file = directory.appending(path: "\(name).md")
-                let text = NoteMarkdownCodec.encode(NoteMarkdownParts(properties: try database.properties(of: child.id),
-                                                                      extraFrontMatter: child.extraFrontMatter, body: child.body))
+                let text = child.frontMatter + child.body
                 try Data(text.utf8).write(to: file, options: .atomic)
                 try FileManager.default.setAttributes([.modificationDate: child.modified, .creationDate: child.created],
                                                       ofItemAtPath: file.path(percentEncoded: false))

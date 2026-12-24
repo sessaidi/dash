@@ -339,14 +339,14 @@ extension NotesStore {
     }
 
     func row(_ note: NoteFile) -> NoteRow {
-        let (matter, body) = NoteFrontMatter.parse(read(note))
-        return NoteRow(note: note, matter: matter, preview: NoteRow.preview(of: body))
+        let parts = NoteMarkdownCodec.decode(read(note))
+        return NoteRow(note: note, matter: NoteFrontMatter.parse(parts.frontMatter).frontMatter, preview: NoteRow.preview(of: parts.body))
     }
 
     /// Sets one property in a note's front matter (nil removes it); returns the note as it is now.
     @discardableResult
     func setProperty(_ key: String, _ value: NoteFrontMatter.Value?, on note: NoteFile) throws -> NoteFile {
-        try write(NoteFrontMatter.setting(key, value, in: read(note)), to: note)
+        try write(NoteMarkdownCodec.encode(NoteMarkdownCodec.setting(key, value, in: NoteMarkdownCodec.decode(read(note)))), to: note)
         return self.note(id: note.id) ?? note
     }
 

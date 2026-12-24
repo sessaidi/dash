@@ -62,7 +62,7 @@ struct NotesVaultImporterTests {
         defer { try? FileManager.default.removeItem(at: vault) }
         let db = try NotesDatabase.inMemory()
         let report = try NotesVaultImporter(vault: vault, database: db).run()
-        #expect(report.imported == 9 && report.folders == 3 && report.views == 2 && report.byteExact == 8)
+        #expect(report.imported == 9 && report.folders == 3 && report.views == 2 && report.byteExact == 9)
         #expect(report.updated == 0 && report.skipped == 0 && report.conflicts.isEmpty && !report.alreadyImported)
 
         let top = try db.children(of: nil)
@@ -78,9 +78,9 @@ struct NotesVaultImporterTests {
         #expect(try db.children(of: top[3].id).map(\.title) == ["Inbox", "Setup"])
 
         #expect(try db.properties(of: roadmap.id) == [NoteProperty("status", .text("Open")), NoteProperty("tags", .list(["plan", "q1"]))])
-        #expect(roadmap.extraFrontMatter == "# kept by a script" && roadmap.body == "# Roadmap\n\nShip the refund flow.\n")
+        #expect(roadmap.frontMatter == "---\nstatus: Open\ntags: [plan, q1]\n# kept by a script\n---\n" && roadmap.body == "# Roadmap\n\nShip the refund flow.\n")
         let retro = try #require(try db.children(of: meetings.id).first)
-        #expect(retro.body == "Went well.\nTo improve.\n")
+        #expect(retro.body == "Went well.\r\nTo improve.\r\n")
         let inbox = top[2]
         #expect(abs(inbox.modified.timeIntervalSince(Self.edited)) < 0.001)
         #expect(try db.links(from: inbox.id) == ["Roadmap"])
@@ -132,13 +132,13 @@ struct NotesVaultImporterTests {
 
     @Test func aFailedCheckLeavesTheDatabaseEmpty() throws {
         let (problems, db) = try problems { db in try db.updateBody(try self.top(db, "Inbox").id, "changed") }
-        #expect(problems == ["Inbox.md: text or properties differ"])
+        #expect(problems == ["Inbox.md: text differs"])
         #expect(try db.allRecords().isEmpty && db.importSources().isEmpty && db.views().isEmpty && db.meta("import.manifest") == nil)
     }
 
     @Test func everyKindOfDifferenceIsFound() throws {
         #expect(try problems { db in try db.setProperty("status", .text("Done"), of: try self.top(db, "Roadmap").id) }.problems
-                == ["Roadmap.md: text or properties differ"])
+                == ["Roadmap.md: text differs", "Roadmap.md: properties differ"])
         #expect(try problems { db in try db.move(try self.top(db, "Inbox").id, to: nil, at: 0) }.problems
                 == ["“the top level” is in another order"])
         #expect(try problems { db in try db.softDelete(try self.top(db, "Inbox").id) }.problems

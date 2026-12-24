@@ -16,8 +16,8 @@ struct NoteRecord: Identifiable, Hashable, Sendable {
     var position: Int
     /// The Markdown after the front matter.
     var body: String
-    /// Front matter lines Dash doesn't model as properties (comments, nested maps…), kept as written.
-    var extraFrontMatter: String
+    /// The front matter block exactly as written ("" when there's none); `properties` are read from it.
+    var frontMatter: String
     /// The first lines of the body, for cards and search results.
     var preview: String
     var created: Date
@@ -89,7 +89,7 @@ final class NotesDatabase {
                     title TEXT NOT NULL,
                     position INTEGER NOT NULL DEFAULT 0,
                     body TEXT NOT NULL DEFAULT '',
-                    extra_front_matter TEXT NOT NULL DEFAULT '',
+                    front_matter TEXT NOT NULL DEFAULT '',
                     preview TEXT NOT NULL DEFAULT '',
                     created REAL NOT NULL,
                     modified REAL NOT NULL,
@@ -142,7 +142,7 @@ final class NotesDatabase {
 
     // MARK: Reading
 
-    private static let columns = "id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified, version, deleted"
+    private static let columns = "id, kind, parent_id, title, position, body, front_matter, preview, created, modified, version, deleted"
 
     func record(_ id: NoteID) throws -> NoteRecord? {
         try sql.rows("SELECT \(Self.columns) FROM nodes WHERE id = ?", id).first.flatMap(Self.record)
@@ -174,7 +174,7 @@ final class NotesDatabase {
         guard let id = row.string("id").flatMap(NoteID.init), let kind = row.string("kind").flatMap(NoteRecord.Kind.init) else { return nil }
         return NoteRecord(id: id, kind: kind, parentID: row.string("parent_id").flatMap(NoteID.init), title: row.string("title") ?? "",
                           position: row.int("position") ?? 0, body: row.string("body") ?? "",
-                          extraFrontMatter: row.string("extra_front_matter") ?? "", preview: row.string("preview") ?? "",
+                          frontMatter: row.string("front_matter") ?? "", preview: row.string("preview") ?? "",
                           created: Date(timeIntervalSince1970: row.double("created") ?? 0),
                           modified: Date(timeIntervalSince1970: row.double("modified") ?? 0),
                           version: row.int("version") ?? 1, deleted: row.double("deleted").map(Date.init(timeIntervalSince1970:)))
@@ -186,7 +186,7 @@ final class NotesDatabase {
     /// unique among its siblings ("Plan 2") unless `uniquing` is off, when a taken one throws.
     @discardableResult
     func insert(_ kind: NoteRecord.Kind = .note, title: String, in parent: NoteID? = nil, at index: Int? = nil,
-                body: String = "", extraFrontMatter: String = "", properties: [NoteProperty] = [], created: Date = .now, modified: Date? = nil,
+                body: String = "", frontMatter: String = "", created: Date = .now, modified: Date? = nil,
                 id: NoteID = NoteID(), uniquing: Bool = true) throws -> NoteRecord {
         try sql.transaction {
             if let parent, try record(parent).map({ $0.deleted == nil }) != true { throw Failure.notFound }
@@ -195,16 +195,16 @@ final class NotesDatabase {
             let unique = uniquing ? try uniqueTitle(base, in: parent) : base
             guard try !isTaken(unique, in: parent) else { throw Failure.titleTaken(unique) }
             try sql.run("""
-                INSERT INTO nodes(id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified)
+                INSERT INTO nodes(id, kind, parent_id, title, position, body, front_matter, preview, created, modified)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, id, kind.rawValue, parent, unique, Int64.max,
-                body, extraFrontMatter, NoteRow.preview(of: body),
+                body, frontMatter, NoteRow.preview(of: body),
                 created, modified ?? created)
             var order = try children(of: parent).map(\.id).filter { $0 != id }
             order.insert(id, at: min(max(index ?? order.count, 0), order.count))
             try renumber(order)
             try saveLinks(of: id, body: body)
-            try writeProperties(properties, of: id)
+            try writeProperties(NoteMarkdownParts(frontMatter: frontMatter, body: body).properties, of: id)
             guard let inserted = try record(id) else { throw Failure.notFound }
             return inserted
         }
@@ -232,47 +232,20 @@ final class NotesDatabase {
         try sql.rows("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", id).map(Self.property)
     }
 
-    /// Every live note's properties, read at once.
-    func allProperties() throws -> [NoteID: [NoteProperty]] {
-        var result: [NoteID: [NoteProperty]] = [:]
-        for row in try sql.rows("SELECT p.note_id, p.key, p.value, p.is_list FROM properties p JOIN nodes n ON n.id = p.note_id WHERE n.deleted IS NULL ORDER BY p.note_id, p.position") {
-            guard let id = row.string("note_id").flatMap(NoteID.init) else { continue }
-            result[id, default: []].append(Self.property(row))
-        }
-        return result
-    }
-
     private static func property(_ row: SQLRow) -> NoteProperty {
         let text = row.string("value") ?? ""
         guard row.int("is_list") == 1 else { return NoteProperty(row.string("key") ?? "", .text(text)) }
         return NoteProperty(row.string("key") ?? "", .list((try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []))
     }
 
-    /// Replaces all of a note's properties (a new version).
-    @discardableResult
-    func setProperties(_ properties: [NoteProperty], of id: NoteID, modified: Date = .now) throws -> NoteRecord {
-        try sql.transaction {
-            guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
-            try writeProperties(properties, of: id)
-            return try touch(id, modified: modified)
-        }
-    }
-
-    /// Sets one property in its place (a new key goes last); nil, an empty text or an empty
-    /// list removes it.
+    /// Sets one property in the note's front matter (a new version): only that key's lines
+    /// change. Nil, an empty text or an empty list removes it.
     @discardableResult
     func setProperty(_ key: String, _ value: NoteFrontMatter.Value?, of id: NoteID, modified: Date = .now) throws -> NoteRecord {
         try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
-            var list = try properties(of: id)
-            let kept = value.flatMap { $0.items.isEmpty ? nil : NoteProperty(key, $0) }
-            if let index = list.firstIndex(where: { $0.key == key }) {
-                if let kept { list[index] = kept } else { list.remove(at: index) }
-            } else if let kept {
-                list.append(kept)
-            }
-            try writeProperties(list, of: id)
-            return try touch(id, modified: modified)
+            let parts = NoteMarkdownCodec.setting(key, value, in: NoteMarkdownParts(frontMatter: node.frontMatter, body: node.body))
+            return try replaceContent(id, with: parts, modified: modified)
         }
     }
 
@@ -297,12 +270,12 @@ final class NotesDatabase {
         return node
     }
 
-    /// Replaces a note's body, extra front matter lines and properties at once: one new version.
+    /// Replaces a note's front matter and body at once (its properties follow): one new version.
     @discardableResult
     func replaceContent(_ id: NoteID, with parts: NoteMarkdownParts, expectedVersion: Int? = nil, modified: Date = .now) throws -> NoteRecord {
         try sql.transaction {
             try updateBody(id, parts.body, expectedVersion: expectedVersion, modified: modified)
-            try sql.run("UPDATE nodes SET extra_front_matter = ? WHERE id = ?", parts.extraFrontMatter, id)
+            try sql.run("UPDATE nodes SET front_matter = ? WHERE id = ?", parts.frontMatter, id)
             try writeProperties(parts.properties, of: id)
             guard let saved = try record(id) else { throw Failure.notFound }
             return saved

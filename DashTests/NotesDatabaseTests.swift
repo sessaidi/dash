@@ -33,12 +33,13 @@ struct NotesDatabaseTests {
         let created = Date(timeIntervalSince1970: 1_700_000_000.25)
         let modified = Date(timeIntervalSince1970: 1_700_000_100.5)
         let id = NoteID()
-        let note = try db.insert(title: "Plan", body: "# Plan\n\nShip the refund flow.\n", extraFrontMatter: "# owned by a script",
+        let note = try db.insert(title: "Plan", body: "# Plan\n\nShip the refund flow.\n", frontMatter: "---\n# owned by a script\nstatus: Open\n---\n",
                                  created: created, modified: modified, id: id)
         let read = try #require(try db.record(id))
         #expect(read == note)
         #expect(read.kind == .note && read.parentID == nil && read.title == "Plan" && read.version == 1 && read.deleted == nil)
-        #expect(read.body == "# Plan\n\nShip the refund flow.\n" && read.extraFrontMatter == "# owned by a script")
+        #expect(read.body == "# Plan\n\nShip the refund flow.\n" && read.frontMatter == "---\n# owned by a script\nstatus: Open\n---\n")
+        #expect(try db.properties(of: id) == [NoteProperty("status", .text("Open"))])
         #expect(abs(read.created.timeIntervalSince(created)) < 0.001 && abs(read.modified.timeIntervalSince(modified)) < 0.001)
         #expect(read.preview == "Ship the refund flow.")
         #expect(try db.record(NoteID()) == nil)
@@ -168,27 +169,30 @@ struct NotesDatabaseTests {
 
     // MARK: Properties
 
-    @Test func propertiesKeepTheirOrderAndKind() throws {
+    @Test func propertiesAreReadFromTheFrontMatterInOrder() throws {
         let db = try database()
-        let given = [NoteProperty("status", .text("Open")), NoteProperty("tags", .list(["api", "b, c"])), NoteProperty("note", .text(""))]
-        let plan = try db.insert(title: "Plan", properties: given)
-        #expect(try db.properties(of: plan.id) == given)
+        let plan = try db.insert(title: "Plan", frontMatter: "---\nstatus: Open\ntags: [api, \"b, c\"]\nnote:\n---\n")
+        #expect(try db.properties(of: plan.id) == [NoteProperty("status", .text("Open")), NoteProperty("tags", .list(["api", "b, c"])),
+                                                   NoteProperty("note", .text(""))])
         let other = try db.insert(title: "Other")
         #expect(try db.properties(of: other.id).isEmpty)
     }
 
-    @Test func settingOnePropertyLeavesTheOthersInPlace() throws {
+    @Test func settingOnePropertyChangesOnlyItsLines() throws {
         let db = try database()
-        let plan = try db.insert(title: "Plan", properties: [NoteProperty("status", .text("Open")), NoteProperty("owner", .text("Ada")),
-                                                             NoteProperty("tags", .list(["api"]))])
+        let plan = try db.insert(title: "Plan", body: "Body\n", frontMatter: "---\n# kept\nstatus: Open\nowner: Ada\ntags: [api]\n---\n")
         try db.setProperty("status", .text("Done"), of: plan.id)
         try db.setProperty("owner", nil, of: plan.id)
         try db.setProperty("tags", .list([]), of: plan.id)
         let saved = try db.setProperty("due", .text("2026-12-31"), of: plan.id)
+        #expect(saved.frontMatter == "---\n# kept\nstatus: Done\ndue: 2026-12-31\n---\n" && saved.body == "Body\n")
         #expect(try db.properties(of: plan.id) == [NoteProperty("status", .text("Done")), NoteProperty("due", .text("2026-12-31"))])
         #expect(saved.version == 5)
-        try db.setProperties([NoteProperty("kind", .text("guide"))], of: plan.id)
-        #expect(try db.properties(of: plan.id) == [NoteProperty("kind", .text("guide"))])
+        // A note without front matter gets a block; removing its last key takes it away.
+        let bare = try db.insert(title: "Bare", body: "---\nA rule, not front matter.\n---\n")
+        let set = try db.setProperty("status", .text("Open"), of: bare.id)
+        #expect(set.frontMatter == "---\nstatus: Open\n---\n" && set.body == "---\nA rule, not front matter.\n---\n")
+        #expect(try db.setProperty("status", nil, of: bare.id).frontMatter.isEmpty)
         #expect(throws: NotesDatabase.Failure.notFound) { try db.setProperty("status", .text("x"), of: NoteID()) }
     }
 
@@ -251,10 +255,10 @@ struct NotesDatabaseTests {
 
     @Test func replacingAllOfANotesContentIsOneVersion() throws {
         let db = try database()
-        let plan = try db.insert(title: "Plan", body: "v1 [[A]]", properties: [NoteProperty("status", .text("Open"))])
-        let parts = NoteMarkdownParts(properties: [NoteProperty("tags", .list(["x"]))], extraFrontMatter: "# note", body: "v2 [[B]]")
+        let plan = try db.insert(title: "Plan", body: "v1 [[A]]", frontMatter: "---\nstatus: Open\n---\n")
+        let parts = NoteMarkdownParts(frontMatter: "---\n# note\ntags: [x]\n---\n", body: "v2 [[B]]")
         let saved = try db.replaceContent(plan.id, with: parts, expectedVersion: 1)
-        #expect(saved.version == 2 && saved.body == "v2 [[B]]" && saved.extraFrontMatter == "# note" && saved.preview == "v2 [[B]]")
+        #expect(saved.version == 2 && saved.body == "v2 [[B]]" && saved.frontMatter == parts.frontMatter && saved.preview == "v2 [[B]]")
         #expect(try db.properties(of: plan.id) == parts.properties && db.links(from: plan.id) == ["B"])
         #expect(throws: NotesDatabase.Failure.versionConflict(expected: 1, actual: 2)) {
             try db.replaceContent(plan.id, with: parts, expectedVersion: 1)

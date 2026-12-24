@@ -131,13 +131,13 @@ struct NotesStorageTests {
         notes.start(host: try TestHost([notes]))
         try notes.store.create(title: "Plan", markdown: "---\nstatus: Open\n---\nBody\n")
         let sql = try #require(notes.database).sql
-        try sql.execute("ALTER TABLE properties RENAME TO properties_lost")
+        try sql.execute("ALTER TABLE nodes RENAME TO nodes_lost")
         notes.store.reload()
         #expect(notes.store.notes.isEmpty && notes.store.database == nil)
         #expect(notes.notice?.contains("couldn't be read") == true)
         #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
         // Mended: read again.
-        try sql.execute("ALTER TABLE properties_lost RENAME TO properties")
+        try sql.execute("ALTER TABLE nodes_lost RENAME TO nodes")
         notes.stop()
         notes.start(host: try TestHost([notes]))
     }
