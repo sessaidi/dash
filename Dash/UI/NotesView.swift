@@ -56,6 +56,9 @@ struct NotesView: View {
                     if notes.canImportFolderAgain {
                         Button("Bring In the Notes Folder") { notes.importFolderAgain(); model?.reload() }
                     }
+                    if !notes.folderChanges.isEmpty, !notes.isImporting {
+                        Button("Bring In the Changes") { notes.bringFolderChanges() }
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)

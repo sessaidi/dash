@@ -286,4 +286,31 @@ struct NotesStorageTests {
         await notes.importing?.value
         #expect(!notes.isImporting && notes.notice == nil && notes.store.notes.count == 9)
     }
+
+    // MARK: The old folder after the import
+
+    @Test func changesInTheOldFolderAreFoundAndBroughtInWhenAsked() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = notes(vault: vault)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        await notes.importing?.value
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges.isEmpty && notes.notice == nil)
+
+        try "# Inbox\n\nChanged in the folder.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
+        try "New in the folder.\n".write(to: vault.appending(path: "Ideas.md"), atomically: true, encoding: .utf8)
+        notes.stop()
+        notes.start(host: host)
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges == ["Ideas.md", "Inbox.md"])
+        #expect(notes.notice?.contains("changed after") == true)
+
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        #expect(notes.folderChanges.isEmpty && notes.notice == nil)
+        #expect(notes.store.note(titled: "Ideas") != nil)
+        #expect(notes.store.read(try #require(notes.store.note(titled: "Inbox"))) == "# Inbox\n\nChanged in the folder.\n")
+    }
 }

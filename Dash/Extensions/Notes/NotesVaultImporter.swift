@@ -89,6 +89,15 @@ struct NotesVaultImporter: Sendable {
         let sha256: String
     }
 
+    /// The notes in the folder that are new or changed since they were imported, by path.
+    func changedSinceImport(_ snapshot: Snapshot) throws -> [String] {
+        try snapshot.notes.compactMap { file -> String? in
+            let path = Self.path(of: file)
+            guard let data = try? Data(contentsOf: file.url) else { return path }
+            return try database.importSource(path)?.sha256 == SHA256.hash(data: data).hex ? nil : path
+        }.sorted()
+    }
+
     /// Imports on the main actor (tests, small folders).
     @MainActor
     @discardableResult

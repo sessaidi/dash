@@ -34,6 +34,13 @@ final class NotesExtension: DashExtension {
     private(set) var isImporting = false
     /// That import, for tests to wait on.
     @ObservationIgnored private(set) var importing: Task<Void, Never>?
+    /// Notes in the old folder that are new or changed since it was imported (they're never
+    /// brought in on their own: the user decides).
+    private(set) var folderChanges: [String] = []
+    /// What bringing them in couldn't do (a note changed in both places keeps Dash's version).
+    private(set) var folderMessage: String?
+    /// The look at the old folder made at start, for tests to wait on.
+    @ObservationIgnored private(set) var checkingFolder: Task<Void, Never>?
     /// Whether Notes started once in this launch (its database's newness is only checked then).
     @ObservationIgnored private var startedOnce = false
     static let lostDatabase = "Your notes were moved into Dash's notes database, but it's new and empty now. Restore a copy in Settings › Notes › Database, or bring the old notes folder in again."
@@ -165,6 +172,10 @@ final class NotesExtension: DashExtension {
         }
         if case .unavailable(let reason) = store.backing { return reason }
         if isImporting { return "Bringing your notes into Dash's database… They show here once every one is checked." }
+        if !folderChanges.isEmpty {
+            return "Your old notes folder changed after the import: \(folderChanges.count) note\(folderChanges.count == 1 ? "" : "s") new or edited there."
+        }
+        if let folderMessage { return folderMessage }
         if let importError {
             if store.database != nil { return "\(importError). Dash looks again the next time it starts." }
             return "Your notes are still in their folder, because copying them into Dash's database didn't check out: \(importError). Dash tries again the next time it starts."
@@ -215,6 +226,43 @@ final class NotesExtension: DashExtension {
         store.use(.database(database))
         store.purgeDeleted()
         startCopies(afterImport: imported)
+        if !imported, defaults.bool(forKey: "notes.imported") { checkFolder(database) }
+    }
+
+    /// Looks for notes added or changed in the old folder since the import (hashing them in
+    /// the background).
+    private func checkFolder(_ database: NotesDatabase) {
+        folderChanges = []
+        guard FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)) else { return }
+        let importer = NotesVaultImporter(vault: store.vault, database: database)
+        let snapshot = importer.snapshot()
+        checkingFolder = Task { [weak self] in
+            let changes = await Task.detached(priority: .utility) { (try? importer.changedSinceImport(snapshot)) ?? [] }.value
+            self?.folderChanges = changes
+        }
+    }
+
+    /// Brings in what changed in the old folder since the import (the user asked): new notes,
+    /// and changed ones not edited in Dash since; the others are said, not overwritten.
+    func bringFolderChanges() {
+        guard let database = store.database else { return }
+        let importer = NotesVaultImporter(vault: store.vault, database: database)
+        let snapshot = importer.snapshot()
+        isImporting = true
+        importing = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { Result { try importer.run(snapshot) } }.value
+            guard let self else { return }
+            isImporting = false
+            switch result {
+            case .success(let report):
+                folderChanges = []
+                folderMessage = report.conflicts.isEmpty ? nil
+                    : "Changed in both places, so Dash kept its own version: " + report.conflicts.joined(separator: ", ") + "."
+            case .failure(let error):
+                folderMessage = error.localizedDescription
+            }
+            store.reload()
+        }
     }
 
     /// The database is new where notes were expected: the user may bring the old folder in again.
