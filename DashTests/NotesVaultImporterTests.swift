@@ -196,4 +196,46 @@ struct NotesVaultImporterTests {
         let last = try NotesVaultImporter(vault: vault, database: db).run()
         #expect(last.alreadyImported && last.conflicts == ["Roadmap/Q1.md"])
     }
+
+    // MARK: What can't be read, and what isn't a note
+
+    @Test func aFolderThatCantBeReadFailsTheImport() throws {
+        let vault = try Self.makeVault()
+        let meetings = vault.appending(path: "Meetings", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: meetings.path)
+            try? FileManager.default.removeItem(at: vault)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: meetings.path)
+        let db = try NotesDatabase.inMemory()
+        #expect(throws: NotesVaultImporter.Failure.unreadable("Meetings")) { try NotesVaultImporter(vault: vault, database: db).run() }
+        #expect(try db.allRecords().isEmpty && db.meta("import.manifest") == nil)
+    }
+
+    @Test func aVaultThatCantBeReadFailsTheImport() throws {
+        let vault = try Self.makeVault()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vault.path)
+            try? FileManager.default.removeItem(at: vault)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: vault.path)
+        #expect(throws: NotesVaultImporter.Failure.unreadable("")) { try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run() }
+    }
+
+    @Test func filesThatArentNotesAreListed() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try Data([0x89, 0x50]).write(to: vault.appending(path: "Meetings/board.png"))
+        try "# Old style\n".write(to: vault.appending(path: "Guides/Legacy.markdown"), atomically: true, encoding: .utf8)
+        try Data().write(to: vault.appending(path: "Guides/.Offline.md.icloud"))
+        try FileManager.default.createSymbolicLink(at: vault.appending(path: "Shortcut.md"), withDestinationURL: vault.appending(path: "Inbox.md"))
+        try FileManager.default.createDirectory(at: vault.appending(path: "Empty/Deeper", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        let db = try NotesDatabase.inMemory()
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(report.imported == 9)
+        #expect(report.skipped == 0)
+        #expect(report.notImported == ["Empty/", "Empty/Deeper/", "Guides/.Offline.md.icloud", "Guides/Legacy.markdown",
+                                       "Meetings/board.png", "Shortcut.md", "notes.txt"])
+        #expect(try db.meta("import.notImported") == report.notImported.joined(separator: "\n"))
+    }
 }

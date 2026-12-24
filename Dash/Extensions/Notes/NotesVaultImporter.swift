@@ -29,6 +29,10 @@ struct NotesVaultImporter {
         var updated = 0
         var skipped = 0
         var conflicts: [String] = []
+        /// What in the folder isn't a note Dash reads (images, other text files, links, cloud
+        /// placeholders, empty folders), by path ("Folder/" for a folder): never copied, so the
+        /// folder must not go to the Trash while it has any.
+        var notImported: [String] = []
         var alreadyImported = false
     }
 
@@ -40,7 +44,7 @@ struct NotesVaultImporter {
         var errorDescription: String? {
             switch self {
             case .noVault: "There's no notes folder to import."
-            case .unreadable(let path): "“\(path)” couldn't be read as text."
+            case .unreadable(let path): path.isEmpty ? "The notes folder couldn't be read." : "“\(path)” couldn't be read."
             case .verification(let problems): "The imported notes didn't match the folder: " + problems.prefix(5).joined(separator: "; ")
             }
         }
@@ -69,14 +73,18 @@ struct NotesVaultImporter {
         guard FileManager.default.fileExists(atPath: vault.path(percentEncoded: false), isDirectory: &isDirectory), isDirectory.boolValue else {
             throw Failure.noVault
         }
+        // Read on its own first, failing on anything it can't read: what the store lists is
+        // checked against it.
+        let walk = try walk()
         let store = NotesStore(vault: vault)
         store.reload()
         let sources = try store.notes.map(source)
         let bySourcePath = Dictionary(sources.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let manifest = try manifest(sources)
+        func lines(_ key: String) throws -> [String] { try database.meta(key).map { $0.split(separator: "\n").map(String.init) } ?? [] }
         if try database.meta("import.manifest") == manifest {
-            let conflicts = try database.meta("import.conflicts").map { $0.split(separator: "\n").map(String.init) } ?? []
-            return Report(skipped: sources.count, conflicts: conflicts, alreadyImported: true)
+            return Report(skipped: sources.count, conflicts: try lines("import.conflicts"), notImported: try lines("import.notImported"),
+                          alreadyImported: true)
         }
         return try database.sql.transaction {
             let first = try database.allRecords().isEmpty
@@ -84,17 +92,80 @@ struct NotesVaultImporter {
             try importLevel(store.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
             progress.report.views = try importViews(store, progress: &progress)
             progress.report.conflicts.sort()
+            progress.report.notImported = walk.notImported
             try tamper?(database)
-            let problems = try verify(store: store, sources: sources, progress: progress, first: first)
+            var problems = Set(sources.map(\.path)).symmetricDifference(walk.notes).sorted().map { "\($0): listed differently by a second read" }
+            problems += try verify(store: store, sources: sources, progress: progress, first: first)
             guard problems.isEmpty else { throw Failure.verification(problems) }
             try database.setMeta("import.manifest", manifest)
             try database.setMeta("import.conflicts", progress.report.conflicts.joined(separator: "\n"))
+            try database.setMeta("import.notImported", walk.notImported.joined(separator: "\n"))
             try database.setMeta("import.date", ISO8601DateFormatter().string(from: .now))
             return progress.report
         }
     }
 
     // MARK: Reading the vault
+
+    /// The folder as a second, independent read sees it.
+    private struct Walk {
+        /// The notes' paths ("Folder/Title.md").
+        var notes: Set<String> = []
+        var notImported: [String] = []
+    }
+
+    /// Every entry under the vault, read with errors reported: anything that can't be read
+    /// fails the import instead of being left out. Hidden folders (`.git`, `.dash`) are Dash's
+    /// or a tool's, not notes; a hidden cloud placeholder (`.Name.md.icloud`) is a note not
+    /// downloaded yet, so it's listed.
+    private func walk() throws -> Walk {
+        let manager = FileManager.default
+        guard (try? manager.contentsOfDirectory(atPath: vault.path(percentEncoded: false))) != nil else { throw Failure.unreadable("") }
+        let root = vault.resolvingSymlinksInPath().pathComponents
+        func relative(_ url: URL) -> String {
+            let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+            let folder = parent.starts(with: root) ? parent.dropFirst(root.count).joined(separator: "/") : ""
+            return folder.isEmpty ? url.lastPathComponent : "\(folder)/\(url.lastPathComponent)"
+        }
+        var unreadable: String?
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let enumerator = manager.enumerator(at: vault, includingPropertiesForKeys: keys, options: []) { url, _ in
+            if unreadable == nil { unreadable = relative(url) }
+            return true
+        }
+        var walk = Walk()
+        var folders: [String] = []
+        var filled: Set<String> = []
+        while let url = enumerator?.nextObject() as? URL {
+            let path = relative(url), name = url.lastPathComponent
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { unreadable = unreadable ?? path; continue }
+            if name.hasPrefix(".") {
+                if values.isDirectory == true { enumerator?.skipDescendants() } else if name.hasSuffix(".icloud") { walk.notImported.append(path) }
+                if name.hasSuffix(".icloud") { filled.formUnion(Self.ancestors(of: path)) }
+                continue
+            }
+            if values.isSymbolicLink != true, values.isDirectory == true {
+                folders.append(path)
+                continue
+            }
+            if values.isSymbolicLink != true, values.isRegularFile == true, url.pathExtension.lowercased() == "md" {
+                walk.notes.insert(path)
+            } else {
+                walk.notImported.append(path)
+            }
+            filled.formUnion(Self.ancestors(of: path))
+        }
+        if let unreadable { throw Failure.unreadable(unreadable) }
+        walk.notImported += folders.filter { !filled.contains($0) }.map { $0 + "/" }
+        walk.notImported.sort()
+        return walk
+    }
+
+    /// "A/B/c.md" → "A", "A/B".
+    private static func ancestors(of path: String) -> [String] {
+        let parts = path.split(separator: "/").dropLast()
+        return parts.indices.map { parts[...$0].joined(separator: "/") }
+    }
 
     private func source(_ file: NoteFile) throws -> Source {
         let path = Self.path(of: file)
