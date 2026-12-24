@@ -161,7 +161,11 @@ struct CodeIndexer: Sendable {
             report.symbols += kept.symbols.count
             touchedDirectories.formUnion(Self.ancestors(of: path))
         }
-        for path in files { try await process(path, force: false) }
+        var pace = KnowledgePace()
+        for path in files {
+            try await process(path, force: false)
+            await pace.breathe()
+        }
         let current = Set(files)
         let gone = indexed.keys.filter { !current.contains($0) }
         for path in gone where goConstants.removeValue(forKey: path) != nil { constantDirectories.insert(Self.directory(of: path)) }
@@ -170,6 +174,7 @@ struct CodeIndexer: Sendable {
         let readers = known.isEmpty ? [] : try await dependents(of: constantDirectories, gone: gone, files: files, sameFiles: sameFiles)
         for path in files where readers.contains(path) && !parsedPaths.contains(path) {
             try await process(path, force: true)
+            await pace.breathe()
         }
         for path in gone {
             touchedNames.formUnion(try await store.symbolNames(repo: repoID, path: path))

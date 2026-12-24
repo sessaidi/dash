@@ -586,6 +586,7 @@ extension KnowledgeAnalysis {
         let page = 500, cap = 30_000
         var ids = Set<String>()
         var fresh: [(id: String, hash: String, vector: [Float])] = []
+        var pace = KnowledgePace()
         for kind in kinds {
             var offset = 0
             while offset < cap {
@@ -600,6 +601,8 @@ extension KnowledgeAnalysis {
                         return (hash, vector)
                     }
                     guard let item else { continue }
+                    // The embedding keeps two cores busy: the longest part of a first index.
+                    await pace.breathe()
                     fresh.append((node.id, item.hash, item.vector))
                     if fresh.count >= 500 {
                         try await store.setVectors(repo: repo, fresh, removing: [])

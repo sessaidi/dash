@@ -90,7 +90,8 @@ final class KnowledgeExtension: DashExtension {
             counts = (try? await store?.counts()) ?? [:]
         }
         loop?.cancel()
-        loop = Task { [weak self] in
+        // In the background, all of it: work it waits for would be raised to its own priority.
+        loop = Task(priority: .background) { [weak self] in
             try? await Task.sleep(for: .seconds(20))  // after launch settles
             while !Task.isCancelled {
                 // Low Power Mode or a hot Mac: indexing can wait.
@@ -156,7 +157,7 @@ final class KnowledgeExtension: DashExtension {
         if changed || !weighed { try? await store.updateWeights() }
         if ingested || !embedded {
             status = "Reading tickets, docs and notes for meaning…"
-            try? await Task.detached(priority: .utility) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
+            try? await Task.detached(priority: .background) { try await KnowledgeAnalysis.embedEntities(store: store) }.value
             try? await store.setMeta("embed-entities", "1")
         }
         if changed { try? await store.reclaim() }
@@ -165,11 +166,14 @@ final class KnowledgeExtension: DashExtension {
         revision += 1
     }
 
-    /// Off the main actor: parsing a large repository takes a while.
-    nonisolated static func index(_ path: String, store: KnowledgeStore, history: Bool) async throws -> CodeIndexer.Report {
-        try await Task.detached(priority: .utility) {
+    /// Off the main actor: parsing a large repository takes a while. At the caller's priority (what a
+    /// task waits for is raised to its own), so the scheduled refresh runs in the background.
+    nonisolated static func index(_ path: String, store: KnowledgeStore, history: Bool,
+                                 extractors: [any CodeExtractor] = CodeExtractors.all) async throws -> CodeIndexer.Report {
+        try await Task.detached(priority: .background) {
             var indexer = CodeIndexer(root: URL(fileURLWithPath: path), store: store)
             indexer.readHistory = history
+            indexer.extractors = extractors
             let report = try await indexer.index()
             // Modules, flows and vectors follow the code: recomputed when files changed (or never were).
             let analyzed = try await store.meta("analysis-v1:" + indexer.repoID) != nil
@@ -271,7 +275,7 @@ final class KnowledgeExtension: DashExtension {
         let path = url.standardizedFileURL.path
         guard !repositories.contains(path) else { return }
         repositories.append(path)
-        Task { await refresh() }
+        Task(priority: .utility) { await refresh() }
     }
 
     /// Folders where people keep checkouts, searched three levels deep (the Agents code folder first).
