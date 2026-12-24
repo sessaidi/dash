@@ -181,4 +181,21 @@ struct NotesDatabaseStoreTests {
         #expect(store.parent(of: try #require(store.note(id: standup.id)))?.id == meetings.id)
         #expect(store.note(titled: "Meetings 2") == nil)
     }
+
+    @Test func aFolderLeftEmptyGoesAwayAndComesBackWithItsNote() throws {
+        let (store, db) = try make()
+        try store.create(title: "A")
+        let report = try store.create(title: "Report", folder: "Reports")
+        try store.delete(report)
+        #expect(try db.children(of: nil).map(\.title) == ["A"] && store.siblingTitles(in: "") == ["A"])
+        #expect(store.recentlyDeleted().map(\.title) == ["Report"])
+        // Restored: back in its folder.
+        #expect(try store.restore(report.id)?.folder == "Reports")
+        // Emptied by a move: gone too; a new note there makes it again, under its own name.
+        let old = try store.create(title: "X", folder: "Old")
+        try store.move(old, toFolder: "", at: 0)
+        #expect(try db.children(of: nil).map(\.title) == ["X", "A", "Reports"])
+        try store.delete(try #require(store.note(id: report.id)))
+        #expect(try store.create(title: "New", folder: "Reports").folder == "Reports")
+    }
 }

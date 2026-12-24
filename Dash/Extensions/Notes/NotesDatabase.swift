@@ -369,7 +369,7 @@ final class NotesDatabase {
     func recentlyDeleted() throws -> [NoteRecord] {
         let columns = Self.columns.split(separator: ", ").map { "n.\($0)" }.joined(separator: ", ")
         return try sql.rows("""
-            SELECT \(columns) FROM nodes n WHERE n.deleted IS NOT NULL
+            SELECT \(columns) FROM nodes n WHERE n.deleted IS NOT NULL AND n.kind = 'note'
             AND NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = n.parent_id AND p.deleted = n.deleted)
             ORDER BY n.deleted DESC, n.title
             """).compactMap(Self.record)
@@ -382,6 +382,10 @@ final class NotesDatabase {
     func restore(_ id: NoteID) throws -> NoteRecord {
         try sql.transaction {
             guard let node = try record(id), let deleted = node.deleted else { throw Failure.notFound }
+            // A folder that went away when this note left it comes back with it.
+            if let parent = try node.parentID.flatMap({ try record($0) }), parent.kind == .folder, parent.deleted != nil {
+                try restore(parent.id)
+            }
             let parentIsLive = try node.parentID.flatMap { try record($0) }.map { $0.deleted == nil } ?? false
             let parent = parentIsLive ? node.parentID : nil
             let title = try uniqueTitle(node.title, in: parent, excluding: id)
@@ -394,6 +398,17 @@ final class NotesDatabase {
             try renumber(try children(of: parent).map(\.id))
             guard let restored = try record(id) else { throw Failure.notFound }
             return restored
+        }
+    }
+
+    /// Folders with nothing live in them go too (a folder exists for its notes): set aside like
+    /// deleted notes, so a note restored into one brings it back.
+    func pruneEmptyFolders(at date: Date = .now) throws {
+        try sql.transaction {
+            while try sql.run("""
+                UPDATE nodes SET deleted = ? WHERE kind = 'folder' AND deleted IS NULL
+                AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = nodes.id AND c.deleted IS NULL)
+                """, date) > 0 {}
         }
     }
 

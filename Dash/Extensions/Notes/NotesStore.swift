@@ -353,6 +353,7 @@ final class NotesStore {
             } catch NotesDatabase.Failure.titleTaken {
                 throw ToolError("“\(folder.isEmpty ? "The top level" : folder)” already has a page named “\(note.title)”.")
             }
+            try database.pruneEmptyFolders()
             reload()
             return self.note(id: note.id) ?? note
         }
@@ -547,6 +548,7 @@ final class NotesStore {
     func delete(_ note: NoteFile) throws {
         if let database = try writableDatabase() {
             try database.softDelete(note.id)
+            try database.pruneEmptyFolders()
             reload()
             return
         }
