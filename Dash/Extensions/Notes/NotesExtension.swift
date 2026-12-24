@@ -53,6 +53,8 @@ final class NotesExtension: DashExtension {
     var openNoteEditing = false
     /// Set to a title to have the Notes view open that note (Claude's view_show).
     var openRequest: String?
+    /// Set to a note's id to have the Notes view open it (a `dash://note/<id>` link).
+    var openIDRequest: NoteID?
     /// The collection the Notes view shows (its id), remembered across launches.
     var selectedCollection: String { didSet { defaults.set(selectedCollection, forKey: "notes.collection") } }
     /// Bumped to bring the Notes view back to its collection (closing the open note).
@@ -263,6 +265,14 @@ final class NotesExtension: DashExtension {
             }
             store.reload()
         }
+    }
+
+    /// Asks the Notes view to open the note a `dash://note/<id>/…` address names, wherever
+    /// it is now; false when it isn't one, or no live note has that id.
+    func requestOpen(_ url: URL) -> Bool {
+        guard let id = NotesStore.noteID(in: url), store.note(id: id) != nil else { return false }
+        openIDRequest = id
+        return true
     }
 
     /// The database is new where notes were expected: the user may bring the old folder in again.

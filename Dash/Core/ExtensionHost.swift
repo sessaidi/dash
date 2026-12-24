@@ -390,6 +390,15 @@ final class ExtensionHost: ExtensionContext {
         return note.url
     }
 
+    /// Opens a `dash://note/<id>/…` address in Notes (what `createNote` returns, a knowledge
+    /// node's link); false when it isn't one or the note is gone.
+    @discardableResult
+    func openNoteLink(_ url: URL) -> Bool {
+        guard let notes = ext(NotesExtension.self), isEnabled(notes), notes.requestOpen(url) else { return false }
+        mainView = "notes"
+        return true
+    }
+
     /// A new note that never replaces one: a taken title gets a number ("Plan 2"), as when the
     /// user adds a note. Queued actions run without the user's approval, so they use this one.
     func createNewNote(title: String, markdown: String, folder: String?) throws -> URL {

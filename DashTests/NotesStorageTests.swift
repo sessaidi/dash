@@ -272,6 +272,8 @@ struct NotesStorageTests {
         notes.start(host: host)
         await notes.importing?.value
         host.setEnabled(notes, false)
+        // The turned-off list is Dash's own setting, shared by every test: put it back.
+        defer { host.setEnabled(notes, true) }
         #expect(throws: (any Error).self) { try host.createNote(title: "Report", markdown: "x", folder: nil) }
         #expect(throws: (any Error).self) { try host.createNewNote(title: "Report", markdown: "x", folder: nil) }
         #expect(notes.store.note(titled: "Report") == nil)
@@ -312,5 +314,23 @@ struct NotesStorageTests {
         #expect(notes.folderChanges.isEmpty && notes.notice == nil)
         #expect(notes.store.note(titled: "Ideas") != nil)
         #expect(notes.store.read(try #require(notes.store.note(titled: "Inbox"))) == "# Inbox\n\nChanged in the folder.\n")
+    }
+
+    @Test func aDashNoteLinkOpensItsNote() async throws {
+        let notes = notes()
+        let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "notes-link-\(UUID())")!),
+                                     extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
+        notes.start(host: host)
+        await notes.importing?.value
+        let url = try host.createNote(title: "Weekly report", markdown: "# Report\n", folder: nil)
+        let note = try #require(notes.store.note(titled: "Weekly report"))
+        #expect(NotesStore.noteID(in: url) == note.id)
+        // Renamed since: the id still finds it.
+        try notes.store.rename(note, to: "Weekly report (old)")
+        host.mainView = "page"
+        #expect(host.openNoteLink(url) && host.mainView == "notes" && notes.openIDRequest == note.id)
+        #expect(!host.openNoteLink(URL(string: "dash://note/\(NoteID())/Gone.md")!))
+        #expect(!host.openNoteLink(URL(string: "https://example.com/note")!))
+        #expect(NotesStore.noteID(in: URL(string: "dash://ask?q=hi")!) == nil)
     }
 }

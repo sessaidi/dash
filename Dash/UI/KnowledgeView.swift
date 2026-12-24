@@ -282,7 +282,10 @@ private struct KnowledgeDetail: View {
             Button("Reveal in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
         }
         if let url = URL(string: node.url), !node.url.isEmpty {
-            Button("Open Link", systemImage: "safari") { NSWorkspace.shared.open(url) }
+            Button("Open Link", systemImage: "safari") {
+                // A note's dash://note link opens in this window, not through Launch Services.
+                if !((knowledge.host as? ExtensionHost)?.openNoteLink(url) ?? false) { NSWorkspace.shared.open(url) }
+            }
         }
         if node.kind == "directory" || node.kind == "repo" {
             Button {

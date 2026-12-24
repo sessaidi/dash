@@ -92,6 +92,14 @@ struct DashApp: App {
                 .modelContainer(host.container)
                 // dash://ask?q=… links: sent to Dashii once Dash has booted.
                 .onOpenURL { url in
+                    // dash://note/<id>/… : the note, wherever it is now.
+                    if NotesStore.noteID(in: url) != nil {
+                        Task {
+                            while !boot.finished { try? await Task.sleep(for: .milliseconds(200)) }
+                            host.openNoteLink(url)
+                        }
+                        return
+                    }
                     guard let link = AskLink(url) else { return }
                     Task {
                         while !boot.finished { try? await Task.sleep(for: .milliseconds(200)) }

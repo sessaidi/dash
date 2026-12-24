@@ -113,6 +113,12 @@ final class NotesStore {
         if case .database(let database) = backing { database } else { nil }
     }
 
+    /// The note a `dash://note/<id>/…` address names; nil for any other address.
+    nonisolated static func noteID(in url: URL) -> NoteID? {
+        guard url.scheme == "dash", url.host() == "note" else { return nil }
+        return url.pathComponents.dropFirst().first.flatMap(NoteID.init)
+    }
+
     /// A note's address: `dash://note/<id>/<Title>.md` (its last component is still the file name).
     nonisolated static func url(of id: NoteID, title: String) -> URL {
         var components = URLComponents()

@@ -81,6 +81,12 @@ struct NotesView: View {
             syncOpenNote()
         }
         // Claude asked to show a note.
+        // A `dash://note/<id>` link.
+        .task(id: notes.openIDRequest) {
+            guard let id = notes.openIDRequest else { return }
+            notes.openIDRequest = nil
+            if let note = store.note(id: id) { open(note) }
+        }
         .task(id: notes.openRequest) {
             guard let title = notes.openRequest else { return }
             notes.openRequest = nil
