@@ -77,6 +77,30 @@ final class NotesExtension: DashExtension {
         }
     }
 
+    /// Asks where to put a Markdown copy of every note, then writes it there in a new folder
+    /// ("Dash Notes <date>"), in the layout the notes folder had. Returns what was written.
+    @discardableResult
+    func exportMarkdownWithPanel() throws -> NotesMarkdownExporter.Report? {
+        guard let database = store.database else { return nil }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Export Here"
+        panel.message = "Your notes are written as Markdown files in a new folder here."
+        guard panel.runModal() == .OK, let parent = panel.url else { return nil }
+        let stamp = Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        var folder = parent.appending(path: "Dash Notes \(stamp)", directoryHint: .isDirectory)
+        var number = 2
+        while FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) {
+            folder = parent.appending(path: "Dash Notes \(stamp) \(number)", directoryHint: .isDirectory)
+            number += 1
+        }
+        let report = try NotesMarkdownExporter(database: database).export(to: folder)
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
+        return report
+    }
+
     /// What Notes says above its notes when they aren't in their database as they should be.
     var notice: String? {
         if let databaseError {
@@ -338,6 +362,7 @@ private struct NotesSettings: View {
     let notes: NotesExtension
     @State private var exporting = false
     @State private var templates = false
+    @State private var exported: String?
 
     var body: some View {
         SettingsPage("Notes", "Where notes are kept, and how Dashii helps with them.") {
@@ -350,6 +375,14 @@ private struct NotesSettings: View {
                     Text("\(notes.store.notes.count) notes").foregroundStyle(.secondary)
                 }
                 if !inDatabase { vaultRow }
+                if inDatabase {
+                    SettingsRow("Export as Markdown", exported ?? "Every note as a Markdown file, in folders, as they were in the notes folder.") {
+                        Button("Export…") {
+                            do { exported = try notes.exportMarkdownWithPanel().map { "Exported \($0.notes) notes." } ?? exported } catch { exported = error.localizedDescription }
+                        }
+                        .disabled(notes.store.notes.isEmpty)
+                    }
+                }
                 SettingsRow("Export as PDF", "Choose individual notes or export your entire vault.") {
                     Button("Export…") { exporting = true }.disabled(notes.store.notes.isEmpty)
                 }

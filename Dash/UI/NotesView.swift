@@ -148,6 +148,7 @@ struct NotesView: View {
             if store.database == nil {
                 Button("Show Vault in Finder", systemImage: "folder") { NSWorkspace.shared.open(store.vault) }
             } else {
+                Button("Export All as Markdown…", systemImage: "square.and.arrow.up") { attempt { try notes.exportMarkdownWithPanel() } }
                 Button("Recently Deleted…", systemImage: "trash") { showingDeleted = true }
             }
         })
