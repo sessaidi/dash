@@ -164,7 +164,7 @@ struct NoteRow: Identifiable, Hashable {
     /// The first lines of the body, for cards.
     let preview: String
 
-    var id: URL { note.url }
+    var id: NoteID { note.id }
 
     static func == (a: NoteRow, b: NoteRow) -> Bool { a.note == b.note && a.matter == b.matter }
     func hash(into hasher: inout Hasher) { hasher.combine(note) }
@@ -343,7 +343,7 @@ extension NotesStore {
     @discardableResult
     func setProperty(_ key: String, _ value: NoteFrontMatter.Value?, on note: NoteFile) throws -> NoteFile {
         try write(NoteFrontMatter.setting(key, value, in: read(note)), to: note)
-        return notes.first { $0.url == note.url } ?? note
+        return self.note(id: note.id) ?? note
     }
 
     // MARK: View files

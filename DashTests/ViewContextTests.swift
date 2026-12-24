@@ -23,10 +23,16 @@ struct ViewContextTests {
         defer { try? notes.store.delete(parent) }
         host.mainView = "notes"
         #expect(ViewContext.summary(host: host) == "Notes, no note open.")
-        notes.openNote = child.title
+        // Another note shares the title: the open one is still the one named.
+        let other = try notes.store.create(title: "gcloud", folder: "Elsewhere \(UUID().uuidString.prefix(4))")
+        defer { try? notes.store.delete(other) }
+        notes.openNote = child.id
         notes.openNoteEditing = false
         let summary = ViewContext.summary(host: host)
         #expect(summary.contains("“gcloud” is open, a sub-note of “\(parent.title)”, in preview"))
+        // Renamed by Dashii while open: still the open note.
+        _ = try notes.store.rename(child, to: "gcloud setup")
+        #expect(ViewContext.summary(host: host).contains("“gcloud setup” is open"))
     }
 
     @Test func showOpensNotesAndPages() async throws {

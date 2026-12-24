@@ -18,8 +18,9 @@ final class NotesExtension: DashExtension {
                                      category: .productivity, homepage: "https://github.com/sessaidi/dash")
 
     let store: NotesStore
-    /// The note open in the Notes view (so Claude knows what "this note" is), and whether it's being edited.
-    var openNote: String?
+    /// The note open in the Notes view (so Dashii knows what "this note" is), and whether it's
+    /// being edited. An id: two notes in different folders can share a title.
+    var openNote: NoteID?
     var openNoteEditing = false
     /// Set to a title to have the Notes view open that note (Claude's view_show).
     var openRequest: String?

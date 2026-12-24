@@ -10,7 +10,12 @@ struct NotesView: View {
     let notes: NotesExtension
     @Environment(ExtensionHost.self) private var host
     @Environment(ChatSession.self) private var chat
-    @State private var selection: NoteFile?
+    /// The open note, by id: looked up again on every use, so a rename or move (by the user or
+    /// Dashii) never leaves the editor saving to where the note was.
+    @State private var selection: NoteID?
+    /// The open note's title as last read from the store, to tell a rename made elsewhere from
+    /// a title being typed.
+    @State private var knownTitle = ""
     /// The collection on screen when no note is open.
     @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
@@ -29,8 +34,8 @@ struct NotesView: View {
 
     var body: some View {
         Group {
-            if let selection {
-                editor(selection)
+            if let note = selection.flatMap(store.note(id:)) {
+                editor(note)
             } else if let model {
                 collectionView(model)
             } else {
@@ -83,21 +88,20 @@ struct NotesView: View {
         notes.openNote = nil
     }
 
-    /// The vault changed (Dashii's notes_update, notes_append, an answer, a move): follow the open
-    /// note to where it is now and show its new text, unless there are edits not saved yet.
+    /// The vault changed (Dashii's notes_update, notes_append, an answer, a move): show the open
+    /// note's new title and text, unless there are edits not saved yet.
     private func syncOpenNote() {
         guard let selection else { return }
-        guard let current = store.resolve(selection) else {
-            // Trashed or renamed elsewhere: nothing left to show or save.
+        guard let current = store.note(id: selection) else {
+            // Trashed: nothing left to show or save.
             saveTask?.cancel()
             self.selection = nil
             notes.openNote = nil
             buffer = NoteBuffer()
             return
         }
-        if current.url != selection.url {
-            self.selection = current
-            notes.openNote = current.title
+        if current.title != knownTitle {
+            knownTitle = current.title
             title = current.title
         }
         buffer.diskChanged(store.read(current))
@@ -219,7 +223,7 @@ struct NotesView: View {
                             preview = false
                             let text = buffer.text
                             buffer.text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : text.hasSuffix("\n") ? "\n" : "\n\n") + component.example + "\n"
-                            scheduleSave(note)
+                            scheduleSave(note.id)
                         }
                     }
                 } label: {
@@ -267,7 +271,7 @@ struct NotesView: View {
                             // Markdown plus components; task boxes and interactive components edit the note.
                             NoteRenderer(source: buffer.text, noteTitle: note.title) { updated in
                                 buffer.text = updated
-                                save(updated, to: note)
+                                save(updated, to: note.id)
                             }
                             backlinks(note)
                         }
@@ -295,8 +299,8 @@ struct NotesView: View {
                     await apply(action, to: selected, in: note)
                 }
                 // A fresh editor (and undo history) per note: undoing into another note's text corrupts it.
-                .id(note.url)
-                .onChange(of: buffer.text) { scheduleSave(note) }
+                .id(note.id)
+                .onChange(of: buffer.text) { scheduleSave(note.id) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -332,10 +336,11 @@ struct NotesView: View {
 
     private func open(_ note: NoteFile) {
         flush()
-        selection = note
-        notes.openNote = note.title
+        selection = note.id
+        notes.openNote = note.id
         buffer.load(store.read(note))
         title = note.title
+        knownTitle = note.title
         error = nil
     }
 
@@ -362,7 +367,7 @@ struct NotesView: View {
     private func delete(_ note: NoteFile) {
         attempt {
             try store.delete(note)
-            if selection == note { selection = nil; buffer = NoteBuffer(); notes.openNote = nil }
+            if selection == note.id { selection = nil; buffer = NoteBuffer(); notes.openNote = nil }
         }
     }
 
@@ -371,9 +376,8 @@ struct NotesView: View {
         do {
             flush()
             let renamed = try store.rename(note, to: title)
-            selection = renamed
             title = renamed.title
-            notes.openNote = renamed.title
+            knownTitle = renamed.title
         } catch {
             self.error = error.localizedDescription
             title = note.title
@@ -394,29 +398,30 @@ struct NotesView: View {
     }
 
     /// Saves edits after a pause. Text that came from the file (a reload) isn't an edit and isn't written back.
-    private func scheduleSave(_ note: NoteFile) {
+    private func scheduleSave(_ id: NoteID) {
         saveTask?.cancel()
         guard buffer.isEdited else { return }
         let snapshot = buffer.text
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, selection?.url == note.url, snapshot != buffer.saved else { return }
-            save(snapshot, to: note)
+            guard !Task.isCancelled, selection == id, snapshot != buffer.saved else { return }
+            save(snapshot, to: id)
         }
     }
 
     private func flush() {
         saveTask?.cancel()
         saveTask = nil
-        // A note that was moved, renamed or trashed is no longer at its old path: don't recreate it there.
-        guard let selection, FileManager.default.fileExists(atPath: selection.url.path(percentEncoded: false)) else { return }
-        if buffer.isEdited { save(buffer.text, to: selection) }
+        guard let selection, buffer.isEdited else { return }
+        save(buffer.text, to: selection)
     }
 
-    private func save(_ snapshot: String, to note: NoteFile) {
+    /// Writes to the note where it is now. A trashed one isn't brought back.
+    private func save(_ snapshot: String, to id: NoteID) {
+        guard let note = store.note(id: id) else { return }
         do {
             try store.write(snapshot, to: note)
-            if selection?.url == note.url { buffer.didSave(snapshot) }
+            if selection == id { buffer.didSave(snapshot) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -459,21 +464,21 @@ struct NotesView: View {
             defer { working = nil }
             do {
                 let result = try await notes.run(action, title: note.title, text: current)
-                // Renamed, moved or trashed meanwhile: writing to the old path would bring it back.
-                guard FileManager.default.fileExists(atPath: note.url.path(percentEncoded: false)) else {
-                    self.error = "“\(note.title)” was renamed, moved or deleted while \(action.title.lowercased()) ran; the result wasn't saved."
+                // Trashed meanwhile: writing would bring it back. A rename or move is followed.
+                guard let current = store.note(id: note.id) else {
+                    self.error = "“\(note.title)” was deleted while \(action.title.lowercased()) ran; the result wasn't saved."
                     return
                 }
                 // The user may have opened another note meanwhile: build on this note's own text.
-                let base = selection?.url == note.url ? buffer.text : store.read(note)
+                let base = selection == note.id ? buffer.text : store.read(current)
                 let updated: String
                 switch action {
                 case .summarize: updated = "> [!summary]\n" + result.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n\n" + base
                 case .continueWriting: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + result + "\n"
                 case .actionItems: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + "## Action items\n" + result + "\n"
                 }
-                if selection?.url == note.url { buffer.text = updated }
-                save(updated, to: note)
+                if selection == note.id { buffer.text = updated }
+                save(updated, to: note.id)
             } catch {
                 self.error = error.localizedDescription
             }

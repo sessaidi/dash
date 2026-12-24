@@ -9,7 +9,7 @@ struct NotesTableView<RowMenu: View>: View {
     let open: (NoteFile) -> Void
     @ViewBuilder let menu: (NoteFile) -> RowMenu
     @State private var collapsed: Set<String> = []
-    @State private var hovered: URL?
+    @State private var hovered: NoteID?
     /// The width the table has; spare room goes to the title (up to 520) then to the other columns.
     @State private var available: CGFloat = 0
 

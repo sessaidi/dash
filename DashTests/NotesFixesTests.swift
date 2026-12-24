@@ -203,9 +203,10 @@ struct NotesFixesTests {
         #expect(value(.text("Open"), "Open", "Done", .select) == .text("Done"))
         #expect(value(.text("Open"), "Open", nil, .select) == nil)
 
-        let payload = NotesBoardView<EmptyView>.payload(NoteFile(url: URL(fileURLWithPath: "/v/A.md"), modified: .now, folder: ""), column: "Open")
-        #expect(NotesBoardView<EmptyView>.dragged(payload) == ("/v/A.md", "Open"))
-        #expect(NotesBoardView<EmptyView>.dragged(NotesBoardView<EmptyView>.payload(NoteFile(url: URL(fileURLWithPath: "/v/A.md"), modified: .now, folder: ""), column: nil)) == ("/v/A.md", nil))
+        let dragged = NoteFile(url: URL(fileURLWithPath: "/v/A.md"), modified: .now, folder: "")
+        #expect(NotesBoardView<EmptyView>.dragged(NotesBoardView<EmptyView>.payload(dragged, column: "Open")) == (dragged.id, "Open"))
+        #expect(NotesBoardView<EmptyView>.dragged(NotesBoardView<EmptyView>.payload(dragged, column: nil)) == (dragged.id, nil))
+        #expect(NotesBoardView<EmptyView>.dragged("/v/A.md\n=Open").id == nil)
 
         let store = store()
         defer { try? FileManager.default.removeItem(at: store.vault) }

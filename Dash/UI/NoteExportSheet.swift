@@ -24,7 +24,7 @@ struct NoteExportSheet: View {
     }
 
     @State private var scope = Scope.note
-    @State private var chosen: Set<URL> = []
+    @State private var chosen: Set<NoteID> = []
     @State private var options = NotePDFOptions()
     @State private var openAfter = true
     @State private var working = false
@@ -40,9 +40,9 @@ struct NoteExportSheet: View {
                 }
                 .pickerStyle(.radioGroup)
                 if scope == .chosen {
-                    List(store.notes, id: \.url) { note in
-                        Toggle(isOn: Binding(get: { chosen.contains(note.url) },
-                                             set: { if $0 { chosen.insert(note.url) } else { chosen.remove(note.url) } })) {
+                    List(store.notes) { note in
+                        Toggle(isOn: Binding(get: { chosen.contains(note.id) },
+                                             set: { if $0 { chosen.insert(note.id) } else { chosen.remove(note.id) } })) {
                             Text(note.folder.isEmpty ? note.title : "\(note.folder)/\(note.title)")
                         }
                     }
@@ -85,7 +85,7 @@ struct NoteExportSheet: View {
         .onAppear {
             options.title = current?.title ?? "Notes"
             options.author = host.ext(HomeExtension.self)?.userName ?? ""
-            if let current { chosen = [current.url] } else { scope = .all }
+            if let current { chosen = [current.id] } else { scope = .all }
         }
     }
 
@@ -96,7 +96,7 @@ struct NoteExportSheet: View {
         case .withSubNotes:
             guard let current else { return [] }
             return [current] + descendants(of: current)
-        case .chosen: return ordered(store.notes.filter { chosen.contains($0.url) })
+        case .chosen: return ordered(store.notes.filter { chosen.contains($0.id) })
         case .all: return ordered(store.notes)
         }
     }

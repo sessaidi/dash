@@ -9,11 +9,10 @@ enum ViewContext {
     static func summary(host: ExtensionHost) -> String {
         switch host.mainView {
         case "notes":
-            guard let notes = host.ext(NotesExtension.self), let title = notes.openNote else { return "Notes, no note open." }
-            let note = notes.store.note(titled: title)
-            let parent = note.flatMap { notes.store.parent(of: $0) }.map { ", a sub-note of “\($0.title)”" } ?? ""
-            let children = note.map { notes.store.children(of: $0).map(\.title) } ?? []
-            return "Notes: the note “\(title)” is open\(parent), \(notes.openNoteEditing ? "in the editor" : "in preview")"
+            guard let notes = host.ext(NotesExtension.self), let note = notes.openNote.flatMap(notes.store.note(id:)) else { return "Notes, no note open." }
+            let parent = notes.store.parent(of: note).map { ", a sub-note of “\($0.title)”" } ?? ""
+            let children = notes.store.children(of: note).map(\.title)
+            return "Notes: the note “\(note.title)” is open\(parent), \(notes.openNoteEditing ? "in the editor" : "in preview")"
                 + (children.isEmpty ? "." : "; its sub-notes: \(children.map { "“\($0)”" }.joined(separator: ", ")).")
         case "knowledge":
             return "The Knowledge view."
@@ -37,10 +36,10 @@ enum ViewContext {
             ) { _ in
                 switch host.mainView {
                 case "notes":
-                    guard let notes = host.ext(NotesExtension.self), let title = notes.openNote, let note = notes.store.note(titled: title) else {
+                    guard let notes = host.ext(NotesExtension.self), let note = notes.openNote.flatMap(notes.store.note(id:)) else {
                         return ["view": "notes", "note": .null]
                     }
-                    return ["view": "notes", "note": .string(title), "editing": .bool(notes.openNoteEditing),
+                    return ["view": "notes", "note": .string(note.title), "editing": .bool(notes.openNoteEditing),
                             "parent": notes.store.parent(of: note).map { .string($0.title) } ?? .null,
                             "sub_notes": .array(notes.store.children(of: note).map { .string($0.title) }),
                             "markdown": .string(notes.store.read(note))]

@@ -2,6 +2,22 @@ import DashKit
 import Foundation
 import Observation
 
+/// What identifies a note for as long as it exists: renames and moves keep it, so the editor,
+/// a board drag or an export choice never point at a file that moved away.
+struct NoteID: Hashable, Codable, Sendable, CustomStringConvertible {
+    let uuid: UUID
+
+    init(_ uuid: UUID = UUID()) { self.uuid = uuid }
+
+    /// Parses the form `description` gives.
+    init?(_ string: String) {
+        guard let uuid = UUID(uuidString: string) else { return nil }
+        self.uuid = uuid
+    }
+
+    var description: String { uuid.uuidString.lowercased() }
+}
+
 /// A row of the notes tree: a note (maybe with sub-notes) or a plain folder.
 struct NoteNode: Identifiable, Hashable {
     let id: String
@@ -16,7 +32,8 @@ struct NoteFile: Identifiable, Hashable {
     let modified: Date
     /// When the file was made (the modification date when the disk doesn't say).
     var created: Date?
-    var id: URL { url }
+    /// The note's identity; the store keeps it across renames and moves.
+    var id = NoteID()
     /// File name without `.md`: what `[[wikilinks]]` refer to.
     var title: String { url.deletingPathExtension().lastPathComponent }
     /// The folder inside the vault ("" at the top level).
@@ -38,6 +55,10 @@ final class NotesStore {
     @ObservationIgnored private var texts: [URL: (stamp: FileStamp, text: String)] = [:]
     @ObservationIgnored private var textBytes = 0
     @ObservationIgnored private var memoryPressure: ActivitySubscription?
+    /// Each note's id by its path inside the vault: kept while Dash runs, carried along by
+    /// renames and moves (with the sub-notes'), so an id keeps pointing at the same note.
+    @ObservationIgnored private var ids: [String: NoteID] = [:]
+    @ObservationIgnored private var byID: [NoteID: NoteFile] = [:]
     /// Past this many bytes of cached text, the cache starts over.
     static let textCacheLimit = 32 << 20
 
@@ -79,7 +100,26 @@ final class NotesStore {
 
     func setVault(_ url: URL) {
         vault = url
+        ids = [:]
         reload()
+    }
+
+    /// A note's path inside the vault, "Folder/Title.md": what its id is kept by.
+    private static func key(folder: String, file: String) -> String {
+        folder.isEmpty ? file : "\(folder)/\(file)"
+    }
+
+    /// The note with this id, wherever it is now; nil once it's gone.
+    func note(id: NoteID) -> NoteFile? { byID[id] }
+
+    /// Carries the ids of a note and its sub-notes from where they were to `folder/title`.
+    private func carryIDs(of note: NoteFile, toFolder folder: String, title: String) {
+        let (old, new) = (Self.key(folder: note.folder, file: note.url.lastPathComponent), Self.key(folder: folder, file: "\(title).md"))
+        let (oldFolder, newFolder) = (String(old.dropLast(3)) + "/", String(new.dropLast(3)) + "/")
+        for (path, id) in ids where path == old || path.hasPrefix(oldFolder) {
+            ids[path] = nil
+            ids[path == old ? new : newFolder + path.dropFirst(oldFolder.count)] = id
+        }
     }
 
     /// Re-reads the vault (every `.md`, newest first). Hidden files and folders (`.git`) are skipped.
@@ -95,9 +135,15 @@ final class NotesStore {
             let root = vault.resolvingSymlinksInPath().pathComponents
             let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
             let folder = parent.starts(with: root) ? parent.dropFirst(root.count).joined(separator: "/") : ""
-            found.append(NoteFile(url: url, modified: values.contentModificationDate ?? .distantPast, created: values.creationDate, folder: folder))
+            let path = Self.key(folder: folder, file: url.lastPathComponent)
+            let id = ids[path] ?? NoteID()
+            ids[path] = id
+            found.append(NoteFile(url: url, modified: values.contentModificationDate ?? .distantPast, created: values.creationDate, id: id, folder: folder))
         }
         notes = found.sorted { $0.modified > $1.modified }
+        byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let paths = Set(found.map { Self.key(folder: $0.folder, file: $0.url.lastPathComponent) })
+        ids = ids.filter { paths.contains($0.key) }
         let present = Set(found.map(\.url))
         if texts.keys.contains(where: { !present.contains($0) }) {
             texts = texts.filter { present.contains($0.key) }
@@ -214,6 +260,7 @@ final class NotesStore {
         if FileManager.default.fileExists(atPath: children.path) {
             try FileManager.default.moveItem(at: children, to: directory.appending(path: note.title, directoryHint: .isDirectory))
         }
+        carryIDs(of: note, toFolder: folder, title: note.title)
         // The sub-pages' arrangement moves with them.
         for key in order.keys where key == own || key.hasPrefix(own + "/") {
             order[newOwn + key.dropFirst(own.count)] = order.removeValue(forKey: key)
@@ -222,7 +269,7 @@ final class NotesStore {
         reload(keepingOrder: true)
         arrange(note.title, in: folder, at: index)
         saveOrder()
-        return notes.first { $0.url.standardizedFileURL == destination.standardizedFileURL } ?? note
+        return self.note(id: note.id) ?? note
     }
 
     /// Levels in a note's subtree, counting itself (1 when it has no sub-pages).
@@ -292,6 +339,7 @@ final class NotesStore {
         if FileManager.default.fileExists(atPath: children.path) {
             try FileManager.default.moveItem(at: children, to: url.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory))
         }
+        carryIDs(of: note, toFolder: note.folder, title: name)
         // Keep its place, and its sub-pages' arrangement.
         let own = childFolder(note)
         let renamed = note.folder.isEmpty ? name : "\(note.folder)/\(name)"
@@ -301,7 +349,7 @@ final class NotesStore {
         order[note.folder] = order[note.folder]?.map { $0 == note.title ? name : $0 }
         reload(keepingOrder: true)
         saveOrder()
-        return notes.first { $0.url.standardizedFileURL == url.standardizedFileURL } ?? note
+        return self.note(id: note.id) ?? note
     }
 
     /// Moves the note, and its sub-notes, to the Trash (recoverable).
@@ -395,10 +443,10 @@ final class NotesStore {
         return notes.filter { $0.title.localizedCaseInsensitiveContains(query) || read($0).localizedCaseInsensitiveContains(query) }
     }
 
-    /// Where a note is now: the same file, else the only note with its title (it was moved).
-    /// Nil when it's gone or its title is ambiguous.
+    /// Where a note is now: the note with its id, else the one at its path, else the only note
+    /// with its title (moved outside Dash). Nil when it's gone or its title is ambiguous.
     func resolve(_ note: NoteFile) -> NoteFile? {
-        if let same = notes.first(where: { $0.url == note.url }) { return same }
+        if let same = byID[note.id] ?? notes.first(where: { $0.url == note.url }) { return same }
         let named = notes.filter { $0.title.caseInsensitiveCompare(note.title) == .orderedSame }
         return named.count == 1 ? named[0] : nil
     }

@@ -59,7 +59,7 @@ struct NotesBoardView<CardMenu: View>: View {
         .frame(width: large ? 280 : 220, alignment: .top)
         .background(target == group.id ? AnyShapeStyle(color.opacity(0.12)) : AnyShapeStyle(.quinary), in: .rect(cornerRadius: 12))
         .dropDestination(for: String.self) { payloads, _ in
-            guard let payload = payloads.first.map(Self.dragged), let row = model.rows.first(where: { $0.note.url.path == payload.path }) else { return false }
+            guard let payload = payloads.first.map(Self.dragged), let row = model.rows.first(where: { $0.note.id == payload.id }) else { return false }
             model.move(row, key: key, from: payload.column, to: group.value)
             return true
         } isTargeted: { inside in
@@ -67,15 +67,15 @@ struct NotesBoardView<CardMenu: View>: View {
         }
     }
 
-    /// What a dragged card carries: the note's path, then the column it's dragged from.
+    /// What a dragged card carries: the note's id, then the column it's dragged from.
     static func payload(_ note: NoteFile, column: String?) -> String {
-        note.url.path + "\n" + (column.map { "=" + $0 } ?? "")
+        note.id.description + "\n" + (column.map { "=" + $0 } ?? "")
     }
 
-    static func dragged(_ payload: String) -> (path: String, column: String?) {
+    static func dragged(_ payload: String) -> (id: NoteID?, column: String?) {
         let parts = payload.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         let column = parts.count > 1 && parts[1].hasPrefix("=") ? String(parts[1].dropFirst()) : nil
-        return (String(parts.first ?? ""), column)
+        return (parts.first.flatMap { NoteID(String($0)) }, column)
     }
 
     private func card(_ row: NoteRow, columnKey: String, column: String?) -> some View {
