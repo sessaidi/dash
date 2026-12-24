@@ -40,11 +40,23 @@ struct NoteFile: Identifiable, Hashable {
     let folder: String
 }
 
-/// The notes vault: plain Markdown files in a folder (easy to sync with git), linked with
-/// `[[Title]]`. Dash reads and writes the files directly; nothing is kept elsewhere.
+/// Dash's notes, linked with `[[Title]]`: in the notes database once they were imported, else
+/// plain Markdown files in a folder (the vault). Either way the views see the same notes (with a
+/// folder path and a title), the same order and the same Markdown.
 @MainActor
 @Observable
 final class NotesStore {
+    /// What holds the notes.
+    enum Backing {
+        /// The vault folder's files (before the import, or while it can't be verified).
+        case files
+        case database(NotesDatabase)
+        /// The notes database couldn't be opened: no notes, nothing written, the reason said.
+        case unavailable(String)
+    }
+
+    private(set) var backing = Backing.files
+    /// The folder of `.md` files: the notes themselves with `.files`, where they came from after.
     private(set) var vault: URL
     private(set) var notes: [NoteFile] = []
     /// Hand-arranged order of each folder's pages (folder → titles), from `.dash/order.json`.
@@ -62,9 +74,33 @@ final class NotesStore {
     /// Past this many bytes of cached text, the cache starts over.
     static let textCacheLimit = 32 << 20
 
+    /// The database's records and Markdown (with its version), while backed by the database.
+    @ObservationIgnored private var records: [NoteID: NoteRecord] = [:]
+    @ObservationIgnored private var markdown: [NoteID: (version: Int, text: String)] = [:]
+
     init(vault: URL) {
         self.vault = vault
         memoryPressure = DashResources.onMemoryPressure { [weak self] _ in self?.forgetTexts() }
+    }
+
+    /// Notes from the database; `vault` is only where they once came from.
+    convenience init(database: NotesDatabase, vault: URL) {
+        self.init(vault: vault)
+        backing = .database(database)
+        reload()
+    }
+
+    var database: NotesDatabase? {
+        if case .database(let database) = backing { database } else { nil }
+    }
+
+    /// A note's address: `dash://note/<id>/<Title>.md` (its last component is still the file name).
+    nonisolated static func url(of id: NoteID, title: String) -> URL {
+        var components = URLComponents()
+        components.scheme = "dash"
+        components.host = "note"
+        components.path = "/\(id)/\(title).md"
+        return components.url ?? URL(string: "dash://note/\(id)")!
     }
 
     /// When a file last changed and how big it is: enough to tell a cached text is current.
@@ -88,6 +124,7 @@ final class NotesStore {
     func forgetTexts() {
         texts = [:]
         textBytes = 0
+        markdown = [:]
     }
 
     static var defaultVault: URL {
@@ -122,8 +159,42 @@ final class NotesStore {
         }
     }
 
-    /// Re-reads the vault (every `.md`, newest first). Hidden files and folders (`.git`) are skipped.
+    /// Re-reads the notes, newest first.
     func reload() {
+        switch backing {
+        case .files: reloadFiles()
+        case .database(let database): reloadDatabase(database)
+        case .unavailable:
+            notes = []
+            order = [:]
+            byID = [:]
+        }
+    }
+
+    /// The database's live notes, each with its folder path; every level's order is its positions.
+    private func reloadDatabase(_ database: NotesDatabase) {
+        let all = (try? database.allRecords()) ?? []
+        records = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var paths: [NoteID: String] = [:]
+        func path(_ record: NoteRecord) -> String {
+            if let known = paths[record.id] { return known }
+            let parent = record.parentID.flatMap { records[$0] }
+            let folder = parent.map { path($0).isEmpty ? $0.title : path($0) + "/" + $0.title } ?? ""
+            paths[record.id] = folder
+            return folder
+        }
+        let found = all.filter { $0.kind == .note }.map { record in
+            NoteFile(url: Self.url(of: record.id, title: record.title), modified: record.modified, created: record.created,
+                     id: record.id, folder: path(record))
+        }
+        notes = found.sorted { $0.modified > $1.modified }
+        byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        order = Dictionary(grouping: all) { path($0) }.mapValues { $0.sorted { $0.position < $1.position }.map(\.title) }
+        markdown = markdown.filter { records[$0.key]?.version == $0.value.version }
+    }
+
+    /// Re-reads the vault (every `.md`). Hidden files and folders (`.git`) are skipped.
+    private func reloadFiles() {
         // The vault folder is created by the first note, not by looking.
         let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey, .isRegularFileKey]
         let enumerator = FileManager.default.enumerator(at: vault, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
@@ -292,6 +363,17 @@ final class NotesStore {
     }
 
     func read(_ note: NoteFile) -> String {
+        switch backing {
+        case .files: break
+        case .database(let database):
+            guard let record = records[note.id] else { return "" }
+            if let cached = markdown[note.id], cached.version == record.version { return cached.text }
+            let text = NoteMarkdownCodec.encode(NoteMarkdownParts(properties: (try? database.properties(of: note.id)) ?? [],
+                                                                  extraFrontMatter: record.extraFrontMatter, body: record.body))
+            markdown[note.id] = (record.version, text)
+            return text
+        case .unavailable: return ""
+        }
         guard let stamp = FileStamp(note.url) else { return "" }
         if let cached = texts[note.url], cached.stamp == stamp { return cached.text }
         let text = (try? String(contentsOf: note.url, encoding: .utf8)) ?? ""
