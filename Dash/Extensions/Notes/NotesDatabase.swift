@@ -348,6 +348,30 @@ final class NotesDatabase {
         }
     }
 
+    // MARK: Collection views
+
+    /// What a collection's views are kept under: "all-notes", or "node:<id>" for a folder's
+    /// (or a note's sub-notes') collection, so a rename keeps them.
+    static func collectionID(_ node: NoteID?) -> String {
+        node.map { "node:\($0)" } ?? "all-notes"
+    }
+
+    /// A collection's saved views and definitions (`NoteCollectionFile` as JSON); nil when never saved.
+    func view(_ collectionID: String) throws -> String? {
+        try connection.scalar("SELECT json FROM collection_views WHERE collection_id = ?", .text(collectionID)).string
+    }
+
+    func setView(_ json: String, for collectionID: String) throws {
+        try connection.run("INSERT OR REPLACE INTO collection_views(collection_id, json) VALUES (?, ?)", .text(collectionID), .text(json))
+    }
+
+    /// Every saved view, by collection.
+    func views() throws -> [String: String] {
+        Dictionary(try connection.query("SELECT collection_id, json FROM collection_views").map {
+            ($0["collection_id"].string ?? "", $0["json"].string ?? "")
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// `title`, or "title 2", "title 3"… whichever no live sibling has (ignoring case).
     func uniqueTitle(_ title: String, in parent: NoteID?, excluding id: NoteID? = nil) throws -> String {
         var candidate = title

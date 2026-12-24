@@ -201,4 +201,19 @@ struct NotesDatabaseTests {
         #expect(throws: NotesDatabase.Failure.notFound) { try db.softDelete(plan.id) }
         #expect(throws: NotesDatabase.Failure.notFound) { try db.updateBody(step.id, "x") }
     }
+
+    // MARK: Views and bookkeeping
+
+    @Test func collectionViewsAreKeptByCollection() throws {
+        let db = try database()
+        let folder = try db.insert(.folder, title: "Meetings")
+        #expect(NotesDatabase.collectionID(nil) == "all-notes")
+        #expect(NotesDatabase.collectionID(folder.id) == "node:\(folder.id)")
+        #expect(try db.view(NotesDatabase.collectionID(folder.id)) == nil)
+        try db.setView(#"{"current":"board"}"#, for: NotesDatabase.collectionID(folder.id))
+        try db.setView(#"{"current":"table"}"#, for: "all-notes")
+        try db.setView(#"{"current":"table","views":{}}"#, for: NotesDatabase.collectionID(folder.id))
+        #expect(try db.view(NotesDatabase.collectionID(folder.id)) == #"{"current":"table","views":{}}"#)
+        #expect(try db.views() == ["all-notes": #"{"current":"table"}"#, "node:\(folder.id)": #"{"current":"table","views":{}}"#])
+    }
 }
