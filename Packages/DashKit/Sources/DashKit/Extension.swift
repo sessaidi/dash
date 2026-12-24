@@ -341,8 +341,11 @@ public protocol ExtensionContext: AnyObject, Sendable {
     /// Saves the user's choice for one task (nil resets it to the task's defaults), so an
     /// extension's own settings page can offer the model and effort pickers too.
     func setAIChoice(_ choice: AITaskChoice?, task: String, scope: AIScope)
-    /// Writes a Markdown note into the user's notes vault (e.g. a meeting's notes) and returns
-    /// its file. `folder` is a sub-folder of the vault, created if needed.
+    /// Writes a Markdown note into the user's notes (e.g. a meeting's notes) and returns its
+    /// address: `dash://note/<id>/<Title>.md` once notes are in Dash's database (opening it
+    /// shows the note in Dash; its last path component is still the note's file name), a
+    /// `file://` URL while they're still files in a folder. `folder` is a folder in the notes,
+    /// created if needed.
     func createNote(title: String, markdown: String, folder: String?) throws -> URL
     /// Runs an agent now ("<extension id>.<agent id>") and returns its report.
     func runAgent(_ id: String, reason: String) async throws -> AgentReport

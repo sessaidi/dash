@@ -90,7 +90,12 @@ public final class TestHost: ExtensionContext, @unchecked Sendable {
 
     public func createNote(title: String, markdown: String, folder: String?) throws -> URL {
         notes.append((title, markdown, folder))
-        return FileManager.default.temporaryDirectory.appending(path: "\(title).md")
+        // As Dash answers once notes are in its database.
+        var address = URLComponents()
+        address.scheme = "dash"
+        address.host = "note"
+        address.path = "/\(UUID().uuidString.lowercased())/\(title).md"
+        return address.url!
     }
     public func aiSettings(_ scope: AIScope, tasks: [AITask]) -> AISettings {
         AISettings(tasks: tasks, choices: aiChoices[scope] ?? [:], scope: scope)
