@@ -60,7 +60,7 @@ struct NotesVaultImporterTests {
     @Test func theVaultIsImportedAsNotesShowsIt() throws {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
-        let db = try NotesDatabase(url: nil)
+        let db = try NotesDatabase.inMemory()
         let report = try NotesVaultImporter(vault: vault, database: db).run()
         #expect(report.imported == 9 && report.folders == 3 && report.views == 2 && report.byteExact == 8)
         #expect(report.updated == 0 && report.skipped == 0 && report.conflicts.isEmpty && !report.alreadyImported)
@@ -99,13 +99,13 @@ struct NotesVaultImporterTests {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
         let before = try Self.snapshot(vault)
-        try NotesVaultImporter(vault: vault, database: try NotesDatabase(url: nil)).run()
+        try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run()
         #expect(try Self.snapshot(vault) == before)
     }
 
     @Test func aMissingVaultIsAnError() throws {
         let missing = FileManager.default.temporaryDirectory.appending(path: "dash-no-vault-\(UUID().uuidString)", directoryHint: .isDirectory)
-        #expect(throws: NotesVaultImporter.Failure.noVault) { try NotesVaultImporter(vault: missing, database: try NotesDatabase(url: nil)).run() }
+        #expect(throws: NotesVaultImporter.Failure.noVault) { try NotesVaultImporter(vault: missing, database: try NotesDatabase.inMemory()).run() }
         #expect(!FileManager.default.fileExists(atPath: missing.path))
     }
 
@@ -115,7 +115,7 @@ struct NotesVaultImporterTests {
     private func problems(after tamper: @escaping (NotesDatabase) throws -> Void) throws -> (problems: [String], db: NotesDatabase) {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
-        let db = try NotesDatabase(url: nil)
+        let db = try NotesDatabase.inMemory()
         var importer = NotesVaultImporter(vault: vault, database: db)
         importer.tamper = tamper
         do {
@@ -154,7 +154,7 @@ struct NotesVaultImporterTests {
     @Test func runningTwiceOnTheSameFolderChangesNothing() throws {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
-        let db = try NotesDatabase(url: nil)
+        let db = try NotesDatabase.inMemory()
         try NotesVaultImporter(vault: vault, database: db).run()
         let before = try db.allRecords().sorted { $0.id.description < $1.id.description }
         let again = try NotesVaultImporter(vault: vault, database: db).run()
@@ -165,7 +165,7 @@ struct NotesVaultImporterTests {
     @Test func aChangedFolderBringsOnlyWhatChangedAndNeverOverwritesDashEdits() throws {
         let vault = try Self.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }
-        let db = try NotesDatabase(url: nil)
+        let db = try NotesDatabase.inMemory()
         try NotesVaultImporter(vault: vault, database: db).run()
         let roadmap = try top(db, "Roadmap")
         let q1 = try #require(try db.children(of: roadmap.id).first)

@@ -78,7 +78,7 @@ struct NotesVaultImporter {
             let conflicts = try database.meta("import.conflicts").map { $0.split(separator: "\n").map(String.init) } ?? []
             return Report(skipped: sources.count, conflicts: conflicts, alreadyImported: true)
         }
-        return try database.connection.transaction {
+        return try database.sql.transaction {
             let first = try database.allRecords().isEmpty
             var progress = Progress()
             try importLevel(store.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)

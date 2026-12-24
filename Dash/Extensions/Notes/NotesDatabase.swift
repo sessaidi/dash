@@ -1,3 +1,4 @@
+import DashKit
 import Foundation
 
 /// A row of the notes database: a note (with its Markdown body, sub-notes as children) or a
@@ -48,12 +49,12 @@ struct NoteImportSource: Equatable, Sendable {
     let imported: Date
 }
 
-/// Dash's notes, in their own SQLite file (`notes.sqlite`), apart from Dash's other stores so a
-/// bad migration can't touch them. Notes and folders form a tree (`parent_id`, `position`);
+/// Dash's notes, in the database Notes declares (`notes`, owned: Dash creates it, runs
+/// `migrations` and keeps copies). Notes and folders form a tree (`parent_id`, `position`);
 /// titles are unique among live siblings, ignoring case. Used from one place at a time (the
 /// notes store, on the main actor; the importer).
 final class NotesDatabase {
-    let connection: SQLiteConnection
+    let sql: SQLDatabase
 
     static let schemaVersion = 1
 
@@ -73,15 +74,14 @@ final class NotesDatabase {
         }
     }
 
-    /// `url` nil keeps everything in memory (tests).
-    init(url: URL?) throws {
-        connection = try SQLiteConnection(url: url)
-        try connection.migrate(Self.migrations)
+    /// Wraps the notes database Dash opened and migrated (`host.database("notes", of:)`).
+    init(_ sql: SQLDatabase) {
+        self.sql = sql
     }
 
-    static var migrations: [SQLiteMigration] { [
-        SQLiteMigration(version: 1) { db in
-            try db.execute("""
+    /// The schema, step by step. A step that shipped is never edited: add the next.
+    static let migrations = [
+        SQLMigration(1, """
                 CREATE TABLE nodes(
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL CHECK (kind IN ('note', 'folder')),
@@ -137,27 +137,26 @@ final class NotesDatabase {
                 CREATE TRIGGER nodes_fts_delete AFTER DELETE ON nodes BEGIN
                     DELETE FROM nodes_fts WHERE id = old.id;
                 END;
-                """)
-        },
-    ] }
+                """),
+    ]
 
     // MARK: Reading
 
     private static let columns = "id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified, version, deleted"
 
     func record(_ id: NoteID) throws -> NoteRecord? {
-        try connection.query("SELECT \(Self.columns) FROM nodes WHERE id = ?", .text(id.description)).first.flatMap(Self.record)
+        try sql.rows("SELECT \(Self.columns) FROM nodes WHERE id = ?", id).first.flatMap(Self.record)
     }
 
     /// The live children of `parent` (nil: the top level) in their order.
     func children(of parent: NoteID?) throws -> [NoteRecord] {
-        try connection.query("SELECT \(Self.columns) FROM nodes WHERE ifnull(parent_id, '') = ? AND deleted IS NULL ORDER BY position, title",
-                             .text(parent?.description ?? "")).compactMap(Self.record)
+        try sql.rows("SELECT \(Self.columns) FROM nodes WHERE ifnull(parent_id, '') = ? AND deleted IS NULL ORDER BY position, title",
+                             parent?.description ?? "").compactMap(Self.record)
     }
 
     /// Every live note and folder.
     func allRecords() throws -> [NoteRecord] {
-        try connection.query("SELECT \(Self.columns) FROM nodes WHERE deleted IS NULL").compactMap(Self.record)
+        try sql.rows("SELECT \(Self.columns) FROM nodes WHERE deleted IS NULL").compactMap(Self.record)
     }
 
     /// The titles of a node's ancestors, the top level's first.
@@ -171,14 +170,14 @@ final class NotesDatabase {
         return titles
     }
 
-    private static func record(_ row: SQLiteRow) -> NoteRecord? {
-        guard let id = row["id"].string.flatMap(NoteID.init), let kind = row["kind"].string.flatMap(NoteRecord.Kind.init) else { return nil }
-        return NoteRecord(id: id, kind: kind, parentID: row["parent_id"].string.flatMap(NoteID.init), title: row["title"].string ?? "",
-                          position: row["position"].int ?? 0, body: row["body"].string ?? "",
-                          extraFrontMatter: row["extra_front_matter"].string ?? "", preview: row["preview"].string ?? "",
-                          created: Date(timeIntervalSince1970: row["created"].double ?? 0),
-                          modified: Date(timeIntervalSince1970: row["modified"].double ?? 0),
-                          version: row["version"].int ?? 1, deleted: row["deleted"].double.map(Date.init(timeIntervalSince1970:)))
+    private static func record(_ row: SQLRow) -> NoteRecord? {
+        guard let id = row.string("id").flatMap(NoteID.init), let kind = row.string("kind").flatMap(NoteRecord.Kind.init) else { return nil }
+        return NoteRecord(id: id, kind: kind, parentID: row.string("parent_id").flatMap(NoteID.init), title: row.string("title") ?? "",
+                          position: row.int("position") ?? 0, body: row.string("body") ?? "",
+                          extraFrontMatter: row.string("extra_front_matter") ?? "", preview: row.string("preview") ?? "",
+                          created: Date(timeIntervalSince1970: row.double("created") ?? 0),
+                          modified: Date(timeIntervalSince1970: row.double("modified") ?? 0),
+                          version: row.int("version") ?? 1, deleted: row.double("deleted").map(Date.init(timeIntervalSince1970:)))
     }
 
     // MARK: Writing
@@ -189,18 +188,18 @@ final class NotesDatabase {
     func insert(_ kind: NoteRecord.Kind = .note, title: String, in parent: NoteID? = nil, at index: Int? = nil,
                 body: String = "", extraFrontMatter: String = "", properties: [NoteProperty] = [], created: Date = .now, modified: Date? = nil,
                 id: NoteID = NoteID(), uniquing: Bool = true) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             if let parent, try record(parent).map({ $0.deleted == nil }) != true { throw Failure.notFound }
             let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let base = wanted.isEmpty ? "Untitled" : wanted
             let unique = uniquing ? try uniqueTitle(base, in: parent) : base
             guard try !isTaken(unique, in: parent) else { throw Failure.titleTaken(unique) }
-            try connection.run("""
+            try sql.run("""
                 INSERT INTO nodes(id, kind, parent_id, title, position, body, extra_front_matter, preview, created, modified)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, .text(id.description), .text(kind.rawValue), SQLiteValue(parent?.description), .text(unique), .integer(Int64.max),
-                .text(body), .text(extraFrontMatter), .text(NoteRow.preview(of: body)),
-                .real(created.timeIntervalSince1970), .real((modified ?? created).timeIntervalSince1970))
+                """, id, kind.rawValue, parent, unique, Int64.max,
+                body, extraFrontMatter, NoteRow.preview(of: body),
+                created, modified ?? created)
             var order = try children(of: parent).map(\.id).filter { $0 != id }
             order.insert(id, at: min(max(index ?? order.count, 0), order.count))
             try renumber(order)
@@ -215,13 +214,13 @@ final class NotesDatabase {
     /// `expectedVersion`, a note changed since that version isn't overwritten.
     @discardableResult
     func updateBody(_ id: NoteID, _ body: String, expectedVersion: Int? = nil, modified: Date = .now) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
             if let expectedVersion, expectedVersion != node.version {
                 throw Failure.versionConflict(expected: expectedVersion, actual: node.version)
             }
-            try connection.run("UPDATE nodes SET body = ?, preview = ?, modified = ?, version = version + 1 WHERE id = ?",
-                               .text(body), .text(NoteRow.preview(of: body)), .real(modified.timeIntervalSince1970), .text(id.description))
+            try sql.run("UPDATE nodes SET body = ?, preview = ?, modified = ?, version = version + 1 WHERE id = ?",
+                               body, NoteRow.preview(of: body), modified, id)
             try saveLinks(of: id, body: body)
             guard let saved = try record(id) else { throw Failure.notFound }
             return saved
@@ -230,18 +229,18 @@ final class NotesDatabase {
 
     /// A note's properties in their order.
     func properties(of id: NoteID) throws -> [NoteProperty] {
-        try connection.query("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", .text(id.description)).map { row in
-            let text = row["value"].string ?? ""
-            guard row["is_list"].int == 1 else { return NoteProperty(row["key"].string ?? "", .text(text)) }
+        try sql.rows("SELECT key, value, is_list FROM properties WHERE note_id = ? ORDER BY position", id).map { row in
+            let text = row.string("value") ?? ""
+            guard row.int("is_list") == 1 else { return NoteProperty(row.string("key") ?? "", .text(text)) }
             let items = (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
-            return NoteProperty(row["key"].string ?? "", .list(items))
+            return NoteProperty(row.string("key") ?? "", .list(items))
         }
     }
 
     /// Replaces all of a note's properties (a new version).
     @discardableResult
     func setProperties(_ properties: [NoteProperty], of id: NoteID, modified: Date = .now) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
             try writeProperties(properties, of: id)
             return try touch(id, modified: modified)
@@ -252,7 +251,7 @@ final class NotesDatabase {
     /// list removes it.
     @discardableResult
     func setProperty(_ key: String, _ value: NoteFrontMatter.Value?, of id: NoteID, modified: Date = .now) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
             var list = try properties(of: id)
             let kept = value.flatMap { $0.items.isEmpty ? nil : NoteProperty(key, $0) }
@@ -267,22 +266,22 @@ final class NotesDatabase {
     }
 
     private func writeProperties(_ properties: [NoteProperty], of id: NoteID) throws {
-        try connection.run("DELETE FROM properties WHERE note_id = ?", .text(id.description))
+        try sql.run("DELETE FROM properties WHERE note_id = ?", id)
         for (position, property) in properties.enumerated() {
             let (value, isList): (String, Bool)
             switch property.value {
             case .list(let items): (value, isList) = (String(decoding: try JSONEncoder().encode(items), as: UTF8.self), true)
             case .text(let text): (value, isList) = (text, false)
             }
-            try connection.run("INSERT OR REPLACE INTO properties(note_id, key, position, value, is_list) VALUES (?, ?, ?, ?, ?)",
-                               .text(id.description), .text(property.key), .integer(Int64(position)), .text(value),
-                               .integer(isList ? 1 : 0))
+            try sql.run("INSERT OR REPLACE INTO properties(note_id, key, position, value, is_list) VALUES (?, ?, ?, ?, ?)",
+                               id, property.key, position, value,
+                               isList)
         }
     }
 
     /// A new version of the note, changed at `modified`.
     private func touch(_ id: NoteID, modified: Date) throws -> NoteRecord {
-        try connection.run("UPDATE nodes SET modified = ?, version = version + 1 WHERE id = ?", .real(modified.timeIntervalSince1970), .text(id.description))
+        try sql.run("UPDATE nodes SET modified = ?, version = version + 1 WHERE id = ?", modified, id)
         guard let node = try record(id) else { throw Failure.notFound }
         return node
     }
@@ -290,9 +289,9 @@ final class NotesDatabase {
     /// Replaces a note's body, extra front matter lines and properties at once: one new version.
     @discardableResult
     func replaceContent(_ id: NoteID, with parts: NoteMarkdownParts, expectedVersion: Int? = nil, modified: Date = .now) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             try updateBody(id, parts.body, expectedVersion: expectedVersion, modified: modified)
-            try connection.run("UPDATE nodes SET extra_front_matter = ? WHERE id = ?", .text(parts.extraFrontMatter), .text(id.description))
+            try sql.run("UPDATE nodes SET extra_front_matter = ? WHERE id = ?", parts.extraFrontMatter, id)
             try writeProperties(parts.properties, of: id)
             guard let saved = try record(id) else { throw Failure.notFound }
             return saved
@@ -301,35 +300,35 @@ final class NotesDatabase {
 
     /// The titles a note's `[[links]]` point at.
     func links(from id: NoteID) throws -> [String] {
-        try connection.query("SELECT target_title FROM links WHERE source_id = ? ORDER BY target_title", .text(id.description))
-            .compactMap { $0["target_title"].string }
+        try sql.rows("SELECT target_title FROM links WHERE source_id = ? ORDER BY target_title", id)
+            .compactMap { $0.string("target_title") }
     }
 
     /// The live notes linking to `title` (ignoring case), by title.
     func backlinks(to title: String) throws -> [NoteID] {
-        try connection.query("""
+        try sql.rows("""
             SELECT n.id FROM links l JOIN nodes n ON n.id = l.source_id
             WHERE l.target_title = ? AND n.deleted IS NULL ORDER BY n.title
-            """, .text(title)).compactMap { $0["id"].string.flatMap(NoteID.init) }
+            """, title).compactMap { $0.string("id").flatMap(NoteID.init) }
     }
 
     private func saveLinks(of id: NoteID, body: String) throws {
-        try connection.run("DELETE FROM links WHERE source_id = ?", .text(id.description))
+        try sql.run("DELETE FROM links WHERE source_id = ?", id)
         for target in NotesStore.links(in: body) where !target.isEmpty {
-            try connection.run("INSERT OR IGNORE INTO links(source_id, target_title) VALUES (?, ?)", .text(id.description), .text(target))
+            try sql.run("INSERT OR IGNORE INTO links(source_id, target_title) VALUES (?, ?)", id, target)
         }
     }
 
     /// Gives a note or folder another title, exactly (a taken one throws). A blank title changes nothing.
     @discardableResult
     func rename(_ id: NoteID, to title: String, modified: Date = .now) throws -> NoteRecord {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
             let wanted = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !wanted.isEmpty, wanted != node.title else { return node }
             guard try !isTaken(wanted, in: node.parentID, excluding: id) else { throw Failure.titleTaken(wanted) }
-            try connection.run("UPDATE nodes SET title = ?, modified = ? WHERE id = ?",
-                               .text(wanted), .real(modified.timeIntervalSince1970), .text(id.description))
+            try sql.run("UPDATE nodes SET title = ?, modified = ? WHERE id = ?",
+                               wanted, modified, id)
             guard let renamed = try record(id) else { throw Failure.notFound }
             return renamed
         }
@@ -338,7 +337,7 @@ final class NotesDatabase {
     /// Moves a note or folder, with everything under it, into `parent` (nil: the top level) at
     /// `index` (clamped). Its title must be free there; it can't go inside itself.
     func move(_ id: NoteID, to parent: NoteID?, at index: Int) throws {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
             var ancestor = parent
             while let current = ancestor {
@@ -348,7 +347,7 @@ final class NotesDatabase {
             }
             if parent != node.parentID {
                 guard try !isTaken(node.title, in: parent, excluding: id) else { throw Failure.titleTaken(node.title) }
-                try connection.run("UPDATE nodes SET parent_id = ? WHERE id = ?", SQLiteValue(parent?.description), .text(id.description))
+                try sql.run("UPDATE nodes SET parent_id = ? WHERE id = ?", parent, id)
                 try renumber(try children(of: node.parentID).map(\.id))
             }
             var order = try children(of: parent).map(\.id).filter { $0 != id }
@@ -360,12 +359,12 @@ final class NotesDatabase {
     /// Sends a note or folder, with everything under it, to Recently Deleted: hidden from the
     /// tree, its title free again, its rows kept until purged.
     func softDelete(_ id: NoteID, at date: Date = .now) throws {
-        try connection.transaction {
+        try sql.transaction {
             guard let node = try record(id), node.deleted == nil else { throw Failure.notFound }
-            try connection.run("""
+            try sql.run("""
                 WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN subtree s ON n.parent_id = s.id)
                 UPDATE nodes SET deleted = ? WHERE id IN subtree AND deleted IS NULL
-                """, .text(id.description), .real(date.timeIntervalSince1970))
+                """, id, date)
             try renumber(try children(of: node.parentID).map(\.id))
         }
     }
@@ -380,49 +379,49 @@ final class NotesDatabase {
 
     /// A collection's saved views and definitions (`NoteCollectionFile` as JSON); nil when never saved.
     func view(_ collectionID: String) throws -> String? {
-        try connection.scalar("SELECT json FROM collection_views WHERE collection_id = ?", .text(collectionID)).string
+        try sql.row("SELECT json FROM collection_views WHERE collection_id = ?", collectionID)?.string("json")
     }
 
     func setView(_ json: String, for collectionID: String) throws {
-        try connection.run("INSERT OR REPLACE INTO collection_views(collection_id, json) VALUES (?, ?)", .text(collectionID), .text(json))
+        try sql.run("INSERT OR REPLACE INTO collection_views(collection_id, json) VALUES (?, ?)", collectionID, json)
     }
 
     /// Every saved view, by collection.
     func views() throws -> [String: String] {
-        Dictionary(try connection.query("SELECT collection_id, json FROM collection_views").map {
-            ($0["collection_id"].string ?? "", $0["json"].string ?? "")
+        Dictionary(try sql.rows("SELECT collection_id, json FROM collection_views").map {
+            ($0.string("collection_id") ?? "", $0.string("json") ?? "")
         }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: Import bookkeeping
 
     func meta(_ key: String) throws -> String? {
-        try connection.scalar("SELECT value FROM meta WHERE key = ?", .text(key)).string
+        try sql.row("SELECT value FROM meta WHERE key = ?", key)?.string("value")
     }
 
     func setMeta(_ key: String, _ value: String) throws {
-        try connection.run("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", .text(key), .text(value))
+        try sql.run("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", key, value)
     }
 
     func importSource(_ path: String) throws -> NoteImportSource? {
-        try connection.query("SELECT * FROM import_sources WHERE path = ?", .text(path)).first.map(Self.importSource)
+        try sql.rows("SELECT * FROM import_sources WHERE path = ?", path).first.map(Self.importSource)
     }
 
     /// Every imported file, by path.
     func importSources() throws -> [NoteImportSource] {
-        try connection.query("SELECT * FROM import_sources ORDER BY path").map(Self.importSource)
+        try sql.rows("SELECT * FROM import_sources ORDER BY path").map(Self.importSource)
     }
 
     func recordImportSource(path: String, sha256: String, node: NoteID?, version: Int, at date: Date = .now) throws {
-        try connection.run("INSERT OR REPLACE INTO import_sources(path, sha256, node_id, version, imported) VALUES (?, ?, ?, ?, ?)",
-                           .text(path), .text(sha256), SQLiteValue(node?.description), .integer(Int64(version)),
-                           .real(date.timeIntervalSince1970))
+        try sql.run("INSERT OR REPLACE INTO import_sources(path, sha256, node_id, version, imported) VALUES (?, ?, ?, ?, ?)",
+                           path, sha256, node, version,
+                           date)
     }
 
-    private static func importSource(_ row: SQLiteRow) -> NoteImportSource {
-        NoteImportSource(path: row["path"].string ?? "", sha256: row["sha256"].string ?? "",
-                         nodeID: row["node_id"].string.flatMap(NoteID.init), version: row["version"].int ?? 1,
-                         imported: Date(timeIntervalSince1970: row["imported"].double ?? 0))
+    private static func importSource(_ row: SQLRow) -> NoteImportSource {
+        NoteImportSource(path: row.string("path") ?? "", sha256: row.string("sha256") ?? "",
+                         nodeID: row.string("node_id").flatMap(NoteID.init), version: row.int("version") ?? 1,
+                         imported: Date(timeIntervalSince1970: row.double("imported") ?? 0))
     }
 
     /// `title`, or "title 2", "title 3"… whichever no live sibling has (ignoring case).
@@ -437,16 +436,21 @@ final class NotesDatabase {
     }
 
     private func isTaken(_ title: String, in parent: NoteID?, excluding id: NoteID? = nil) throws -> Bool {
-        try connection.scalar("""
-            SELECT count(*) FROM nodes WHERE ifnull(parent_id, '') = ? AND title = ? COLLATE NOCASE AND deleted IS NULL AND id != ?
-            """, .text(parent?.description ?? ""), .text(title), .text(id?.description ?? "")).int ?? 0 > 0
+        try sql.row("""
+            SELECT count(*) AS n FROM nodes WHERE ifnull(parent_id, '') = ? AND title = ? COLLATE NOCASE AND deleted IS NULL AND id != ?
+            """, parent?.description ?? "", title, id?.description ?? "")?.int("n") ?? 0 > 0
     }
 
     /// Gives `ids` the positions 0, 1, 2… in that order.
     private func renumber(_ ids: [NoteID]) throws {
         for (position, id) in ids.enumerated() {
-            try connection.run("UPDATE nodes SET position = ? WHERE id = ? AND position != ?",
-                               .integer(Int64(position)), .text(id.description), .integer(Int64(position)))
+            try sql.run("UPDATE nodes SET position = ? WHERE id = ? AND position != ?",
+                               position, id, position)
         }
     }
+}
+
+/// A note's id is stored as its lowercase UUID text.
+extension NoteID: SQLConvertible {
+    var sqlValue: SQLValue { .text(description) }
 }

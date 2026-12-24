@@ -1,18 +1,28 @@
+@_spi(DashHost) import DashKit
 import Foundation
 import Testing
 @testable import Dash
 
+extension NotesDatabase {
+    /// A notes database in memory, migrated as Dash would (tests).
+    static func inMemory() throws -> NotesDatabase {
+        let sql = try SQLDatabase(url: nil)
+        try sql.migrate(NotesDatabase.migrations)
+        return NotesDatabase(sql)
+    }
+}
+
 /// The notes database (schema v1), in memory: the tree, positions, unique titles, bodies,
 /// properties, links, deletion, views and import bookkeeping.
 struct NotesDatabaseTests {
-    private func database() throws -> NotesDatabase { try NotesDatabase(url: nil) }
+    private func database() throws -> NotesDatabase { try NotesDatabase.inMemory() }
 
     // MARK: Schema and tree
 
     @Test func aNewDatabaseIsAtSchemaVersionOne() throws {
         let db = try database()
-        #expect(try db.connection.userVersion() == NotesDatabase.schemaVersion)
-        let tables = try db.connection.query("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").compactMap { $0["name"].string }
+        #expect(try db.sql.version == NotesDatabase.schemaVersion)
+        let tables = try db.sql.rows("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").compactMap { $0.string("name") }
         for table in ["nodes", "properties", "links", "revisions", "collection_views", "import_sources", "meta", "nodes_fts"] {
             #expect(tables.contains(table), "missing \(table)")
         }
@@ -147,7 +157,7 @@ struct NotesDatabaseTests {
         let db = try database()
         let plan = try db.insert(title: "Plan", body: "Ship the refund flow.")
         func matches(_ text: String) throws -> [String] {
-            try db.connection.query("SELECT id FROM nodes_fts WHERE nodes_fts MATCH ?", .text("\"\(text)\"")).compactMap { $0["id"].string }
+            try db.sql.rows("SELECT id FROM nodes_fts WHERE nodes_fts MATCH ?", "\"\(text)\"").compactMap { $0.string("id") }
         }
         #expect(try matches("efun") == [plan.id.description])
         try db.updateBody(plan.id, "Nothing here.")
@@ -234,7 +244,7 @@ struct NotesDatabaseTests {
         try db.recordImportSource(path: "Projects/Plan.md", sha256: "cc33", node: plan.id, version: 2, at: when)
         #expect(try db.importSource("Projects/Plan.md")?.sha256 == "cc33")
         // A purged note leaves its source without a node.
-        try db.connection.run("DELETE FROM nodes WHERE id = ?", .text(plan.id.description))
+        try db.sql.run("DELETE FROM nodes WHERE id = ?", plan.id)
         #expect(try db.importSource("Projects/Plan.md")?.nodeID == nil)
         #expect(try db.importSource("Missing.md") == nil)
     }
