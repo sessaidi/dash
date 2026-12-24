@@ -33,6 +33,9 @@ struct NotesVaultImporter {
         /// placeholders, empty folders), by path ("Folder/" for a folder): never copied, so the
         /// folder must not go to the Trash while it has any.
         var notImported: [String] = []
+        /// Names that couldn't be kept (spaces around them, another note or folder of that name
+        /// ignoring case): the file's path ("Folder/" for a folder) → the name it has in Notes.
+        var renamed: [String: String] = [:]
         var alreadyImported = false
     }
 
@@ -57,6 +60,9 @@ struct NotesVaultImporter {
         var written: [String: NoteID] = [:]
         /// Collections whose views this run added.
         var views: [NoteCollection] = []
+        /// Each note's and folder's name in Notes, by its place in the folder: "A/Plan" (the
+        /// note `A/Plan.md`, which is also its sub-notes' folder) or "A/Folder".
+        var names: [String: String] = [:]
     }
 
     /// A note file of the vault and what it holds.
@@ -84,7 +90,10 @@ struct NotesVaultImporter {
         func lines(_ key: String) throws -> [String] { try database.meta(key).map { $0.split(separator: "\n").map(String.init) } ?? [] }
         if try database.meta("import.manifest") == manifest {
             return Report(skipped: sources.count, conflicts: try lines("import.conflicts"), notImported: try lines("import.notImported"),
-                          alreadyImported: true)
+                          renamed: Dictionary(try lines("import.renamed").compactMap { line -> (String, String)? in
+                              let parts = line.components(separatedBy: " → ")
+                              return parts.count == 2 ? (parts[0], parts[1]) : nil
+                          }, uniquingKeysWith: { first, _ in first }), alreadyImported: true)
         }
         return try database.sql.transaction {
             let first = try database.allRecords().isEmpty
@@ -100,6 +109,7 @@ struct NotesVaultImporter {
             try database.setMeta("import.manifest", manifest)
             try database.setMeta("import.conflicts", progress.report.conflicts.joined(separator: "\n"))
             try database.setMeta("import.notImported", walk.notImported.joined(separator: "\n"))
+            try database.setMeta("import.renamed", progress.report.renamed.sorted { $0.key < $1.key }.map { "\($0.key) → \($0.value)" }.joined(separator: "\n"))
             try database.setMeta("import.date", ISO8601DateFormatter().string(from: .now))
             return progress.report
         }
@@ -203,6 +213,14 @@ struct NotesVaultImporter {
             guard let last = placed.last, let record = try database.record(last) else { return 0 }
             return record.position + 1
         }
+        /// A name Notes can keep here: trimmed, and not another live page's (ignoring case).
+        func name(for title: String, at path: String, key: String) throws -> String {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = try database.uniqueTitle(trimmed.isEmpty ? "Untitled" : trimmed, in: parent)
+            if name != title { progress.report.renamed[path] = name }
+            progress.names[key] = name
+            return name
+        }
         for node in nodes {
             var id: NoteID?
             if let file = node.note, let source = sources[Self.path(of: file)] {
@@ -224,7 +242,8 @@ struct NotesVaultImporter {
                 } else {
                     do {
                         let parts = NoteMarkdownCodec.decode(source.text)
-                        let record = try database.insert(title: file.title, in: parent, at: try nextIndex(), body: parts.body,
+                        let title = try name(for: file.title, at: source.path, key: String(source.path.dropLast(3)))
+                        let record = try database.insert(title: title, in: parent, at: try nextIndex(), body: parts.body,
                                                           frontMatter: parts.frontMatter,
                                                           created: file.created ?? file.modified, modified: file.modified, uniquing: false)
                         try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
@@ -233,20 +252,24 @@ struct NotesVaultImporter {
                         progress.written[source.path] = record.id
                         placed.append(record.id)
                         id = record.id
-                    } catch NotesDatabase.Failure.titleTaken, NotesDatabase.Failure.notFound {
+                    } catch NotesDatabase.Failure.notFound {
                         progress.report.conflicts.append(source.path)
                     }
                 }
             } else if !blocked {
+                let path = String(node.id.dropFirst("folder:".count))
+                let trimmed = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let existing = try database.children(of: parent).first(where: {
-                    $0.kind == .folder && $0.title.caseInsensitiveCompare(node.title) == .orderedSame
+                    $0.kind == .folder && $0.title.caseInsensitiveCompare(trimmed) == .orderedSame
                 }) {
                     id = existing.id
+                    progress.names[path] = existing.title
                 } else {
                     do {
-                        id = try database.insert(.folder, title: node.title, in: parent, at: try nextIndex(), uniquing: false).id
+                        let title = try name(for: node.title, at: path + "/", key: path)
+                        id = try database.insert(.folder, title: title, in: parent, at: try nextIndex(), uniquing: false).id
                         progress.report.folders += 1
-                    } catch NotesDatabase.Failure.titleTaken, NotesDatabase.Failure.notFound {}
+                    } catch NotesDatabase.Failure.notFound {}
                 }
                 if let id { placed.append(id) }
             }
@@ -291,8 +314,12 @@ struct NotesVaultImporter {
                 problems.append("\(source.path): missing")
                 continue
             }
-            if record.title != source.file.title { problems.append("\(source.path): titled “\(record.title)”") }
-            let folder = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
+            if record.title != progress.names[String(source.path.dropLast(3))] ?? source.file.title {
+                problems.append("\(source.path): titled “\(record.title)”")
+            }
+            // Each folder above it, by the name it was given.
+            let parts = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
+            let folder = parts.indices.map { progress.names[parts[...$0].joined(separator: "/")] ?? parts[$0] }
             if try database.path(of: id) != folder { problems.append("\(source.path): in the wrong folder") }
             // Against the file's own text, not a decoding of it: the database must give it back as it was.
             if record.frontMatter + record.body != source.text { problems.append("\(source.path): text differs") }
@@ -300,7 +327,7 @@ struct NotesVaultImporter {
                 problems.append("\(source.path): properties differ")
             }
         }
-        if first { problems += try verifyOrder(store.tree, parent: nil, path: "") }
+        if first { problems += try verifyOrder(store.tree, parent: nil, path: "", names: progress.names) }
         for collection in progress.views {
             let file = store.collectionFile(collection)
             guard let key = try viewKey(collection), let json = try database.view(key),
@@ -313,14 +340,18 @@ struct NotesVaultImporter {
     }
 
     /// Each level's rows in the database come in the vault's order, with the same kinds.
-    private func verifyOrder(_ nodes: [NoteNode], parent: NoteID?, path: String) throws -> [String] {
+    private func verifyOrder(_ nodes: [NoteNode], parent: NoteID?, path: String, names: [String: String]) throws -> [String] {
         let children = try database.children(of: parent)
-        let shown = nodes.map { "\($0.note == nil ? "folder" : "note"):\($0.title)" }
+        func name(_ node: NoteNode) -> String {
+            let key = node.note.map { String(Self.path(of: $0).dropLast(3)) } ?? String(node.id.dropFirst("folder:".count))
+            return names[key] ?? node.title
+        }
+        let shown = nodes.map { "\($0.note == nil ? "folder" : "note"):\(name($0))" }
         let stored = children.map { "\($0.kind.rawValue):\($0.title)" }
         var problems = shown == stored ? [] : ["“\(path.isEmpty ? "the top level" : path)” is in another order"]
         for node in nodes {
-            guard let child = children.first(where: { $0.title == node.title && ($0.kind == .folder) == (node.note == nil) }) else { continue }
-            problems += try verifyOrder(node.children ?? [], parent: child.id, path: path.isEmpty ? node.title : "\(path)/\(node.title)")
+            guard let child = children.first(where: { $0.title == name(node) && ($0.kind == .folder) == (node.note == nil) }) else { continue }
+            problems += try verifyOrder(node.children ?? [], parent: child.id, path: path.isEmpty ? node.title : "\(path)/\(node.title)", names: names)
         }
         return problems
     }

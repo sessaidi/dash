@@ -240,4 +240,21 @@ struct NotesVaultImporterTests {
                                        "Meetings/board.png", "Shortcut.md", "notes.txt"])
         #expect(try db.meta("import.notImported") == report.notImported.joined(separator: "\n"))
     }
+
+    @Test func oddNamesComeInUnderSafeNamesAndAreSaid() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try "Trailing space.\n".write(to: vault.appending(path: "Plan .md"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: vault.appending(path: " Spaced", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try "Inside.\n".write(to: vault.appending(path: " Spaced/Note.md"), atomically: true, encoding: .utf8)
+        try "Same name as a folder, other case.\n".write(to: vault.appending(path: "guides.md"), atomically: true, encoding: .utf8)
+        let db = try NotesDatabase.inMemory()
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(report.imported == 12)
+        #expect(report.renamed == ["Plan .md": "Plan", " Spaced/": "Spaced", "guides.md": "guides 2"])
+        let spaced = try #require(try db.children(of: nil).first { $0.title == "Spaced" })
+        #expect(try db.children(of: spaced.id).map(\.title) == ["Note"])
+        #expect(try db.children(of: nil).first { $0.title == "Plan" }?.body == "Trailing space.\n")
+        #expect(try db.meta("import.renamed")?.contains("guides.md → guides 2") == true)
+    }
 }
