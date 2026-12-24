@@ -11,6 +11,8 @@ import Foundation
 struct NotesVaultImporter {
     let vault: URL
     let database: NotesDatabase
+    /// Tests: changes the database after the import is written and before it's checked.
+    var tamper: ((NotesDatabase) throws -> Void)?
 
     struct Report: Equatable {
         /// Notes added.
@@ -66,6 +68,7 @@ struct NotesVaultImporter {
             var ids: [String: NoteID] = [:]
             try importLevel(store.tree, parent: nil, sources: bySourcePath, ids: &ids, report: &report)
             report.views = try importViews(store)
+            try tamper?(database)
             let problems = try verify(store: store, sources: sources, ids: ids, checkCount: !hadNotes)
             guard problems.isEmpty else { throw Failure.verification(problems) }
             try database.setMeta("import.manifest", manifest)
@@ -154,7 +157,7 @@ struct NotesVaultImporter {
             let notes = try database.allRecords().filter { $0.kind == .note }.count
             if notes != sources.count { problems.append("\(sources.count) notes in the folder, \(notes) in the database") }
         }
-        for source in sources {
+        for source in sources.sorted(by: { $0.path < $1.path }) {
             let known = try ids[source.path] ?? database.importSource(source.path)?.nodeID
             guard let id = known, let record = try database.record(id), record.deleted == nil else {
                 problems.append("\(source.path): missing")

@@ -108,4 +108,44 @@ struct NotesVaultImporterTests {
         #expect(throws: NotesVaultImporter.Failure.noVault) { try NotesVaultImporter(vault: missing, database: try NotesDatabase(url: nil)).run() }
         #expect(!FileManager.default.fileExists(atPath: missing.path))
     }
+
+    // MARK: Verification
+
+    /// Runs an import whose database is changed before it's checked; returns what verification found.
+    private func problems(after tamper: @escaping (NotesDatabase) throws -> Void) throws -> (problems: [String], db: NotesDatabase) {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let db = try NotesDatabase(url: nil)
+        var importer = NotesVaultImporter(vault: vault, database: db)
+        importer.tamper = tamper
+        do {
+            try importer.run()
+            return ([], db)
+        } catch NotesVaultImporter.Failure.verification(let problems) {
+            return (problems, db)
+        }
+    }
+
+    private func top(_ db: NotesDatabase, _ title: String) throws -> NoteRecord {
+        try #require(try db.children(of: nil).first { $0.title == title })
+    }
+
+    @Test func aFailedCheckLeavesTheDatabaseEmpty() throws {
+        let (problems, db) = try problems { db in try db.updateBody(try self.top(db, "Inbox").id, "changed") }
+        #expect(problems == ["Inbox.md: text or properties differ"])
+        #expect(try db.allRecords().isEmpty && db.importSources().isEmpty && db.views().isEmpty && db.meta("import.manifest") == nil)
+    }
+
+    @Test func everyKindOfDifferenceIsFound() throws {
+        #expect(try problems { db in try db.setProperty("status", .text("Done"), of: try self.top(db, "Roadmap").id) }.problems
+                == ["Roadmap.md: text or properties differ"])
+        #expect(try problems { db in try db.move(try self.top(db, "Inbox").id, to: nil, at: 0) }.problems
+                == ["“the top level” is in another order"])
+        #expect(try problems { db in try db.softDelete(try self.top(db, "Inbox").id) }.problems
+                == ["9 notes in the folder, 8 in the database", "Inbox.md: missing", "“the top level” is in another order"])
+        #expect(try problems { db in try db.rename(try self.top(db, "Guides").id, to: "Docs") }.problems
+                == ["Guides/Inbox.md: in the wrong folder", "Guides/Setup.md: in the wrong folder", "“the top level” is in another order"])
+        #expect(try problems { db in try db.setView("{}", for: NotesDatabase.collectionID(try self.top(db, "Meetings").id)) }.problems
+                == ["the views of “Meetings” differ"])
+    }
 }
