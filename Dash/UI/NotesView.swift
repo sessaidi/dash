@@ -51,31 +51,33 @@ struct NotesView: View {
         }
         // Notes not in their database as they should be: said above them.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let kept {
-                HStack(spacing: 10) {
-                    Label("The note changed while you typed, so your text was kept as “\(kept.title)”.", systemImage: "doc.on.doc").font(.callout)
-                    Spacer()
-                    Button("Open It") { self.kept = nil; if let note = store.note(id: kept.id) { open(note) } }
-                    Button("OK") { self.kept = nil }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.12))
-            }
-            if let notice = notes.notice {
-                HStack(spacing: 10) {
-                    Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
-                    Spacer()
-                    if notes.canImportFolderAgain {
-                        Button("Bring In the Notes Folder") { notes.importFolderAgain(); model?.reload() }
+            VStack(spacing: 0) {
+                if let kept {
+                    HStack(spacing: 10) {
+                        Label("The note changed while you typed, so your text was kept as “\(kept.title)”.", systemImage: "doc.on.doc").font(.callout)
+                        Spacer()
+                        Button("Open It") { self.kept = nil; if let note = store.note(id: kept.id) { open(note) } }
+                        Button("OK") { self.kept = nil }
                     }
-                    if !notes.folderChanges.isEmpty, !notes.isImporting {
-                        Button("Bring In the Changes") { notes.bringFolderChanges() }
-                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.12))
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.12))
+                if let notice = notes.notice {
+                    HStack(spacing: 10) {
+                        Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
+                        Spacer()
+                        if notes.canImportFolderAgain {
+                            Button("Bring In the Notes Folder") { notes.importFolderAgain(); model?.reload() }
+                        }
+                        if !notes.folderChanges.isEmpty, !notes.isImporting {
+                            Button("Bring In the Changes") { notes.bringFolderChanges() }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.12))
+                }
             }
         }
         .onAppear {
