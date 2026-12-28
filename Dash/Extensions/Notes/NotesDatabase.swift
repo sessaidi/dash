@@ -403,7 +403,11 @@ final class NotesDatabase: Sendable {
                 WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN subtree s ON n.parent_id = s.id WHERE n.deleted = ?)
                 UPDATE nodes SET deleted = NULL WHERE id IN subtree
                 """, id, deleted)
-            try renumber(try children(of: parent).map(\.id))
+            // Back where it was among its siblings; last when its parent is gone.
+            var order = try children(of: parent).map(\.id).filter { $0 != id }
+            let index = parent == node.parentID ? node.position : order.count
+            order.insert(id, at: min(max(index, 0), order.count))
+            try renumber(order)
             guard let restored = try record(id) else { throw Failure.notFound }
             return restored
         }

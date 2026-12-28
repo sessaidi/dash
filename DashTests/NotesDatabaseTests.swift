@@ -311,4 +311,14 @@ struct NotesDatabaseTests {
         #expect(try db.record(old.id) == nil && db.record(child.id) == nil && db.record(recent.id) != nil)
         #expect(try db.children(of: nil).map(\.title) == ["Live"])
     }
+
+    @Test func aRestoredNoteGoesBackToItsPlace() throws {
+        let db = try database()
+        for title in ["A", "B", "C", "D"] { try db.insert(title: title) }
+        let b = try #require(try db.children(of: nil).first { $0.title == "B" })
+        try db.softDelete(b.id)
+        #expect(try db.children(of: nil).map(\.title) == ["A", "C", "D"])
+        try db.restore(b.id)
+        #expect(try db.children(of: nil).map(\.title) == ["A", "B", "C", "D"])
+    }
 }
