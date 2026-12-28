@@ -27,22 +27,28 @@ struct NotesMarkdownExporter {
 
     /// A name every file system takes, and no other file's or folder's in the same folder:
     /// characters a path can't have become "-", leading dots "_" (no hidden files, no "." or
-    /// ".."), at most 200 bytes, and "Name 2", "Name 3"… when another one here is the same as
+    /// ".."), at most 252 bytes (with ".md", what a file name can be), and "Name 2", "Name 3"…
+    /// when another one here is the same as
     /// macOS compares them (ignoring case, as Unicode folds it, and Unicode form). A name takes
     /// both "Name" and "Name.md" (a note is the file, its sub-notes the folder).
     static func fileName(_ title: String, taken: inout Set<String>) -> String {
-        var base = NotesStore.fileName(title).unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "-" : String($0) }.joined()
+        // Control characters only: joiners and variation selectors are part of emoji.
+        var base = NotesStore.fileName(title).unicodeScalars.map { $0.properties.generalCategory == .control ? "-" : String($0) }.joined()
         let dots = base.prefix { $0 == "." }.count
         base = String(repeating: "_", count: dots) + base.dropFirst(dots)
-        while base.utf8.count > 200 { base.removeLast() }
-        base = base.trimmingCharacters(in: .whitespaces)
+        func fitted(_ name: String, leaving room: Int) -> String {
+            var name = name
+            while name.utf8.count > 252 - room { name.removeLast() }
+            return name.trimmingCharacters(in: .whitespaces)
+        }
+        base = fitted(base, leaving: 0)
         if base.isEmpty { base = "Untitled" }
         func key(_ name: String) -> String {
             name.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
         }
         var name = base, number = 2
         while taken.contains(key(name)) || taken.contains(key(name + ".md")) {
-            name = "\(base) \(number)"
+            name = "\(fitted(base, leaving: " \(number)".utf8.count)) \(number)"
             number += 1
         }
         taken.insert(key(name))

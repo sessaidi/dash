@@ -66,12 +66,13 @@ struct NotesMarkdownExporterTests {
         var files: [String] = []
         let walk = FileManager.default.enumerator(at: export, includingPropertiesForKeys: nil)
         while let url = walk?.nextObject() as? URL {
-            if url.pathExtension == "md" { files.append(url.path.replacingOccurrences(of: export.path + "/", with: "")) }
+            // Relative to the export (/var is /private/var: both resolved).
+            if url.pathExtension == "md" { files.append(url.resolvingSymlinksInPath().path.replacingOccurrences(of: export.resolvingSymlinksInPath().path + "/", with: "")) }
         }
         #expect(files.count == titles.count + 1)
         #expect(Set(files.map { $0.precomposedStringWithCanonicalMapping.lowercased() }).count == files.count)
         #expect(!files.contains { $0.split(separator: "/").contains { $0.hasPrefix(".") } })
-        #expect(files.allSatisfy { ($0.split(separator: "/").last?.utf8.count ?? 0) <= 210 })
+        #expect(files.allSatisfy { ($0.split(separator: "/").last?.utf8.count ?? 0) <= 255 })
 
         // It imports again with every note's text.
         let again = try NotesDatabase.inMemory()
@@ -101,6 +102,18 @@ struct NotesMarkdownExporterTests {
         for (key, json) in try again.views() {
             #expect(try JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)).current == .board, "\(key)")
         }
+    }
+
+    @Test func joinedEmojiAndLongNamesComeBackAsTheyWere() throws {
+        let export = temporary("export-names")
+        defer { try? FileManager.default.removeItem(at: export) }
+        let db = try NotesDatabase.inMemory()
+        let titles = ["\u{1F469}\u{200D}\u{1F4BB} Work", "Flag \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}", String(repeating: "Long title ", count: 22) + "end"]
+        for title in titles { try db.insert(title: title, body: "\(title)\n") }
+        try NotesMarkdownExporter(database: db).export(to: export)
+        let again = try NotesDatabase.inMemory()
+        try NotesVaultImporter(vault: export, database: again).run()
+        #expect(try again.children(of: nil).map(\.title).sorted() == titles.sorted())
     }
 
     @Test func namesTheFileSystemTakesForTheSameAreKeptApart() throws {
