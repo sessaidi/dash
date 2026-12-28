@@ -572,4 +572,42 @@ struct NotesStorageTests {
         #expect(notes.store.database != nil && notes.store.note(titled: "Mine") != nil)
         #expect(notes.notice?.contains("Binary.md") == true)
     }
+
+    @Test func bringingInAMissingOrBlockedFolderSaysWhichAndStaysUnavailable() async throws {
+        let parent = FileManager.default.temporaryDirectory.appending(path: "dash-notes-parent-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-again-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+            [parent, folder].forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let vault = parent.appending(path: "Notes", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: try NotesVaultImporterTests.makeVault(), to: vault)
+        let defaults = UserDefaults(suiteName: "notes-again-\(UUID())")!
+        let (first, _) = try await launch(vault, defaults, folder: folder)
+        let spec = try #require(first.databases.first)
+        let file = DatabaseFiles(root: folder).url(spec, of: first.id)
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
+        let (notes, host) = try await launch(vault, defaults, folder: folder)
+        defer { _ = host }
+        #expect(notes.canImportFolderAgain)
+
+        // Moved away: said, still unavailable.
+        let away = parent.appending(path: "Elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: vault, to: away)
+        notes.importFolderAgain()
+        await notes.importing?.value
+        #expect(notes.store.database == nil && notes.canImportFolderAgain && notes.notice?.contains("isn't there") == true)
+
+        // Back, but its folder can't be opened: said differently.
+        try FileManager.default.moveItem(at: away, to: vault)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: parent.path)
+        notes.importFolderAgain()
+        await notes.importing?.value
+        #expect(notes.store.database == nil && notes.notice?.contains("can't be opened") == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
+        notes.importFolderAgain()
+        await notes.importing?.value
+        #expect(notes.store.notes.count == 9 && notes.notice == nil)
+    }
 }

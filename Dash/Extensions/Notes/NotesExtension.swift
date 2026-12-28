@@ -174,7 +174,7 @@ final class NotesExtension: DashExtension {
         if let databaseError {
             return "Notes couldn't open their database: \(databaseError). Restore a copy in Settings › Notes › Database."
         }
-        if case .unavailable(let reason) = store.backing { return reason }
+        if case .unavailable(let reason) = store.backing { return importError.map { "\(reason) \($0)." } ?? reason }
         if isImporting { return "Bringing your notes into Dash's database… They show here once every one is checked." }
         // What bringing the changes in found comes first: it's why they may still be waiting.
         if let folderMessage { return folderMessage }
@@ -195,13 +195,11 @@ final class NotesExtension: DashExtension {
     private func importFolderIfNeeded(into database: NotesDatabase) {
         importError = nil
         guard !defaults.bool(forKey: "notes.imported") else { return finishStart(on: database, imported: false) }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false), isDirectory: &isDirectory), isDirectory.boolValue else {
+        let state = Self.folderState(store.vault)
+        guard state == .present else {
             // Nothing to bring yet: notes start in the database, and the folder is looked for
-            // again next time (a disk not plugged in, a folder made later).
-            if defaults.string(forKey: "notes.vault") != nil {
-                importError = "Your notes folder isn't there (\((store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath)). Its notes come in once it's back"
-            }
+            // again next time (a disk not plugged in, a folder made later, access given).
+            if state == .blocked || defaults.string(forKey: "notes.vault") != nil { importError = folderProblem(state) }
             return finishStart(on: database, imported: false)
         }
         // Listed here, read and written in the background: nothing is shown meanwhile.
@@ -256,6 +254,23 @@ final class NotesExtension: DashExtension {
     }
 
     static let homeKey = "notes.home"
+
+    /// Whether the notes folder is there, missing, or there but out of reach (a folder around it
+    /// Dash may not open): told apart, since only the user can fix the last.
+    enum FolderState { case present, missing, blocked }
+
+    static func folderState(_ url: URL) -> FolderState {
+        var info = stat()
+        if stat(url.path(percentEncoded: false), &info) == 0 { return info.st_mode & S_IFMT == S_IFDIR ? .present : .missing }
+        return errno == EACCES || errno == EPERM ? .blocked : .missing
+    }
+
+    private func folderProblem(_ state: FolderState) -> String {
+        let path = (store.vault.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath
+        return state == .blocked
+            ? "Your notes folder can't be opened (\(path)): Dash isn't allowed into it or a folder around it"
+            : "Your notes folder isn't there (\(path)). Its notes come in once it's back"
+    }
 
     /// Notes from the database from now on.
     private func finishStart(on database: NotesDatabase, imported: Bool) {
@@ -334,6 +349,12 @@ final class NotesExtension: DashExtension {
     /// Copies the old notes folder into the database again (the user's choice, from the notice).
     func importFolderAgain() {
         guard let database else { return }
+        // Not there, or not reachable: said, and nothing changes (still waiting for a copy or the folder).
+        let state = Self.folderState(store.vault)
+        guard state == .present else {
+            importError = folderProblem(state)
+            return
+        }
         // The user chose this database for their notes.
         let home = defaults.string(forKey: Self.homeKey) ?? UUID().uuidString
         do { try database.setMeta(Self.homeKey, home) } catch { importError = error.localizedDescription; return }
