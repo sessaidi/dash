@@ -321,4 +321,22 @@ struct NotesVaultImporterTests {
             try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run()
         }
     }
+
+    @Test func theViewsOfARenamedFolderFollowIt() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try FileManager.default.createDirectory(at: vault.appending(path: " Spaced", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try "Inside.\n".write(to: vault.appending(path: " Spaced/Note.md"), atomically: true, encoding: .utf8)
+        let store = NotesStore(vault: vault)
+        store.reload()
+        var file = store.collectionFile(.folder(" Spaced"))
+        file.current = .board
+        try store.save(file, for: .folder(" Spaced"))
+        let db = try NotesDatabase.inMemory()
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(report.views == 3)
+        let spaced = try #require(try db.children(of: nil).first { $0.title == "Spaced" })
+        let json = try #require(try db.view(NotesDatabase.collectionID(spaced.id)))
+        #expect(try JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)).current == .board)
+    }
 }

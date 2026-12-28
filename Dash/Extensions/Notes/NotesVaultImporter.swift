@@ -339,16 +339,18 @@ struct NotesVaultImporter: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         for (collection, file) in snapshot.views {
-            guard file != NoteCollectionFile(collection: collection), let key = try viewKey(collection), try database.view(key) == nil else { continue }
+            guard file != NoteCollectionFile(collection: collection), let key = try viewKey(collection, names: progress.names), try database.view(key) == nil else { continue }
             try database.setView(String(decoding: try encoder.encode(file), as: UTF8.self), for: key)
             progress.views.append(collection)
         }
         return progress.views.count
     }
 
-    private func viewKey(_ collection: NoteCollection) throws -> String? {
+    /// `names`: what the import called the top-level folder or note (it may have renamed it).
+    private func viewKey(_ collection: NoteCollection, names: [String: String]) throws -> String? {
         guard !collection.folder.isEmpty else { return NotesDatabase.collectionID(nil) }
-        return try database.children(of: nil).first { $0.title == collection.folder }.map { NotesDatabase.collectionID($0.id) }
+        let title = names[collection.folder] ?? collection.folder
+        return try database.children(of: nil).first { $0.title == title }.map { NotesDatabase.collectionID($0.id) }
     }
 
     // MARK: Verification
@@ -396,7 +398,7 @@ struct NotesVaultImporter: Sendable {
         }
         if first { problems += try verifyOrder(snapshot.tree, parent: nil, path: "", names: progress.names) }
         for collection in progress.views {
-            guard let file = snapshot.views.first(where: { $0.collection == collection })?.file, let key = try viewKey(collection), let json = try database.view(key),
+            guard let file = snapshot.views.first(where: { $0.collection == collection })?.file, let key = try viewKey(collection, names: progress.names), let json = try database.view(key),
                   (try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8))) == file else {
                 problems.append("the views of “\(collection.name)” differ")
                 continue
