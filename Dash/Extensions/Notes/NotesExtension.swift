@@ -39,6 +39,8 @@ final class NotesExtension: DashExtension {
     private(set) var folderChanges: [String] = []
     /// What bringing them in couldn't do (a note changed in both places keeps Dash's version).
     private(set) var folderMessage: String?
+    /// Why the last copy of the notes database failed; nil once one succeeds.
+    private(set) var copyError: String?
     /// The look at the old folder made at start, for tests to wait on.
     @ObservationIgnored private(set) var checkingFolder: Task<Void, Never>?
     /// The database Notes last ran on, healthy, in this launch: started again on the same one
@@ -140,7 +142,9 @@ final class NotesExtension: DashExtension {
     private func copy(reason: String, with copies: any DatabaseCopying) async {
         do {
             try await copies.copyDatabase("notes", of: id, reason: reason)
+            copyError = nil
         } catch {
+            copyError = error.localizedDescription
             DashLog.error("The notes database couldn't be copied: \(error.localizedDescription)", category: "notes")
         }
     }
@@ -174,6 +178,7 @@ final class NotesExtension: DashExtension {
         if isImporting { return "Bringing your notes into Dash's database… They show here once every one is checked." }
         // What bringing the changes in found comes first: it's why they may still be waiting.
         if let folderMessage { return folderMessage }
+        if let copyError { return "Dash couldn't make its daily copy of your notes: \(copyError). Your notes are fine; older copies are kept." }
         if !folderChanges.isEmpty {
             return "Your old notes folder changed after the import: \(folderChanges.count) note\(folderChanges.count == 1 ? "" : "s") new or edited there."
         }

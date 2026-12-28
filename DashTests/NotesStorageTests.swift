@@ -504,4 +504,22 @@ struct NotesStorageTests {
         #expect(notes.store.note(titled: "Old") == nil)
         #expect(notes.folderMessage?.contains("Meetings/Archive/Old.md") == true)
     }
+
+    @Test func aCopyThatFailsIsSaid() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-copyfail-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (notes, host) = try await launch(nil, UserDefaults(suiteName: "notes-copyfail-\(UUID())")!, folder: folder)
+        defer { _ = host }
+        #expect(notes.copyError == nil)
+        // Where the copies go is a file now: no copy can be made.
+        let backups = DatabaseFiles(root: folder).folder(of: notes.id).appending(path: "Backups")
+        try? FileManager.default.removeItem(at: backups)
+        try Data("not a folder".utf8).write(to: backups)
+        await notes.copyIfDue(now: .now.addingTimeInterval(2 * 86_400))
+        #expect(notes.copyError != nil && notes.notice?.contains("copy") == true)
+        // Mended: the next copy clears it.
+        try FileManager.default.removeItem(at: backups)
+        await notes.copyIfDue(now: .now.addingTimeInterval(4 * 86_400))
+        #expect(notes.copyError == nil && notes.notice == nil)
+    }
 }
