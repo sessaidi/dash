@@ -454,6 +454,42 @@ struct NotesStorageTests {
         #expect(try defaults.bool(forKey: "notes.imported") && NotesVaultImporterTests.snapshot(vault) == before)
     }
 
+    @Test func changesComeInAfterRenamesMovesAndPurgesInDash() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try "Spaces.\n".write(to: vault.appending(path: "Plan .md"), atomically: true, encoding: .utf8)
+        let notes = notes(vault: vault)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        await notes.importing?.value
+        let store = notes.store
+        // In Dash: a rename, a move, and a note deleted then purged.
+        try store.rename(try #require(store.note(titled: "Roadmap")), to: "Plans")
+        try store.move(try #require(store.note(titled: "Standup")), toFolder: "", at: 0)
+        try store.delete(try #require(store.note(titled: "Old")))
+        store.purgeDeleted(now: .now.addingTimeInterval(31 * 86_400))
+        // In the folder: one note changed, one new; the purged one's file untouched.
+        try "# Inbox\n\nChanged in the folder.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
+        try "New.\n".write(to: vault.appending(path: "Meetings/Weekly.md"), atomically: true, encoding: .utf8)
+        // And the renamed and the moved ones changed there too.
+        try "# Roadmap\n\nEdited in the folder.\n".write(to: vault.appending(path: "Roadmap.md"), atomically: true, encoding: .utf8)
+        try "Edited in the folder.\n".write(to: vault.appending(path: "Meetings/Standup.md"), atomically: true, encoding: .utf8)
+
+        notes.stop()
+        notes.start(host: host)
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges == ["Inbox.md", "Meetings/Standup.md", "Meetings/Weekly.md", "Roadmap.md"])
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        #expect(notes.notice == nil && notes.folderMessage == nil)
+        #expect(store.read(try #require(store.note(titled: "Inbox"))) == "# Inbox\n\nChanged in the folder.\n")
+        #expect(store.note(titled: "Weekly")?.folder == "Meetings")
+        #expect(store.read(try #require(store.note(titled: "Plans"))) == "# Roadmap\n\nEdited in the folder.\n")
+        #expect(store.read(try #require(store.note(titled: "Standup"))) == "Edited in the folder.\n")
+        // What was purged stays gone; renamed and moved notes stay as Dash has them.
+        #expect(store.note(titled: "Old") == nil && store.note(titled: "Plans") != nil && store.note(titled: "Standup")?.folder == "")
+    }
+
     @Test func aPurgedNoteChangedInTheFolderIsSaidNotBroughtBack() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }

@@ -81,6 +81,8 @@ struct NotesVaultImporter: Sendable {
         /// Each note's and folder's name in Notes, by its place in the folder: "A/Plan" (the
         /// note `A/Plan.md`, which is also its sub-notes' folder) or "A/Folder".
         var names: [String: String] = [:]
+        /// Notes this run added, with the parent it put them under.
+        var inserted: [String: NoteID?] = [:]
     }
 
     /// A note file of the vault and what it holds.
@@ -284,6 +286,7 @@ struct NotesVaultImporter: Sendable {
                         progress.report.imported += 1
                         if NoteMarkdownCodec.encode(parts) == source.text { progress.report.byteExact += 1 }
                         progress.written[source.path] = record.id
+                        progress.inserted[source.path] = parent
                         placed.append(record.id)
                         id = record.id
                     } catch NotesDatabase.Failure.notFound {
@@ -350,13 +353,21 @@ struct NotesVaultImporter: Sendable {
                 problems.append("\(source.path): missing")
                 continue
             }
-            if record.title != progress.names[String(source.path.dropLast(3))] ?? source.file.title {
-                problems.append("\(source.path): titled “\(record.title)”")
+            // A note this run added has the name and place it was given; one it updated keeps
+            // the ones Dash gave it since (renamed, moved).
+            if let parent = progress.inserted[source.path] {
+                if record.title != progress.names[String(source.path.dropLast(3))] ?? source.file.title {
+                    problems.append("\(source.path): titled “\(record.title)”")
+                }
+                if first {
+                    // Each folder above it, by the name it was given.
+                    let parts = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
+                    let folder = parts.indices.map { progress.names[parts[...$0].joined(separator: "/")] ?? parts[$0] }
+                    if try database.path(of: id) != folder { problems.append("\(source.path): in the wrong folder") }
+                } else if record.parentID != parent {
+                    problems.append("\(source.path): in the wrong folder")
+                }
             }
-            // Each folder above it, by the name it was given.
-            let parts = source.file.folder.isEmpty ? [] : source.file.folder.split(separator: "/").map(String.init)
-            let folder = parts.indices.map { progress.names[parts[...$0].joined(separator: "/")] ?? parts[$0] }
-            if try database.path(of: id) != folder { problems.append("\(source.path): in the wrong folder") }
             // Imported notes keep the file's dates (an update keeps its creation date).
             if abs(record.modified.timeIntervalSince(source.file.modified)) > 1 { problems.append("\(source.path): dates differ") }
             // Against the file's own text, not a decoding of it: the database must give it back as it was.

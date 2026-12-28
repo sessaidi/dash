@@ -172,10 +172,11 @@ final class NotesExtension: DashExtension {
         }
         if case .unavailable(let reason) = store.backing { return reason }
         if isImporting { return "Bringing your notes into Dash's database… They show here once every one is checked." }
+        // What bringing the changes in found comes first: it's why they may still be waiting.
+        if let folderMessage { return folderMessage }
         if !folderChanges.isEmpty {
             return "Your old notes folder changed after the import: \(folderChanges.count) note\(folderChanges.count == 1 ? "" : "s") new or edited there."
         }
-        if let folderMessage { return folderMessage }
         if let importError {
             if store.database != nil { return "\(importError). Dash looks again the next time it starts." }
             return "Your notes are still in their folder, because copying them into Dash's database didn't check out: \(importError). Dash tries again the next time it starts."
