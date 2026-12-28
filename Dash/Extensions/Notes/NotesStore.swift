@@ -471,6 +471,28 @@ final class NotesStore {
         return text
     }
 
+    /// What became of the editor's text when it was saved on leaving a note.
+    enum SaveOutcome {
+        case saved(NoteFile)
+        /// The note changed meanwhile (or went): the text is this new note beside it instead.
+        case keptAsCopy(NoteFile)
+    }
+
+    /// Saves the editor's text, typed on `version` of the note, without ever losing it: when the
+    /// note changed since (Dashii, a tool, another window) or went to Recently Deleted, the text
+    /// becomes a new note beside it, "Title (my version)".
+    func saveEdits(_ text: String, to id: NoteID, title: String, basedOn version: Int?) throws -> SaveOutcome {
+        guard let note = note(id: id) else {
+            return .keptAsCopy(try create(title: "\(title) (my version)", markdown: text))
+        }
+        do {
+            try write(text, to: note, expectedVersion: database != nil ? version : nil)
+            return .saved(self.note(id: id) ?? note)
+        } catch NotesDatabase.Failure.versionConflict {
+            return .keptAsCopy(try create(title: "\(note.title) (my version)", markdown: text, folder: note.folder.isEmpty ? nil : note.folder))
+        }
+    }
+
     /// Saves a note's Markdown. With `expectedVersion` (the version the editor opened), a note
     /// changed since (by Dashii, a tool, another window) isn't written over: that throws.
     func write(_ text: String, to note: NoteFile, expectedVersion: Int? = nil) throws {

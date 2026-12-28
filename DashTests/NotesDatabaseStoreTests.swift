@@ -225,4 +225,26 @@ struct NotesDatabaseStoreTests {
         try store.write("My typing.\n", to: note, expectedVersion: opened + 1)
         #expect(store.read(try #require(store.note(id: note.id))) == "My typing.\n")
     }
+
+    @Test func typedTextIsNeverLostToAConflict() throws {
+        let (store, _) = try make()
+        let note = try store.create(title: "Plan", markdown: "Mine.\n", folder: "Projects")
+        let opened = try #require(store.note(id: note.id)?.version)
+        try store.write("Dashii's.\n", to: note)
+        // Leaving the note with text typed on the older version: kept beside it.
+        let outcome = try store.saveEdits("My typing.\n", to: note.id, title: note.title, basedOn: opened)
+        guard case .keptAsCopy(let copy) = outcome else { Issue.record("written over Dashii's change"); return }
+        #expect(copy.title == "Plan (my version)" && copy.folder == "Projects" && store.read(copy) == "My typing.\n")
+        #expect(store.read(try #require(store.note(id: note.id))) == "Dashii's.\n")
+        // On the current version: saved in place.
+        let current = try #require(store.note(id: note.id)?.version)
+        guard case .saved = try store.saveEdits("Agreed.\n", to: note.id, title: note.title, basedOn: current) else { Issue.record("not saved"); return }
+        #expect(store.read(try #require(store.note(id: note.id))) == "Agreed.\n")
+        // Deleted meanwhile: kept at the top level.
+        try store.delete(try #require(store.note(id: note.id)))
+        guard case .keptAsCopy(let orphan) = try store.saveEdits("Late.\n", to: note.id, title: note.title, basedOn: current) else {
+            Issue.record("lost"); return
+        }
+        #expect(orphan.title == "Plan (my version)" && store.read(orphan) == "Late.\n")
+    }
 }

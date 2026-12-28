@@ -20,6 +20,8 @@ struct NotesView: View {
     @State private var openedVersion = 0
     /// The note changed elsewhere while there were edits here: nothing saves until the user picks.
     @State private var conflict = false
+    /// Edits kept as a note of their own because their note changed meanwhile.
+    @State private var kept: NoteFile?
     /// The collection on screen when no note is open.
     @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
@@ -49,6 +51,17 @@ struct NotesView: View {
         }
         // Notes not in their database as they should be: said above them.
         .safeAreaInset(edge: .top, spacing: 0) {
+            if let kept {
+                HStack(spacing: 10) {
+                    Label("The note changed while you typed, so your text was kept as “\(kept.title)”.", systemImage: "doc.on.doc").font(.callout)
+                    Spacer()
+                    Button("Open It") { self.kept = nil; if let note = store.note(id: kept.id) { open(note) } }
+                    Button("OK") { self.kept = nil }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.12))
+            }
             if let notice = notes.notice {
                 HStack(spacing: 10) {
                     Label(notice, systemImage: "exclamationmark.triangle").font(.callout)
@@ -73,6 +86,8 @@ struct NotesView: View {
             flush()
             notes.openNote = nil
         }
+        // Quitting with edits not saved yet: saved (or kept) first.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in flush() }
         // Another collection picked in the sidebar, or the same one again: back to the collection.
         .onChange(of: notes.selectedCollection) { closeNote(); loadCollection() }
         .onChange(of: notes.collectionRequest) { closeNote(); model?.reload() }
@@ -465,11 +480,29 @@ struct NotesView: View {
         }
     }
 
+    /// Saves the open note's edits before leaving it (or before a change to the notes). They
+    /// are never dropped: when the note changed meanwhile they become a "(my version)" note
+    /// beside it, and the banner says so.
     private func flush() {
         saveTask?.cancel()
         saveTask = nil
         guard let selection, buffer.isEdited else { return }
-        save(buffer.text, to: selection)
+        do {
+            switch try store.saveEdits(buffer.text, to: selection, title: knownTitle, basedOn: openedVersion) {
+            case .saved(let note):
+                buffer.didSave(buffer.text)
+                openedVersion = note.version
+            case .keptAsCopy(let copy):
+                kept = copy
+                if let current = store.note(id: selection) {
+                    buffer.load(store.read(current))
+                    openedVersion = current.version
+                }
+            }
+            conflict = false
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     /// Writes to the note where it is now. A trashed one isn't brought back. The open note is
