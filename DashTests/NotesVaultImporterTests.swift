@@ -293,4 +293,16 @@ struct NotesVaultImporterTests {
         let report = try await Task.detached { try importer.run(snapshot) }.value
         #expect(report.imported == 9 && report.views == 2)
     }
+
+    @Test func aByteOrderMarkIsKeptAndByteExactMeansBytes() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let bytes = Data([0xEF, 0xBB, 0xBF]) + Data("---\nstatus: Open\n---\nWith a BOM.\n".utf8)
+        try bytes.write(to: vault.appending(path: "Bom.md"))
+        let db = try NotesDatabase.inMemory()
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        let note = try #require(try db.allRecords().first { $0.title == "Bom" })
+        #expect(Data((note.frontMatter + note.body).utf8) == bytes)
+        #expect(report.byteExact == report.imported)
+    }
 }

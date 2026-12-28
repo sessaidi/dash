@@ -90,6 +90,7 @@ struct NotesVaultImporter: Sendable {
         let file: NoteFile
         let path: String
         let text: String
+        let data: Data
         let sha256: String
     }
 
@@ -212,8 +213,11 @@ struct NotesVaultImporter: Sendable {
 
     private func source(_ file: NoteFile) throws -> Source {
         let path = Self.path(of: file)
-        guard let data = try? Data(contentsOf: file.url), let text = String(data: data, encoding: .utf8) else { throw Failure.unreadable(path) }
-        return Source(file: file, path: path, text: text, sha256: SHA256.hash(data: data).hex)
+        // Valid UTF-8, read without dropping a byte-order mark: the text is the file's bytes.
+        guard let data = try? Data(contentsOf: file.url), String(data: data, encoding: .utf8) != nil else { throw Failure.unreadable(path) }
+        let text = String(decoding: data, as: UTF8.self)
+        guard Data(text.utf8) == data else { throw Failure.unreadable(path) }
+        return Source(file: file, path: path, text: text, data: data, sha256: SHA256.hash(data: data).hex)
     }
 
     /// "Folder/Title.md", the note's place in the vault.
@@ -284,7 +288,7 @@ struct NotesVaultImporter: Sendable {
                                                           created: file.created ?? file.modified, modified: file.modified, uniquing: false)
                         try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
                         progress.report.imported += 1
-                        if NoteMarkdownCodec.encode(parts) == source.text { progress.report.byteExact += 1 }
+                        if Data(NoteMarkdownCodec.encode(parts).utf8) == source.data { progress.report.byteExact += 1 }
                         progress.written[source.path] = record.id
                         progress.inserted[source.path] = parent
                         placed.append(record.id)
@@ -371,7 +375,7 @@ struct NotesVaultImporter: Sendable {
             // Imported notes keep the file's dates (an update keeps its creation date).
             if abs(record.modified.timeIntervalSince(source.file.modified)) > 1 { problems.append("\(source.path): dates differ") }
             // Against the file's own text, not a decoding of it: the database must give it back as it was.
-            if record.frontMatter + record.body != source.text { problems.append("\(source.path): text differs") }
+            if Data((record.frontMatter + record.body).utf8) != source.data { problems.append("\(source.path): text differs") }
             if try database.properties(of: id) != NoteMarkdownCodec.decode(source.text).properties {
                 problems.append("\(source.path): properties differ")
             }
