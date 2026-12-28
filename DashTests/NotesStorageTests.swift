@@ -554,4 +554,22 @@ struct NotesStorageTests {
         let spec = try #require(notes.databases.first)
         #expect(DatabaseFiles(root: folder).backups(spec, of: notes.id).contains { $0.url.lastPathComponent.contains("before-changes") })
     }
+
+    @Test func aLateImportThatFailsKeepsTheNotesAlreadyInDash() async throws {
+        let notes = notes()
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        await notes.importing?.value
+        try notes.store.create(title: "Mine")
+        // A folder shows up later, with a file that can't be read.
+        try FileManager.default.createDirectory(at: notes.store.vault, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: notes.store.vault) }
+        try "Good.\n".write(to: notes.store.vault.appending(path: "Good.md"), atomically: true, encoding: .utf8)
+        try Data([0xFF, 0xFE, 0x00]).write(to: notes.store.vault.appending(path: "Binary.md"))
+        notes.stop()
+        notes.start(host: host)
+        await notes.importing?.value
+        #expect(notes.store.database != nil && notes.store.note(titled: "Mine") != nil)
+        #expect(notes.notice?.contains("Binary.md") == true)
+    }
 }

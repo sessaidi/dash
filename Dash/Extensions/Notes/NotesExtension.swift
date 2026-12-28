@@ -221,8 +221,15 @@ final class NotesExtension: DashExtension {
                 finishStart(on: database, imported: false)
             case .failure(let error):
                 importError = error.localizedDescription
-                DashLog.error("Notes stay in their folder: \(error.localizedDescription)", category: "notes")
-                store.use(.files)
+                // Notes already live in the database (made before the folder showed up): they
+                // stay on screen; only a first import falls back to the folder's files.
+                if (try? database.allRecords().contains { $0.kind == .note }) == true {
+                    DashLog.error("The notes folder couldn't be brought in: \(error.localizedDescription)", category: "notes")
+                    finishStart(on: database, imported: false)
+                } else {
+                    DashLog.error("Notes stay in their folder: \(error.localizedDescription)", category: "notes")
+                    store.use(.files)
+                }
             }
         }
     }
