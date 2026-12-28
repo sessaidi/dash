@@ -19,7 +19,23 @@ struct NoteMarkdownCodecTests {
         "---\nstatus: Open\nno end",
         "",
         "No block\n",
+        "\u{FEFF}---\nstatus: Open\n---\nBody\n",
+        "\u{FEFF}No block\n",
     ]
+
+    @Test func aByteOrderMarkBeforeTheBlockKeepsItsProperties() {
+        let parts = NoteMarkdownCodec.decode("\u{FEFF}---\nstatus: Open\n---\nBody\n")
+        #expect(parts.frontMatter == "\u{FEFF}---\nstatus: Open\n---\n" && parts.body == "Body\n")
+        #expect(parts.properties == [NoteProperty("status", .text("Open"))])
+        // A property set keeps the mark where it was.
+        let set = NoteMarkdownCodec.setting("status", .text("Done"), in: parts)
+        #expect(NoteMarkdownCodec.encode(set) == "\u{FEFF}---\nstatus: Done\n---\nBody\n")
+        // Removed: the mark goes back before the body. Set on a note with none: before the new block.
+        let removed = NoteMarkdownCodec.setting("status", nil, in: parts)
+        #expect(removed.frontMatter.isEmpty && removed.body == "\u{FEFF}Body\n")
+        let added = NoteMarkdownCodec.setting("status", .text("Open"), in: removed)
+        #expect(added.frontMatter.hasPrefix("\u{FEFF}---") && added.body == "Body\n")
+    }
 
     @Test(arguments: texts) func everyTextComesBackByteForByte(_ text: String) {
         #expect(NoteMarkdownCodec.encode(NoteMarkdownCodec.decode(text)) == text)

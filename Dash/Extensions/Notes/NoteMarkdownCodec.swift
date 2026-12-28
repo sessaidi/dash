@@ -14,7 +14,7 @@ struct NoteMarkdownParts: Equatable, Sendable {
 
     /// What the block sets, in order (for views, filters and the database's index of them).
     var properties: [NoteProperty] {
-        NoteFrontMatter.parse(frontMatter).frontMatter.entries.map { NoteProperty($0.key, $0.value) }
+        NoteFrontMatter.parse(NoteMarkdownCodec.unmarked(frontMatter).text).frontMatter.entries.map { NoteProperty($0.key, $0.value) }
     }
 }
 
@@ -22,9 +22,24 @@ struct NoteMarkdownParts: Equatable, Sendable {
 /// text` for any text. A block opening on the first line with `---` and closing at the next
 /// `---` is front matter only when every line in it reads as front matter (a `key: value`, a
 /// list item, an indented line, a comment or a blank line) and at least one sets a key; else
-/// (two horizontal rules around a paragraph, an unclosed block) it's all body.
+/// (two horizontal rules around a paragraph, an unclosed block) it's all body. A byte-order mark
+/// before the block doesn't hide it: it's kept at the start of the block.
 enum NoteMarkdownCodec {
+    static let byteOrderMark = "\u{FEFF}"
+
+    /// `text` without a leading byte-order mark, and the mark ("" when there's none).
+    static func unmarked(_ text: String) -> (mark: String, text: String) {
+        text.hasPrefix(byteOrderMark) ? (byteOrderMark, String(text.dropFirst())) : ("", text)
+    }
+
     static func decode(_ markdown: String) -> NoteMarkdownParts {
+        let (mark, markdown) = unmarked(markdown)
+        let parts = decodeUnmarked(markdown)
+        return NoteMarkdownParts(frontMatter: parts.frontMatter.isEmpty ? "" : mark + parts.frontMatter,
+                                 body: parts.frontMatter.isEmpty ? mark + parts.body : parts.body)
+    }
+
+    private static func decodeUnmarked(_ markdown: String) -> NoteMarkdownParts {
         let lines = markdown.components(separatedBy: "\n")
         func bare(_ line: String) -> String { line.hasSuffix("\r") ? String(line.dropLast()) : line }
         guard bare(lines[0]).trimmingCharacters(in: .whitespaces) == "---",
@@ -47,7 +62,17 @@ enum NoteMarkdownCodec {
     /// lines change, the rest of the block and the body stay as written.
     static func setting(_ key: String, _ value: NoteFrontMatter.Value?, in parts: NoteMarkdownParts) -> NoteMarkdownParts {
         if parts.frontMatter.isEmpty, value.map({ $0.items.isEmpty }) ?? true { return parts }
-        return NoteMarkdownParts(frontMatter: NoteFrontMatter.setting(key, value, in: parts.frontMatter), body: parts.body)
+        // The mark stays first: before the block, or before the body when there's none.
+        let mark: String, block: String, body: String
+        if parts.frontMatter.isEmpty {
+            (mark, body) = unmarked(parts.body)
+            block = ""
+        } else {
+            (mark, block) = unmarked(parts.frontMatter)
+            body = parts.body
+        }
+        let updated = NoteFrontMatter.setting(key, value, in: block)
+        return updated.isEmpty ? NoteMarkdownParts(body: mark + body) : NoteMarkdownParts(frontMatter: mark + updated, body: body)
     }
 
     /// A line that can be part of front matter.
