@@ -52,6 +52,8 @@ struct NotesVaultImporter: Sendable {
         /// Names that couldn't be kept (spaces around them, another note or folder of that name
         /// ignoring case): the file's path ("Folder/" for a folder) → the name it has in Notes.
         var renamed: [String: String] = [:]
+        /// Changed in the folder after their notes were deleted in Dash for good: not brought back.
+        var deletedInDash: [String] = []
         var alreadyImported = false
     }
 
@@ -129,6 +131,7 @@ struct NotesVaultImporter: Sendable {
             try importLevel(snapshot.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
             progress.report.views = try importViews(snapshot, progress: &progress)
             progress.report.conflicts.sort()
+            progress.report.deletedInDash.sort()
             progress.report.notImported = walk.notImported
             try tamper?(database)
             var problems = Set(sources.map(\.path)).symmetricDifference(walk.notes).sorted().map { "\($0): listed differently by a second read" }
@@ -252,7 +255,10 @@ struct NotesVaultImporter: Sendable {
         for node in nodes {
             var id: NoteID?
             if let file = node.note, let source = sources[Self.path(of: file)] {
-                if let known = try database.importSource(source.path), let nodeID = known.nodeID, let record = try database.record(nodeID) {
+                if let known = try database.importSource(source.path), known.nodeID.flatMap({ try? database.record($0) }) == nil {
+                    // Imported, then deleted in Dash for good: it stays deleted.
+                    if known.sha256 == source.sha256 { progress.report.skipped += 1 } else { progress.report.deletedInDash.append(source.path) }
+                } else if let known = try database.importSource(source.path), let nodeID = known.nodeID, let record = try database.record(nodeID) {
                     id = nodeID
                     if record.deleted == nil { placed.append(nodeID) }
                     if known.sha256 == source.sha256 {

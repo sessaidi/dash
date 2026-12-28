@@ -453,4 +453,19 @@ struct NotesStorageTests {
         // Not taken for a first start: nothing imported again.
         #expect(try defaults.bool(forKey: "notes.imported") && NotesVaultImporterTests.snapshot(vault) == before)
     }
+
+    @Test func aPurgedNoteChangedInTheFolderIsSaidNotBroughtBack() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = notes(vault: vault)
+        notes.start(host: try TestHost([notes]))
+        await notes.importing?.value
+        try notes.store.delete(try #require(notes.store.note(titled: "Old")))
+        notes.store.purgeDeleted(now: .now.addingTimeInterval(31 * 86_400))
+        try "Edited after.\n".write(to: vault.appending(path: "Meetings/Archive/Old.md"), atomically: true, encoding: .utf8)
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        #expect(notes.store.note(titled: "Old") == nil)
+        #expect(notes.folderMessage?.contains("Meetings/Archive/Old.md") == true)
+    }
 }

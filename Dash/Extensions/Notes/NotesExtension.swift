@@ -280,8 +280,10 @@ final class NotesExtension: DashExtension {
             switch result {
             case .success(let report):
                 folderChanges = []
-                folderMessage = report.conflicts.isEmpty ? nil
-                    : "Changed in both places, so Dash kept its own version: " + report.conflicts.joined(separator: ", ") + "."
+                var said: [String] = []
+                if !report.conflicts.isEmpty { said.append("Changed in both places, so Dash kept its own version: " + report.conflicts.joined(separator: ", ") + ".") }
+                if !report.deletedInDash.isEmpty { said.append("Changed in the folder after you deleted them in Dash, so not brought back: " + report.deletedInDash.joined(separator: ", ") + ".") }
+                folderMessage = said.isEmpty ? nil : said.joined(separator: " ")
             case .failure(let error):
                 folderMessage = error.localizedDescription
             }
