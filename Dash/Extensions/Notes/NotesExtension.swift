@@ -279,6 +279,8 @@ final class NotesExtension: DashExtension {
         let snapshot = importer.snapshot()
         isImporting = true
         importing = Task { [weak self] in
+            // A copy of the notes as they are, first: what comes in can be undone.
+            if let self, let copies = host as? any DatabaseCopying { await copy(reason: "before-changes", with: copies) }
             let result = await Task.detached(priority: .userInitiated) { Result { try importer.run(snapshot) } }.value
             guard let self else { return }
             isImporting = false

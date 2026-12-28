@@ -541,4 +541,17 @@ struct NotesStorageTests {
         await notes.checkingFolder?.value
         #expect(notes.folderChanges.isEmpty)
     }
+
+    @Test func aCopyIsMadeBeforeChangesComeIn() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-before-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let (notes, host) = try await launch(vault, UserDefaults(suiteName: "notes-before-\(UUID())")!, folder: folder)
+        defer { _ = host }
+        try "Changed.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        let spec = try #require(notes.databases.first)
+        #expect(DatabaseFiles(root: folder).backups(spec, of: notes.id).contains { $0.url.lastPathComponent.contains("before-changes") })
+    }
 }
