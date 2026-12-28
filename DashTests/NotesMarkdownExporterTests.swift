@@ -79,4 +79,31 @@ struct NotesMarkdownExporterTests {
         let bodies = try again.allRecords().filter { $0.kind == .note }.map(\.body).sorted()
         #expect(bodies == (titles.map { "\($0)\n" } + ["inside\n"]).sorted())
     }
+
+    @Test func namesTheFileSystemTakesForTheSameAreKeptApart() throws {
+        let export = temporary("export-alike")
+        defer { try? FileManager.default.removeItem(at: export) }
+        let db = try NotesDatabase.inMemory()
+        // A note named like a file, with sub-notes (its folder ends in ".md"); a note and another
+        // named like its file; names macOS takes for the same (ß and SS, a ligature and its letters).
+        let titles = ["Plan.md", "README", "README.md", "Straße", "STRASSE", "\u{FB01}n", "fin"]
+        for title in titles {
+            let note = try db.insert(title: title, body: "\(title)\n", uniquing: false)
+            try db.insert(title: "Under", in: note.id, body: "under \(title)\n")
+        }
+        let folder = try db.insert(.folder, title: "Archive.md")
+        try db.insert(title: "Old", in: folder.id, body: "old\n")
+
+        let report = try NotesMarkdownExporter(database: db).export(to: export)
+        #expect(report.notes == titles.count * 2 + 1)
+        #expect(FileManager.default.fileExists(atPath: export.appending(path: ".dash/order.json").path))
+        let again = try NotesDatabase.inMemory()
+        try NotesVaultImporter(vault: export, database: again).run()
+        func bodies(_ db: NotesDatabase) throws -> [String] { try db.allRecords().filter { $0.kind == .note }.map(\.body).sorted() }
+        #expect(try bodies(again) == bodies(db))
+        // Each note keeps its sub-note.
+        for record in try again.allRecords() where record.kind == .note && !record.body.hasPrefix("under") && record.body != "old\n" {
+            #expect(try again.children(of: record.id).map(\.body) == ["under \(record.body)"], "\(record.title)")
+        }
+    }
 }

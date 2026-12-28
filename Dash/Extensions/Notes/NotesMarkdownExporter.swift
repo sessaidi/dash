@@ -27,8 +27,9 @@ struct NotesMarkdownExporter {
 
     /// A name every file system takes, and no other file's or folder's in the same folder:
     /// characters a path can't have become "-", leading dots "_" (no hidden files, no "." or
-    /// ".."), at most 200 bytes, and "Name 2", "Name 3"… when another one here is the same
-    /// ignoring case and Unicode form (as macOS compares them).
+    /// ".."), at most 200 bytes, and "Name 2", "Name 3"… when another one here is the same as
+    /// macOS compares them (ignoring case, as Unicode folds it, and Unicode form). A name takes
+    /// both "Name" and "Name.md" (a note is the file, its sub-notes the folder).
     static func fileName(_ title: String, taken: inout Set<String>) -> String {
         var base = NotesStore.fileName(title).unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "-" : String($0) }.joined()
         let dots = base.prefix { $0 == "." }.count
@@ -36,13 +37,16 @@ struct NotesMarkdownExporter {
         while base.utf8.count > 200 { base.removeLast() }
         base = base.trimmingCharacters(in: .whitespaces)
         if base.isEmpty { base = "Untitled" }
-        func key(_ name: String) -> String { name.precomposedStringWithCanonicalMapping.lowercased() }
+        func key(_ name: String) -> String {
+            name.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
+        }
         var name = base, number = 2
-        while taken.contains(key(name)) {
+        while taken.contains(key(name)) || taken.contains(key(name + ".md")) {
             name = "\(base) \(number)"
             number += 1
         }
         taken.insert(key(name))
+        taken.insert(key(name + ".md"))
         return name
     }
 
@@ -59,8 +63,9 @@ struct NotesMarkdownExporter {
         var order: [String: [String]] = [:]
         let top = try write(parent: nil, into: folder, path: "", order: &order, report: &report)
         // Counted again on disk: a note that didn't make it is an error, not a smaller export.
-        let written = (manager.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
-            .filter { $0.pathExtension == "md" }.count
+        // Files only: a note's sub-notes folder can end in ".md" too.
+        let written = (manager.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "md" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true }.count
         guard written == report.notes else { throw Failure.incomplete(written: written, notes: report.notes) }
 
         let dash = folder.appending(path: ".dash", directoryHint: .isDirectory)
