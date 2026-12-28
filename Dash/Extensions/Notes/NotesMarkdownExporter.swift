@@ -15,8 +15,35 @@ struct NotesMarkdownExporter {
 
     enum Failure: LocalizedError, Equatable {
         case notEmpty
+        case incomplete(written: Int, notes: Int)
 
-        var errorDescription: String? { "Export into a new or empty folder: this one already has files." }
+        var errorDescription: String? {
+            switch self {
+            case .notEmpty: "Export into a new or empty folder: this one already has files."
+            case .incomplete(let written, let notes): "Only \(written) of \(notes) notes were written; the export isn't complete."
+            }
+        }
+    }
+
+    /// A name every file system takes, and no other file's or folder's in the same folder:
+    /// characters a path can't have become "-", leading dots "_" (no hidden files, no "." or
+    /// ".."), at most 200 bytes, and "Name 2", "Name 3"… when another one here is the same
+    /// ignoring case and Unicode form (as macOS compares them).
+    static func fileName(_ title: String, taken: inout Set<String>) -> String {
+        var base = NotesStore.fileName(title).unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "-" : String($0) }.joined()
+        let dots = base.prefix { $0 == "." }.count
+        base = String(repeating: "_", count: dots) + base.dropFirst(dots)
+        while base.utf8.count > 200 { base.removeLast() }
+        base = base.trimmingCharacters(in: .whitespaces)
+        if base.isEmpty { base = "Untitled" }
+        func key(_ name: String) -> String { name.precomposedStringWithCanonicalMapping.lowercased() }
+        var name = base, number = 2
+        while taken.contains(key(name)) {
+            name = "\(base) \(number)"
+            number += 1
+        }
+        taken.insert(key(name))
+        return name
     }
 
     /// Writes into `folder`, which must not exist yet or be empty.
@@ -30,7 +57,11 @@ struct NotesMarkdownExporter {
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var report = Report()
         var order: [String: [String]] = [:]
-        try write(parent: nil, into: folder, path: "", order: &order, report: &report)
+        let top = try write(parent: nil, into: folder, path: "", order: &order, report: &report)
+        // Counted again on disk: a note that didn't make it is an error, not a smaller export.
+        let written = (manager.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "md" }.count
+        guard written == report.notes else { throw Failure.incomplete(written: written, notes: report.notes) }
 
         let dash = folder.appending(path: ".dash", directoryHint: .isDirectory)
         let encoder = JSONEncoder()
@@ -42,14 +73,13 @@ struct NotesMarkdownExporter {
         // As Notes writes view files.
         let viewEncoder = JSONEncoder()
         viewEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let top = try database.children(of: nil)
         for (key, json) in try database.views() {
             guard var file = try? JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)) else { continue }
             let collection: NoteCollection
             if key == NotesDatabase.collectionID(nil) {
                 collection = .all
-            } else if let node = top.first(where: { NotesDatabase.collectionID($0.id) == key }) {
-                collection = .folder(NotesStore.fileName(node.title))
+            } else if let name = top.first(where: { NotesDatabase.collectionID($0.key) == key })?.value {
+                collection = .folder(name)
             } else {
                 continue
             }
@@ -65,19 +95,24 @@ struct NotesMarkdownExporter {
     }
 
     /// One level: each note as `Name.md` (its sub-notes in `Name/`), each folder as `Name/`.
-    private func write(parent: NoteID?, into directory: URL, path: String, order: inout [String: [String]], report: inout Report) throws {
+    /// Nothing is ever written over. Returns the names it gave, by id.
+    @discardableResult
+    private func write(parent: NoteID?, into directory: URL, path: String, order: inout [String: [String]], report: inout Report) throws -> [NoteID: String] {
         let children = try database.children(of: parent)
-        guard !children.isEmpty else { return }
+        guard !children.isEmpty else { return [:] }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var names: [String] = []
+        var given: [NoteID: String] = [:]
+        var taken: Set<String> = []
         for child in children {
-            let name = NotesStore.fileName(child.title)
+            let name = Self.fileName(child.title, taken: &taken)
             names.append(name)
+            given[child.id] = name
             let below = directory.appending(path: name, directoryHint: .isDirectory)
             if child.kind == .note {
                 let file = directory.appending(path: "\(name).md")
                 let text = child.frontMatter + child.body
-                try Data(text.utf8).write(to: file, options: .atomic)
+                try Data(text.utf8).write(to: file, options: .withoutOverwriting)
                 try FileManager.default.setAttributes([.modificationDate: child.modified, .creationDate: child.created],
                                                       ofItemAtPath: file.path(percentEncoded: false))
                 report.notes += 1
@@ -88,5 +123,6 @@ struct NotesMarkdownExporter {
             try write(parent: child.id, into: below, path: path.isEmpty ? name : "\(path)/\(name)", order: &order, report: &report)
         }
         order[path] = names
+        return given
     }
 }

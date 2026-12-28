@@ -47,4 +47,36 @@ struct NotesMarkdownExporterTests {
         #expect(throws: NotesMarkdownExporter.Failure.notEmpty) { try NotesMarkdownExporter(database: db).export(to: export) }
         #expect(try String(contentsOf: export.appending(path: "Mine.md"), encoding: .utf8) == "mine\n")
     }
+
+    @Test func namesThatCollideOrEscapeAreMadeSafeAndNothingIsLost() throws {
+        let outside = temporary("export-parent")
+        let export = outside.appending(path: "Export", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try "not to be touched\n".write(to: outside.appending(path: "Inside.md"), atomically: true, encoding: .utf8)
+        let db = try NotesDatabase.inMemory()
+        let titles = ["What?", "What-", "École", "école", "Caf\u{E9}", "Cafe\u{301}", ".env notes", String(repeating: "Long title ", count: 30)]
+        for title in titles { try db.insert(title: title, body: "\(title)\n", uniquing: false) }
+        let dots = try db.insert(.folder, title: "..")
+        try db.insert(title: "Inside", in: dots.id, body: "inside\n")
+
+        let report = try NotesMarkdownExporter(database: db).export(to: export)
+        #expect(report.notes == titles.count + 1)
+        #expect(try String(contentsOf: outside.appending(path: "Inside.md"), encoding: .utf8) == "not to be touched\n")
+        var files: [String] = []
+        let walk = FileManager.default.enumerator(at: export, includingPropertiesForKeys: nil)
+        while let url = walk?.nextObject() as? URL {
+            if url.pathExtension == "md" { files.append(url.path.replacingOccurrences(of: export.path + "/", with: "")) }
+        }
+        #expect(files.count == titles.count + 1)
+        #expect(Set(files.map { $0.precomposedStringWithCanonicalMapping.lowercased() }).count == files.count)
+        #expect(!files.contains { $0.split(separator: "/").contains { $0.hasPrefix(".") } })
+        #expect(files.allSatisfy { ($0.split(separator: "/").last?.utf8.count ?? 0) <= 210 })
+
+        // It imports again with every note's text.
+        let again = try NotesDatabase.inMemory()
+        try NotesVaultImporter(vault: export, database: again).run()
+        let bodies = try again.allRecords().filter { $0.kind == .note }.map(\.body).sorted()
+        #expect(bodies == (titles.map { "\($0)\n" } + ["inside\n"]).sorted())
+    }
 }

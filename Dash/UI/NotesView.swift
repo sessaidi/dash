@@ -111,6 +111,12 @@ struct NotesView: View {
         }
         .onChange(of: preview, initial: true) { notes.openNoteEditing = !preview }
         .sheet(isPresented: $exporting) { NoteExportSheet(store: store, current: exportTarget) }
+        // Errors from the collection's menus (an export, a new note): the editor shows its own.
+        .alert("Notes", isPresented: Binding(get: { selection == nil && error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error ?? "")
+        }
         .sheet(isPresented: $showingDeleted) { RecentlyDeletedSheet(store: store) { open($0) } }
         .sheet(item: $drafting) { kind in
             DocRequestSheet(kind: kind) { topic in
