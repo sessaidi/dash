@@ -247,13 +247,15 @@ final class NotesExtension: DashExtension {
         // Imported before preferences kept the id (or they were lost): the database says so.
         let imported = try database.meta("import.manifest") != nil
         if imported { defaults.set(true, forKey: "notes.imported") }
+        let erased = defaults.bool(forKey: Self.erasedKey)
+        defaults.removeObject(forKey: Self.erasedKey)
         if let stored {
             defaults.set(stored, forKey: Self.homeKey)
             return true
         }
         let expected = defaults.string(forKey: Self.homeKey) ?? (defaults.bool(forKey: "notes.imported") ? "" : nil)
         let hasNotes = try imported || sql.value("SELECT EXISTS(SELECT 1 FROM nodes)") == .integer(1)
-        guard expected == nil || hasNotes || healthy == ObjectIdentifier(sql) else { return false }
+        guard expected == nil || hasNotes || erased || healthy == ObjectIdentifier(sql) else { return false }
         let home = expected.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
         try database.setMeta(Self.homeKey, home)
         defaults.set(home, forKey: Self.homeKey)
@@ -261,6 +263,9 @@ final class NotesExtension: DashExtension {
     }
 
     static let homeKey = "notes.home"
+    /// Set when the user empties the notes database from Settings: the empty one that opens
+    /// next is theirs (Notes may be off, so not running on it).
+    static let erasedKey = "notes.erased"
 
     /// Whether the notes folder is there, missing, or there but out of reach (a folder around it
     /// Dash may not open): told apart, since only the user can fix the last.
@@ -600,6 +605,13 @@ final class NotesExtension: DashExtension {
                 return .string("appended")
             },
         ]
+    }
+}
+
+extension NotesExtension: DatabaseErasing {
+    func databaseErased(_ name: String) {
+        guard name == "notes" else { return }
+        defaults.set(true, forKey: Self.erasedKey)
     }
 }
 

@@ -253,6 +253,23 @@ struct NotesStorageTests {
         #expect(next.store.database != nil && next.store.notes.isEmpty && next.notice == nil)
     }
 
+    @Test func anEraseWhileNotesIsOffStaysEmptyWhenItsTurnedOn() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-erase-off-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-erase-off-\(UUID())")!
+        let (first, _) = try await launch(vault, defaults, folder: folder)
+        #expect(first.store.notes.count == 9)
+        // A later launch with Notes turned off (never started, its database not open): Settings › Erase.
+        let off = notes(vault: vault, defaults: defaults)
+        try await DatabaseCenter(files: DatabaseFiles(root: folder)).erase(try #require(off.databases.first), of: off)
+        // Turned on: empty, as the user chose, at this launch and the next.
+        for _ in 0..<2 {
+            let (on, _) = try await launch(vault, defaults, folder: folder)
+            #expect(on.store.database != nil && on.store.notes.isEmpty && on.notice == nil)
+        }
+    }
+
     @Test func anImportThatFailsLeavesNotesInTheFolderUntilNextTime() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         defer { try? FileManager.default.removeItem(at: vault) }

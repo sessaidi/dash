@@ -200,6 +200,7 @@ final class DatabaseCenter {
         try save(spec, of: owner)
         defer { revision += 1 }
         try await Task.detached { try await files.erase(spec, of: id, current: current) }.value
+        (owner as? any DatabaseErasing)?.databaseErased(spec.name)
         if current == nil { retry(owner) }
     }
 
@@ -216,6 +217,13 @@ final class DatabaseCenter {
         guard let context = open[Self.key(spec.name, owner)]?.container?.mainContext, context.hasChanges else { return }
         try context.save()
     }
+}
+
+/// An extension told when the user empties one of its databases (Settings › Erase), so it can
+/// tell the empty database that opens next from one that was lost.
+@MainActor
+protocol DatabaseErasing {
+    func databaseErased(_ name: String)
 }
 
 /// Copies of a database its extension asks for, beside the ones Dash makes on its own (before its
