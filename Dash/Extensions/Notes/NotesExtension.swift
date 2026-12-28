@@ -265,9 +265,8 @@ final class NotesExtension: DashExtension {
         folderChanges = []
         guard FileManager.default.fileExists(atPath: store.vault.path(percentEncoded: false)) else { return }
         let importer = NotesVaultImporter(vault: store.vault, database: database)
-        let snapshot = importer.snapshot()
         checkingFolder = Task { [weak self] in
-            let changes = await Task.detached(priority: .utility) { (try? importer.changedSinceImport(snapshot)) ?? [] }.value
+            let changes = await Task.detached(priority: .utility) { (try? importer.changedSinceImport()) ?? [] }.value
             self?.folderChanges = changes
         }
     }

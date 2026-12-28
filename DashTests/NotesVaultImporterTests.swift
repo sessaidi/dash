@@ -369,4 +369,19 @@ struct NotesVaultImporterTests {
         let work = try db.children(of: nil).filter { $0.title.hasPrefix("Work") }
         #expect(try work.map { try db.children(of: $0.id).map(\.title) } == [["A"], ["B"]])
     }
+
+    @Test func changesSinceTheImportAreFoundAwayFromTheMainThread() async throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let db = try NotesDatabase.inMemory()
+        try NotesVaultImporter(vault: vault, database: db).run()
+        try "Changed.\n".write(to: vault.appending(path: "Inbox.md"), atomically: true, encoding: .utf8)
+        let importer = NotesVaultImporter(vault: vault, database: db)
+        let changes = try await Task.detached { try importer.changedSinceImport() }.value
+        #expect(changes == ["Inbox.md"])
+        // Emptied since (an erase): nothing to compare with, so nothing "changed".
+        try db.sql.run("DELETE FROM import_sources")
+        try db.sql.run("DELETE FROM meta WHERE key = 'import.manifest'")
+        #expect(try await Task.detached { try importer.changedSinceImport() }.value.isEmpty)
+    }
 }

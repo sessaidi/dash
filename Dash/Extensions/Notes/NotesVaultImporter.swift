@@ -98,11 +98,13 @@ struct NotesVaultImporter: Sendable {
         let sha256: String
     }
 
-    /// The notes in the folder that are new or changed since they were imported, by path.
-    func changedSinceImport(_ snapshot: Snapshot) throws -> [String] {
-        try snapshot.notes.compactMap { file -> String? in
-            let path = Self.path(of: file)
-            guard let data = try? Data(contentsOf: file.url) else { return path }
+    /// The notes in the folder that are new or changed since they were imported, by path. Read
+    /// with the folder's own walk (no main actor). Nothing when there's no import to compare
+    /// with (none yet, or the database was emptied since).
+    func changedSinceImport() throws -> [String] {
+        guard try database.meta("import.manifest") != nil else { return [] }
+        return try walk().notes.compactMap { path -> String? in
+            guard let data = try? Data(contentsOf: vault.appending(path: path)) else { return path }
             return try database.importSource(path)?.sha256 == SHA256.hash(data: data).hex ? nil : path
         }.sorted()
     }

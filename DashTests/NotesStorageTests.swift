@@ -162,6 +162,7 @@ struct NotesStorageTests {
         notes.start(host: host)
         await notes.importing?.value
         await notes.copying?.value
+        await notes.checkingFolder?.value
         return (notes, host)
     }
 
