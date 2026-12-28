@@ -305,4 +305,20 @@ struct NotesVaultImporterTests {
         #expect(Data((note.frontMatter + note.body).utf8) == bytes)
         #expect(report.byteExact == report.imported)
     }
+
+    @Test func anOrderOrViewFileThatCantBeReadFailsTheImport() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let order = vault.appending(path: ".dash/order.json")
+        let saved = try Data(contentsOf: order)
+        try Data("{not json".utf8).write(to: order)
+        #expect(throws: NotesVaultImporter.Failure.unreadable(".dash/order.json")) {
+            try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run()
+        }
+        try saved.write(to: order)
+        try Data("nope".utf8).write(to: vault.appending(path: ".dash/views/folder-Meetings.json"))
+        #expect(throws: NotesVaultImporter.Failure.unreadable(".dash/views/folder-Meetings.json")) {
+            try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run()
+        }
+    }
 }

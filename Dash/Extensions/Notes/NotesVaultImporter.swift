@@ -200,6 +200,20 @@ struct NotesVaultImporter: Sendable {
             filled.formUnion(Self.ancestors(of: path))
         }
         if let unreadable { throw Failure.unreadable(unreadable) }
+        // Dash's own files: the order and the views must read, or they'd be lost without a word.
+        let dash = vault.appending(path: ".dash", directoryHint: .isDirectory)
+        let order = dash.appending(path: "order.json")
+        if manager.fileExists(atPath: order.path(percentEncoded: false)) {
+            guard let data = try? Data(contentsOf: order), (try? JSONDecoder().decode([String: [String]].self, from: data)) != nil else {
+                throw Failure.unreadable(".dash/order.json")
+            }
+        }
+        let views = dash.appending(path: "views", directoryHint: .isDirectory)
+        for url in (try? manager.contentsOfDirectory(at: views, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url), (try? JSONDecoder().decode(NoteCollectionFile.self, from: data)) != nil else {
+                throw Failure.unreadable(".dash/views/\(url.lastPathComponent)")
+            }
+        }
         walk.notImported += folders.filter { !filled.contains($0) }.map { $0 + "/" }
         walk.notImported.sort()
         return walk
