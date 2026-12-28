@@ -439,7 +439,8 @@ final class NotesStore {
     /// unless `creating` is off.
     private func node(at folder: String, in database: NotesDatabase, creating: Bool = true) throws -> NoteID? {
         var parent: NoteID?
-        for part in folder.split(separator: "/").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty {
+        // "." and ".." name no folder: a path never climbs out of the notes.
+        for part in folder.split(separator: "/").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty && part != "." && part != ".." {
             if let child = try database.children(of: parent).first(where: { $0.title.caseInsensitiveCompare(part) == .orderedSame }) {
                 parent = child.id
             } else if creating {

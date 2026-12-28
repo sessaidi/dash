@@ -247,4 +247,11 @@ struct NotesDatabaseStoreTests {
         }
         #expect(orphan.title == "Plan (my version)" && store.read(orphan) == "Late.\n")
     }
+
+    @Test func aFolderPathNeverClimbsOut() throws {
+        let (store, db) = try make()
+        let note = try store.create(title: "X", folder: "../Escape/./Here")
+        #expect(note.folder == "Escape/Here")
+        #expect(try db.children(of: nil).map(\.title) == ["Escape"])
+    }
 }
