@@ -18,6 +18,8 @@ final class NotesExtension: DashExtension {
                                      category: .productivity, homepage: "https://github.com/sessaidi/dash")
 
     let store: NotesStore
+    /// The note open in the Notes view and what's typed in it.
+    let editor: NoteEditor
     let databases: [DatabaseSpec] = [
         // A copy a day for a week, plus the one right after the import and those Dash makes itself.
         .owned("notes", migrations: NotesDatabase.migrations, summary: "Your notes, their versions and what's recently deleted.").keeping(copies: 10),
@@ -70,6 +72,7 @@ final class NotesExtension: DashExtension {
         let saved = defaults.string(forKey: "notes.vault").map { URL(fileURLWithPath: $0, isDirectory: true) }
         // Nothing is read or written until `start` picks where the notes are.
         store = NotesStore(vault: vault ?? saved ?? NotesStore.defaultVault, backing: .notStarted)
+        editor = NoteEditor(store: store)
         selectedCollection = defaults.string(forKey: "notes.collection") ?? NoteCollection.all.id
     }
 
@@ -364,7 +367,9 @@ final class NotesExtension: DashExtension {
     }
 
     /// Turned off, or about to start again after a restore: nothing read or written meanwhile.
+    /// What's typed in the open note is saved first (or kept as a note of its own).
     func stop() {
+        editor.flush()
         copying?.cancel()
         copyLoop?.cancel()
         copyLoop = nil

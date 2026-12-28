@@ -10,39 +10,25 @@ struct NotesView: View {
     let notes: NotesExtension
     @Environment(ExtensionHost.self) private var host
     @Environment(ChatSession.self) private var chat
-    /// The open note, by id: looked up again on every use, so a rename or move (by the user or
-    /// Dashii) never leaves the editor saving to where the note was.
-    @State private var selection: NoteID?
-    /// The open note's title as last read from the store, to tell a rename made elsewhere from
-    /// a title being typed.
-    @State private var knownTitle = ""
-    /// The note's version the editor's text builds on: a save against an older one is refused.
-    @State private var openedVersion = 0
-    /// The note changed elsewhere while there were edits here: nothing saves until the user picks.
-    @State private var conflict = false
-    /// Edits kept as a note of their own because their note changed meanwhile.
-    @State private var kept: NoteFile?
     /// The collection on screen when no note is open.
     @State private var model: NoteCollectionModel?
     /// The document kind being asked for (its topic sheet is open).
     @State private var drafting: DocKind?
-    /// The open note's text, and what its file held when last read or written.
-    @State private var buffer = NoteBuffer()
-    @State private var title = ""
     @State private var preview = false
-    @State private var saveTask: Task<Void, Never>?
     @State private var working: String?
-    @State private var error: String?
     @State private var exporting = false
     @State private var exportTarget: NoteFile?
     @State private var showingDeleted = false
 
     private var store: NotesStore { notes.store }
+    /// The open note and its typed text, kept by Notes so nothing typed is lost when this view,
+    /// or Notes, goes away.
+    private var editor: NoteEditor { notes.editor }
 
     var body: some View {
         Group {
-            if let note = selection.flatMap(store.note(id:)) {
-                editor(note)
+            if let note = editor.note {
+                editorView(note)
             } else if let model {
                 collectionView(model)
             } else {
@@ -52,16 +38,30 @@ struct NotesView: View {
         // Notes not in their database as they should be: said above them.
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if let kept {
+                if let kept = editor.kept {
                     HStack(spacing: 10) {
-                        Label("The note changed while you typed, so your text was kept as “\(kept.title)”.", systemImage: "doc.on.doc").font(.callout)
+                        Label(kept.noteWasDeleted
+                              ? "Your note was deleted while you typed, so your text was kept as “\(kept.note.title)”."
+                              : "The note changed while you typed, so your text was kept as “\(kept.note.title)”.", systemImage: "doc.on.doc").font(.callout)
                         Spacer()
-                        Button("Open It") { self.kept = nil; if let note = store.note(id: kept.id) { open(note) } }
-                        Button("OK") { self.kept = nil }
+                        Button("Open It") { editor.kept = nil; if let note = store.note(id: kept.note.id) { open(note) } }
+                        Button("OK") { editor.kept = nil }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.orange.opacity(0.12))
+                }
+                if editor.isStranded {
+                    HStack(spacing: 10) {
+                        Label("“\(editor.knownTitle)” is gone, and what you typed in it couldn't be saved: \(editor.error ?? "Notes isn't running"). It's kept here until it can be.",
+                              systemImage: "exclamationmark.triangle").font(.callout)
+                        Spacer()
+                        Button("Save It as a Note") { editor.flush() }
+                        Button("Discard", role: .destructive) { editor.discard() }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.red.opacity(0.12))
                 }
                 if let notice = notes.notice {
                     HStack(spacing: 10) {
@@ -83,19 +83,23 @@ struct NotesView: View {
         .onAppear {
             store.reload()
             loadCollection()
+            editor.sync()
+            notes.openNote = editor.selection
         }
         .onDisappear {
-            flush()
+            // Saved (or kept); a note whose text couldn't be saved stays open for next time.
+            editor.close()
             notes.openNote = nil
         }
+        .onChange(of: editor.selection) { notes.openNote = editor.selection }
         // Quitting with edits not saved yet: saved (or kept) first.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in flush() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in editor.flush() }
         // Another collection picked in the sidebar, or the same one again: back to the collection.
         .onChange(of: notes.selectedCollection) { closeNote(); loadCollection() }
         .onChange(of: notes.collectionRequest) { closeNote(); model?.reload() }
         .onChange(of: store.notes) {
             model?.reload()
-            syncOpenNote()
+            editor.sync()
         }
         // Claude asked to show a note.
         // A `dash://note/<id>` link.
@@ -112,10 +116,10 @@ struct NotesView: View {
         .onChange(of: preview, initial: true) { notes.openNoteEditing = !preview }
         .sheet(isPresented: $exporting) { NoteExportSheet(store: store, current: exportTarget) }
         // Errors from the collection's menus (an export, a new note): the editor shows its own.
-        .alert("Notes", isPresented: Binding(get: { selection == nil && error != nil }, set: { if !$0 { error = nil } })) {
+        .alert("Notes", isPresented: Binding(get: { editor.selection == nil && editor.error != nil }, set: { if !$0 { editor.error = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(error ?? "")
+            Text(editor.error ?? "")
         }
         .sheet(isPresented: $showingDeleted) { RecentlyDeletedSheet(store: store) { open($0) } }
         .sheet(item: $drafting) { kind in
@@ -135,36 +139,13 @@ struct NotesView: View {
         if model?.collection != collection { model = NoteCollectionModel(store: store, collection: collection) } else { model?.reload() }
     }
 
+    /// Back to the collection, unless the open note's text couldn't be saved (it stays, said).
     private func closeNote() {
-        flush()
-        selection = nil
-        notes.openNote = nil
-    }
-
-    /// The vault changed (Dashii's notes_update, notes_append, an answer, a move): show the open
-    /// note's new title and text, unless there are edits not saved yet.
-    private func syncOpenNote() {
-        guard let selection else { return }
-        guard let current = store.note(id: selection) else {
-            // Trashed: nothing left to show or save.
-            saveTask?.cancel()
-            self.selection = nil
-            notes.openNote = nil
-            buffer = NoteBuffer()
-            return
-        }
-        if current.title != knownTitle {
-            knownTitle = current.title
-            title = current.title
-        }
-        buffer.diskChanged(store.read(current))
-        // Nothing typed since: the editor has this version now. With edits, it keeps the one
-        // they were made on, so their save is checked against it.
-        if !buffer.isEdited { openedVersion = current.version }
+        editor.close()
     }
 
     private func exportPDF(_ note: NoteFile?) {
-        flush()
+        editor.flush()
         exportTarget = note
         exporting = true
     }
@@ -249,8 +230,9 @@ struct NotesView: View {
 
     // MARK: Editor
 
-    private func editor(_ note: NoteFile) -> some View {
-        VStack(spacing: 0) {
+    private func editorView(_ note: NoteFile) -> some View {
+        @Bindable var editor = editor
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -268,17 +250,17 @@ struct NotesView: View {
                     }
                     .font(.caption)
                     // Wraps instead of being cut off when the toolbar leaves little room; Return renames.
-                    TextField("Title", text: $title, axis: .vertical)
+                    TextField("Title", text: $editor.title, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.title2.bold())
                         .lineLimit(1...3)
-                        .onChange(of: title) {
-                            if title.contains("\n") {
-                                title = title.replacingOccurrences(of: "\n", with: "")
-                                renameIfNeeded(note)
+                        .onChange(of: editor.title) {
+                            if editor.title.contains("\n") {
+                                editor.title = editor.title.replacingOccurrences(of: "\n", with: "")
+                                editor.renameIfNeeded()
                             }
                         }
-                        .onSubmit { renameIfNeeded(note) }
+                        .onSubmit { editor.renameIfNeeded() }
                 }
                 Spacer()
                 if let working { ProgressView().controlSize(.small).help("\(working)…") }
@@ -286,9 +268,9 @@ struct NotesView: View {
                     ForEach(inserts, id: \.name) { component in
                         Button(component.name) {
                             preview = false
-                            let text = buffer.text
-                            buffer.text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : text.hasSuffix("\n") ? "\n" : "\n\n") + component.example + "\n"
-                            scheduleSave(note.id)
+                            let text = editor.buffer.text
+                            editor.buffer.text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : text.hasSuffix("\n") ? "\n" : "\n\n") + component.example + "\n"
+                            editor.scheduleSave()
                         }
                     }
                 } label: {
@@ -325,16 +307,16 @@ struct NotesView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            if let error {
+            if let error = editor.error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
-            if conflict {
+            if editor.conflict {
                 HStack(spacing: 10) {
                     Label("This note changed elsewhere while you typed. Your text is still here, not saved.", systemImage: "exclamationmark.triangle")
                         .font(.callout)
                     Spacer()
-                    Button("Show the New Version") { takeNewVersion(note) }
-                    Button("Keep My Text") { save(buffer.text, to: note.id, overwriting: true) }
+                    Button("Show the New Version") { editor.takeNewVersion() }
+                    Button("Keep My Text") { editor.keepMyText() }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
@@ -346,9 +328,9 @@ struct NotesView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
                             // Markdown plus components; task boxes and interactive components edit the note.
-                            NoteRenderer(source: buffer.text, noteTitle: note.title) { updated in
-                                buffer.text = updated
-                                save(updated, to: note.id)
+                            NoteRenderer(source: editor.buffer.text, noteTitle: note.title) { updated in
+                                editor.buffer.text = updated
+                                editor.save(updated, to: note.id)
                             }
                             backlinks(note)
                         }
@@ -372,12 +354,12 @@ struct NotesView: View {
                     })
                 }
             } else {
-                NoteTextEditor(text: $buffer.text, inserts: inserts) { action, selected in
+                NoteTextEditor(text: $editor.buffer.text, inserts: inserts) { action, selected in
                     await apply(action, to: selected, in: note)
                 }
                 // A fresh editor (and undo history) per note: undoing into another note's text corrupts it.
                 .id(note.id)
-                .onChange(of: buffer.text) { scheduleSave(note.id) }
+                .onChange(of: editor.buffer.text) { editor.scheduleSave() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -411,22 +393,17 @@ struct NotesView: View {
 
     // MARK: Actions
 
+    /// Opens a note, unless the open one's text couldn't be saved (it stays, with the error).
     private func open(_ note: NoteFile) {
-        flush()
-        selection = note.id
+        guard editor.open(note) else { return }
         notes.openNote = note.id
-        buffer.load(store.read(note))
-        openedVersion = note.version
-        conflict = false
-        title = note.title
-        knownTitle = note.title
-        error = nil
     }
 
-    /// Runs a change to the notes, saving the open note's edits first (a move takes the file as it is on disk).
+    /// Runs a change to the notes, saving the open note's edits first (a move takes the note as
+    /// it is saved). Nothing runs when they couldn't be saved: the error says why.
     private func attempt(_ work: () throws -> Void) {
-        flush()
-        do { try work() } catch { self.error = error.localizedDescription }
+        guard editor.flush() else { return }
+        do { try work() } catch { editor.error = error.localizedDescription }
     }
 
     private func newNote() {
@@ -446,20 +423,7 @@ struct NotesView: View {
     private func delete(_ note: NoteFile) {
         attempt {
             try store.delete(note)
-            if selection == note.id { selection = nil; buffer = NoteBuffer(); notes.openNote = nil }
-        }
-    }
-
-    private func renameIfNeeded(_ note: NoteFile) {
-        guard title != note.title else { return }
-        do {
-            flush()
-            let renamed = try store.rename(note, to: title)
-            title = renamed.title
-            knownTitle = renamed.title
-        } catch {
-            self.error = error.localizedDescription
-            title = note.title
+            editor.deleted(note.id)
         }
     }
 
@@ -476,72 +440,6 @@ struct NotesView: View {
         }
     }
 
-    /// Saves edits after a pause. Text that came from the file (a reload) isn't an edit and isn't written back.
-    private func scheduleSave(_ id: NoteID) {
-        saveTask?.cancel()
-        guard buffer.isEdited else { return }
-        let snapshot = buffer.text
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, selection == id, snapshot != buffer.saved else { return }
-            save(snapshot, to: id)
-        }
-    }
-
-    /// Saves the open note's edits before leaving it (or before a change to the notes). They
-    /// are never dropped: when the note changed meanwhile they become a "(my version)" note
-    /// beside it, and the banner says so.
-    private func flush() {
-        saveTask?.cancel()
-        saveTask = nil
-        guard let selection, buffer.isEdited else { return }
-        do {
-            switch try store.saveEdits(buffer.text, to: selection, title: knownTitle, basedOn: openedVersion) {
-            case .saved(let note):
-                buffer.didSave(buffer.text)
-                openedVersion = note.version
-            case .keptAsCopy(let copy):
-                kept = copy
-                if let current = store.note(id: selection) {
-                    buffer.load(store.read(current))
-                    openedVersion = current.version
-                }
-            }
-            conflict = false
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    /// Writes to the note where it is now. A trashed one isn't brought back. The open note is
-    /// saved against the version its text builds on, unless the user chose to keep their text.
-    private func save(_ snapshot: String, to id: NoteID, overwriting: Bool = false) {
-        guard let note = store.note(id: id) else { return }
-        let isOpen = selection == id
-        guard !(isOpen && conflict && !overwriting) else { return }
-        do {
-            try store.write(snapshot, to: note, expectedVersion: isOpen && !overwriting && store.database != nil ? openedVersion : nil)
-            if isOpen {
-                buffer.didSave(snapshot)
-                openedVersion = store.note(id: id)?.version ?? openedVersion
-                conflict = false
-                error = nil
-            }
-        } catch NotesDatabase.Failure.versionConflict {
-            if isOpen { conflict = true }
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    /// Drops the edits for the note as it is now.
-    private func takeNewVersion(_ note: NoteFile) {
-        guard let current = store.note(id: note.id) else { return }
-        buffer.load(store.read(current))
-        openedVersion = current.version
-        conflict = false
-    }
-
     /// The editor's right-click actions on selected text.
     private func apply(_ action: NoteSelectionAction, to selected: String, in note: NoteFile) async -> String? {
         if let formatted = action.format(selected) { return formatted }
@@ -556,7 +454,7 @@ struct NotesView: View {
                 let child = try store.createChild(of: note, title: childTitle.isEmpty ? "Untitled" : childTitle, markdown: selected)
                 return "[[\(child.title)]]"
             } catch {
-                self.error = error.localizedDescription
+                editor.error = error.localizedDescription
                 return nil
             }
         default:
@@ -565,7 +463,7 @@ struct NotesView: View {
             do {
                 return try await notes.run(action, selection: selected, title: note.title)
             } catch {
-                self.error = error.localizedDescription
+                editor.error = error.localizedDescription
                 return nil
             }
         }
@@ -573,35 +471,35 @@ struct NotesView: View {
 
     private func run(_ action: NotesExtension.Action, on note: NoteFile) {
         working = action.title
-        error = nil
-        let current = buffer.text
+        editor.error = nil
+        let current = editor.buffer.text
         Task {
             defer { working = nil }
             do {
                 let result = try await notes.run(action, title: note.title, text: current)
                 // Trashed meanwhile: writing would bring it back. A rename or move is followed.
                 guard let current = store.note(id: note.id) else {
-                    self.error = "“\(note.title)” was deleted while \(action.title.lowercased()) ran; the result wasn't saved."
+                    editor.error = "“\(note.title)” was deleted while \(action.title.lowercased()) ran; the result wasn't saved."
                     return
                 }
                 // The user may have opened another note meanwhile: build on this note's own text.
-                let base = selection == note.id ? buffer.text : store.read(current)
+                let base = editor.selection == note.id ? editor.buffer.text : store.read(current)
                 let updated: String
                 switch action {
                 case .summarize: updated = "> [!summary]\n" + result.split(separator: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n\n" + base
                 case .continueWriting: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + result + "\n"
                 case .actionItems: updated = base + (base.hasSuffix("\n") ? "\n" : "\n\n") + "## Action items\n" + result + "\n"
                 }
-                if selection == note.id { buffer.text = updated }
-                save(updated, to: note.id)
+                if editor.selection == note.id { editor.buffer.text = updated }
+                editor.save(updated, to: note.id)
             } catch {
-                self.error = error.localizedDescription
+                editor.error = error.localizedDescription
             }
         }
     }
 
     private func askAbout(_ note: NoteFile) {
-        flush()
+        editor.flush()
         ask("Read my note “\(note.title)” (notes_read) and tell me what stands out, what's missing, and what I should do next.")
     }
 

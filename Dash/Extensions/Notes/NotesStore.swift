@@ -491,6 +491,9 @@ final class NotesStore {
             return .saved(self.note(id: id) ?? note)
         } catch NotesDatabase.Failure.versionConflict {
             return .keptAsCopy(try create(title: "\(note.title) (my version)", markdown: text, folder: note.folder.isEmpty ? nil : note.folder))
+        } catch NotesDatabase.Failure.notFound {
+            // Gone from under the list shown (its database erased or restored): kept at the top.
+            return .keptAsCopy(try create(title: "\(title) (my version)", markdown: text))
         }
     }
 
