@@ -16,6 +16,23 @@ struct NoteCollectionsTests {
         return store
     }
 
+    @Test func aViewFileNamedInEitherUnicodeFormIsRead() throws {
+        let store = NotesStore(vault: FileManager.default.temporaryDirectory.appending(path: "dash-collections-forms-\(UUID().uuidString)", directoryHint: .isDirectory))
+        defer { try? FileManager.default.removeItem(at: store.vault) }
+        let name = "Cafe\u{301}"
+        try store.create(title: "Menu", folder: name)
+        let collection = NoteCollection.folder(name)
+        #expect(collection.fileName == NoteCollection.folder("Caf\u{E9}").fileName)
+        // Saved before view files had one form: under the folder's name as it was.
+        var file = NoteCollectionFile(collection: collection)
+        file.current = .board
+        let views = store.vault.appending(path: ".dash/views", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: views, withIntermediateDirectories: true)
+        let old = "folder-" + (name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+        try JSONEncoder().encode(file).write(to: views.appending(path: old + ".json"))
+        #expect(store.collectionFile(collection).current == .board)
+    }
+
     @Test func collectionsAreTheVaultAndItsTopFolders() throws {
         let store = try store()
         defer { try? FileManager.default.removeItem(at: store.vault) }

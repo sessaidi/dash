@@ -80,6 +80,29 @@ struct NotesMarkdownExporterTests {
         #expect(bodies == (titles.map { "\($0)\n" } + ["inside\n"]).sorted())
     }
 
+    @Test func theViewsOfAnAccentedFolderComeBack() throws {
+        let export = temporary("export-accents")
+        defer { try? FileManager.default.removeItem(at: export) }
+        let db = try NotesDatabase.inMemory()
+        // Accented folders, either Unicode form, each with its saved views.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        for name in ["\u{C9}cole", "Cafe\u{301}"] {
+            let folder = try db.insert(.folder, title: name)
+            try db.insert(title: "Inside", in: folder.id, body: "in \(name)\n")
+            var file = NoteCollectionFile(collection: .folder(name))
+            file.current = .board
+            try db.setView(String(decoding: try encoder.encode(file), as: UTF8.self), for: NotesDatabase.collectionID(folder.id))
+        }
+        #expect(try NotesMarkdownExporter(database: db).export(to: export).views == 2)
+        let again = try NotesDatabase.inMemory()
+        try NotesVaultImporter(vault: export, database: again).run()
+        #expect(try again.views().count == 2)
+        for (key, json) in try again.views() {
+            #expect(try JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)).current == .board, "\(key)")
+        }
+    }
+
     @Test func namesTheFileSystemTakesForTheSameAreKeptApart() throws {
         let export = temporary("export-alike")
         defer { try? FileManager.default.removeItem(at: export) }

@@ -22,9 +22,15 @@ struct NoteCollection: Identifiable, Hashable {
     }
 
     /// The view file's name: "all-notes", or the folder's name percent-encoded so that no two
-    /// folders share a file.
-    var fileName: String {
-        folder.isEmpty ? id : "folder-" + (folder.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? Self.slug(folder))
+    /// folders share a file, in one Unicode form (a folder's name can come back from the disk
+    /// in the other).
+    var fileName: String { Self.fileName(folder.precomposedStringWithCanonicalMapping) }
+
+    /// The name before it had one Unicode form, still read when there's no file by `fileName`.
+    var unnormalizedFileName: String { Self.fileName(folder) }
+
+    private static func fileName(_ folder: String) -> String {
+        folder.isEmpty ? "all-notes" : "folder-" + (folder.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? slug(folder))
     }
 
     /// The name the view file had before (a slug), still read when there's no file by the new name.
@@ -375,7 +381,8 @@ extension NotesStore {
             file.folder = collection.folder
             return file
         }
-        let candidates = [viewFileURL(collection), viewsFolder.appending(path: collection.legacyFileName + ".json")]
+        let candidates = [viewFileURL(collection), viewsFolder.appending(path: collection.unnormalizedFileName + ".json"),
+                          viewsFolder.appending(path: collection.legacyFileName + ".json")]
         guard var file = candidates.lazy.compactMap({ url -> NoteCollectionFile? in
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? JSONDecoder().decode(NoteCollectionFile.self, from: data)
