@@ -14,6 +14,9 @@ import Foundation
 struct NotesVaultImporter: Sendable {
     let vault: URL
     let database: NotesDatabase
+    /// Written as the database's `notes.home` with the import, in its transaction: the database
+    /// is the notes' once their import is in, not before.
+    var home: String?
     /// Tests: changes the database after the import is written and before it's checked.
     var tamper: (@Sendable (NotesDatabase) throws -> Void)?
 
@@ -153,6 +156,7 @@ struct NotesVaultImporter: Sendable {
             try database.setMeta("import.notImported", walk.notImported.joined(separator: "\n"))
             try database.setMeta("import.renamed", progress.report.renamed.sorted { $0.key < $1.key }.map { "\($0.key) → \($0.value)" }.joined(separator: "\n"))
             try database.setMeta("import.date", ISO8601DateFormatter().string(from: .now))
+            if let home { try database.setMeta(NotesExtension.homeKey, home) }
             return progress.report
         }
     }

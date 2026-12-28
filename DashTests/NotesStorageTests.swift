@@ -206,6 +206,29 @@ struct NotesStorageTests {
         #expect(again.store.notes.count == 9 && again.notice == nil)
     }
 
+    @Test func bringingTheFolderInAgainMarksTheDatabaseOnlyOnceItsIn() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-again-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-again-\(UUID())")!
+        let (first, _) = try await launch(vault, defaults, folder: folder)
+        let spec = try #require(first.databases.first)
+        let files = DatabaseFiles(root: folder)
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: files.url(spec, of: first.id).path + suffix) }
+        let (lost, _) = try await launch(vault, defaults, folder: folder)
+        #expect(lost.canImportFolderAgain)
+        // "Bring In the Notes Folder", and the import doesn't finish (it fails here; Dash could
+        // as well have quit or crashed): the database isn't the notes' yet.
+        try Data([0xFF, 0xFE]).write(to: vault.appending(path: "Binary.md"))
+        lost.importFolderAgain()
+        await lost.importing?.value
+        #expect(try lost.database?.meta(NotesExtension.homeKey) == nil)
+        // The folder gone by the next launch: still said, never shown as empty notes.
+        try FileManager.default.removeItem(at: vault)
+        let (next, _) = try await launch(vault, defaults, folder: folder)
+        #expect(next.store.database == nil && next.canImportFolderAgain)
+    }
+
     @Test func aDatabaseWithNotesButNoHomeMarkIsStillTheNotes() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-unmarked-\(UUID().uuidString)", directoryHint: .isDirectory)

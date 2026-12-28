@@ -206,7 +206,7 @@ final class NotesExtension: DashExtension {
             return finishStart(on: database, imported: false)
         }
         // Listed here, read and written in the background: nothing is shown meanwhile.
-        let importer = NotesVaultImporter(vault: store.vault, database: database)
+        let importer = NotesVaultImporter(vault: store.vault, database: database, home: defaults.string(forKey: Self.homeKey))
         let snapshot = importer.snapshot()
         store.use(.notStarted)
         isImporting = true
@@ -262,7 +262,7 @@ final class NotesExtension: DashExtension {
         return true
     }
 
-    static let homeKey = "notes.home"
+    nonisolated static let homeKey = "notes.home"
     /// Set when the user empties the notes database from Settings: the empty one that opens
     /// next is theirs (Notes may be off, so not running on it).
     static let erasedKey = "notes.erased"
@@ -367,10 +367,9 @@ final class NotesExtension: DashExtension {
             importError = folderProblem(state)
             return
         }
-        // The user chose this database for their notes.
-        let home = defaults.string(forKey: Self.homeKey) ?? UUID().uuidString
-        do { try database.setMeta(Self.homeKey, home) } catch { importError = error.localizedDescription; return }
-        defaults.set(home, forKey: Self.homeKey)
+        // The user chose this database for their notes: it's marked theirs with the import, so
+        // one that doesn't finish (it fails, Dash quits) leaves it as it was, said at every start.
+        if defaults.string(forKey: Self.homeKey) == nil { defaults.set(UUID().uuidString, forKey: Self.homeKey) }
         defaults.removeObject(forKey: "notes.imported")
         importFolderIfNeeded(into: database)
     }
