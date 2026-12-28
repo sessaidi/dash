@@ -522,4 +522,22 @@ struct NotesStorageTests {
         await notes.copyIfDue(now: .now.addingTimeInterval(4 * 86_400))
         #expect(notes.copyError == nil && notes.notice == nil)
     }
+
+    @Test func aNewSubNoteOfADeletedNoteIsSaidOnce() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = notes(vault: vault)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        await notes.importing?.value
+        try notes.store.delete(try #require(notes.store.note(titled: "Roadmap")))
+        try "Q2 goals.\n".write(to: vault.appending(path: "Roadmap/Q2.md"), atomically: true, encoding: .utf8)
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        #expect(notes.folderMessage?.contains("Roadmap/Q2.md") == true)
+        notes.stop()
+        notes.start(host: host)
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges.isEmpty)
+    }
 }

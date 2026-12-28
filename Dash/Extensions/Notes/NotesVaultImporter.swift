@@ -54,6 +54,8 @@ struct NotesVaultImporter: Sendable {
         var renamed: [String: String] = [:]
         /// Changed in the folder after their notes were deleted in Dash for good: not brought back.
         var deletedInDash: [String] = []
+        /// New in the folder under a note or folder deleted in Dash: not brought in, said once.
+        var underDeleted: [String] = []
         var alreadyImported = false
     }
 
@@ -138,6 +140,7 @@ struct NotesVaultImporter: Sendable {
             progress.report.views = try importViews(snapshot, progress: &progress)
             progress.report.conflicts.sort()
             progress.report.deletedInDash.sort()
+            progress.report.underDeleted.sort()
             progress.report.notImported = walk.notImported
             try tamper?(database)
             var problems = Set(sources.map(\.path)).symmetricDifference(walk.notes).sorted().map { "\($0): listed differently by a second read" }
@@ -298,7 +301,7 @@ struct NotesVaultImporter: Sendable {
                         progress.report.conflicts.append(source.path)
                     }
                 } else if blocked {
-                    progress.report.conflicts.append(source.path)
+                    try leftUnder(source, progress: &progress)
                 } else {
                     do {
                         let parts = NoteMarkdownCodec.decode(source.text)
@@ -314,7 +317,7 @@ struct NotesVaultImporter: Sendable {
                         placed.append(record.id)
                         id = record.id
                     } catch NotesDatabase.Failure.notFound {
-                        progress.report.conflicts.append(source.path)
+                        try leftUnder(source, progress: &progress)
                     }
                 }
             } else if !blocked {
@@ -336,6 +339,13 @@ struct NotesVaultImporter: Sendable {
             }
             try importLevel(node.children ?? [], parent: id, blocked: id == nil, sources: sources, progress: &progress)
         }
+    }
+
+    /// A new file whose note or folder was deleted in Dash: remembered as seen (so it's said
+    /// once, not at every start), not brought in.
+    private func leftUnder(_ source: Source, progress: inout Progress) throws {
+        try database.recordImportSource(path: source.path, sha256: source.sha256, node: nil, version: 0)
+        progress.report.underDeleted.append(source.path)
     }
 
     /// The collections' saved views (the ones that differ from a fresh collection's) not in
