@@ -49,8 +49,9 @@ struct NotesVaultImporter: Sendable {
         var skipped = 0
         var conflicts: [String] = []
         /// What in the folder isn't a note Dash reads (images, other text files, links, cloud
-        /// placeholders, empty folders), by path ("Folder/" for a folder): never copied, so the
-        /// folder must not go to the Trash while it has any.
+        /// placeholders, empty folders), and notes waiting under one deleted in Dash, by path
+        /// ("Folder/" for a folder): not copied, so the folder must not go to the Trash while it
+        /// has any.
         var notImported: [String] = []
         /// Names that couldn't be kept (spaces around them, another note or folder of that name
         /// ignoring case): the file's path ("Folder/" for a folder) → the name it has in Notes.
@@ -104,12 +105,36 @@ struct NotesVaultImporter: Sendable {
     /// The notes in the folder that are new or changed since they were imported, by path. Read
     /// with the folder's own walk (no main actor). Nothing when there's no import to compare
     /// with (none yet, or the database was emptied since).
+    /// A file left out under a note deleted in Dash counts once that note is back, not before.
     func changedSinceImport() throws -> [String] {
         guard try database.meta("import.manifest") != nil else { return [] }
         return try walk().notes.compactMap { path -> String? in
+            let known = try database.importSource(path)
+            if let known, known.isWaiting { return try canComeIn(path) ? path : nil }
             guard let data = try? Data(contentsOf: vault.appending(path: path)) else { return path }
-            return try database.importSource(path)?.sha256 == SHA256.hash(data: data).hex ? nil : path
+            return known?.sha256 == SHA256.hash(data: data).hex ? nil : path
         }.sorted()
+    }
+
+    /// Whether a file left out under a deleted note can come in now: the nearest note above it
+    /// is live again (or waits too, and can come in). A folder above is made again if needed.
+    private func canComeIn(_ path: String) throws -> Bool {
+        var parts = path.split(separator: "/").dropLast()
+        while !parts.isEmpty {
+            let above = parts.joined(separator: "/") + ".md"
+            if let source = try database.importSource(above) {
+                guard let id = source.nodeID else { return try source.isWaiting && canComeIn(above) }
+                guard let record = try database.record(id) else { return false }
+                return record.deleted == nil
+            }
+            parts = parts.dropLast()
+        }
+        return true
+    }
+
+    /// Files left out under a deleted note that's back now.
+    private func waitingCanComeIn() throws -> Bool {
+        try database.importSources().contains { try $0.isWaiting && canComeIn($0.path) }
     }
 
     /// Imports on the main actor (tests, small folders).
@@ -130,7 +155,7 @@ struct NotesVaultImporter: Sendable {
         let bySourcePath = Dictionary(sources.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let manifest = try manifest(sources)
         func lines(_ key: String) throws -> [String] { try database.meta(key).map { $0.split(separator: "\n").map(String.init) } ?? [] }
-        if try database.meta("import.manifest") == manifest {
+        if try database.meta("import.manifest") == manifest, try !waitingCanComeIn() {
             return Report(skipped: sources.count, conflicts: try lines("import.conflicts"), notImported: try lines("import.notImported"),
                           renamed: Dictionary(try lines("import.renamed").compactMap { line -> (String, String)? in
                               let parts = line.components(separatedBy: " → ")
@@ -146,14 +171,16 @@ struct NotesVaultImporter: Sendable {
             progress.report.conflicts.sort()
             progress.report.deletedInDash.sort()
             progress.report.underDeleted.sort()
-            progress.report.notImported = walk.notImported
+            // What waits under a deleted note isn't in either: listed, so the folder is kept.
+            let waiting = try database.importSources().filter { $0.isWaiting && walk.notes.contains($0.path) }.map(\.path)
+            progress.report.notImported = (walk.notImported + waiting).sorted()
             try tamper?(database)
             var problems = Set(sources.map(\.path)).symmetricDifference(walk.notes).sorted().map { "\($0): listed differently by a second read" }
             problems += try verify(snapshot, sources: sources, progress: progress, first: first)
             guard problems.isEmpty else { throw Failure.verification(problems) }
             try database.setMeta("import.manifest", manifest)
             try database.setMeta("import.conflicts", progress.report.conflicts.joined(separator: "\n"))
-            try database.setMeta("import.notImported", walk.notImported.joined(separator: "\n"))
+            try database.setMeta("import.notImported", progress.report.notImported.joined(separator: "\n"))
             try database.setMeta("import.renamed", progress.report.renamed.sorted { $0.key < $1.key }.map { "\($0.key) → \($0.value)" }.joined(separator: "\n"))
             try database.setMeta("import.date", ISO8601DateFormatter().string(from: .now))
             if let home { try database.setMeta(NotesExtension.homeKey, home) }
@@ -287,10 +314,43 @@ struct NotesVaultImporter: Sendable {
             progress.names[key] = name
             return name
         }
+        /// A new note for `file`; nil when its parent is deleted (left out, said once).
+        func insert(_ file: NoteFile, _ source: Source, under parent: NoteID?, said: Bool) throws -> NoteID? {
+            do {
+                let parts = NoteMarkdownCodec.decode(source.text)
+                let title = try name(for: file.title, at: source.path, key: String(source.path.dropLast(3)))
+                let record = try database.insert(title: title, in: parent, at: try nextIndex(), body: parts.body,
+                                                  frontMatter: parts.frontMatter,
+                                                  created: file.created ?? file.modified, modified: file.modified, uniquing: false)
+                try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
+                progress.report.imported += 1
+                if Data(NoteMarkdownCodec.encode(parts).utf8) == source.data { progress.report.byteExact += 1 }
+                progress.written[source.path] = record.id
+                progress.inserted[source.path] = parent
+                placed.append(record.id)
+                return record.id
+            } catch NotesDatabase.Failure.notFound {
+                if said {
+                    try database.recordImportSource(path: source.path, sha256: source.sha256, node: nil, version: 0)
+                    progress.report.skipped += 1
+                } else {
+                    try leftUnder(source, progress: &progress)
+                }
+                return nil
+            }
+        }
         for node in nodes {
             var id: NoteID?
             if let file = node.note, let source = sources[Self.path(of: file)] {
-                if let known = try database.importSource(source.path), known.nodeID.flatMap({ try? database.record($0) }) == nil {
+                if let known = try database.importSource(source.path), known.isWaiting {
+                    // Left out under a note deleted in Dash (said then): in once that note is back.
+                    if blocked {
+                        try database.recordImportSource(path: source.path, sha256: source.sha256, node: nil, version: 0)
+                        progress.report.skipped += 1
+                    } else {
+                        id = try insert(file, source, under: parent, said: true)
+                    }
+                } else if let known = try database.importSource(source.path), known.nodeID.flatMap({ try? database.record($0) }) == nil {
                     // Imported, then deleted in Dash for good: it stays deleted.
                     if known.sha256 == source.sha256 { progress.report.skipped += 1 } else { progress.report.deletedInDash.append(source.path) }
                 } else if let known = try database.importSource(source.path), let nodeID = known.nodeID, let record = try database.record(nodeID) {
@@ -309,22 +369,7 @@ struct NotesVaultImporter: Sendable {
                 } else if blocked {
                     try leftUnder(source, progress: &progress)
                 } else {
-                    do {
-                        let parts = NoteMarkdownCodec.decode(source.text)
-                        let title = try name(for: file.title, at: source.path, key: String(source.path.dropLast(3)))
-                        let record = try database.insert(title: title, in: parent, at: try nextIndex(), body: parts.body,
-                                                          frontMatter: parts.frontMatter,
-                                                          created: file.created ?? file.modified, modified: file.modified, uniquing: false)
-                        try database.recordImportSource(path: source.path, sha256: source.sha256, node: record.id, version: record.version)
-                        progress.report.imported += 1
-                        if Data(NoteMarkdownCodec.encode(parts).utf8) == source.data { progress.report.byteExact += 1 }
-                        progress.written[source.path] = record.id
-                        progress.inserted[source.path] = parent
-                        placed.append(record.id)
-                        id = record.id
-                    } catch NotesDatabase.Failure.notFound {
-                        try leftUnder(source, progress: &progress)
-                    }
+                    id = try insert(file, source, under: parent, said: false)
                 }
             } else if !blocked {
                 let path = String(node.id.dropFirst("folder:".count))

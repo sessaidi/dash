@@ -611,6 +611,38 @@ struct NotesStorageTests {
         #expect(notes.folderChanges.isEmpty)
     }
 
+    @Test func aSubNoteLeftOutUnderADeletedNoteIsListedAndComesInOnceItsBack() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let notes = notes(vault: vault)
+        let host = try TestHost([notes])
+        notes.start(host: host)
+        await notes.importing?.value
+        let roadmap = try #require(notes.store.note(titled: "Roadmap"))
+        try notes.store.delete(roadmap)
+        try "Q2 goals.\n".write(to: vault.appending(path: "Roadmap/Q2.md"), atomically: true, encoding: .utf8)
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        // Out while its note is deleted: listed with what wasn't brought in (the folder must stay).
+        #expect(notes.notImported.contains("Roadmap/Q2.md"))
+
+        // Roadmap restored: offered at the next start, and brought in under it when asked.
+        #expect(try notes.store.restore(roadmap.id) != nil)
+        notes.stop()
+        notes.start(host: host)
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges == ["Roadmap/Q2.md"])
+        notes.bringFolderChanges()
+        await notes.importing?.value
+        let q2 = try #require(notes.store.note(titled: "Q2"))
+        #expect(notes.store.parent(of: q2)?.id == roadmap.id && notes.store.read(q2) == "Q2 goals.\n")
+        #expect(!notes.notImported.contains("Roadmap/Q2.md") && notes.folderMessage == nil)
+        notes.stop()
+        notes.start(host: host)
+        await notes.checkingFolder?.value
+        #expect(notes.folderChanges.isEmpty)
+    }
+
     @Test func aCopyIsMadeBeforeChangesComeIn() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-before-\(UUID().uuidString)", directoryHint: .isDirectory)

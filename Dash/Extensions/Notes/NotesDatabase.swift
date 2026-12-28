@@ -47,6 +47,10 @@ struct NoteImportSource: Equatable, Sendable {
     let nodeID: NoteID?
     let version: Int
     let imported: Date
+
+    /// Seen under a note deleted in Dash and left out (recorded with no note and version 0),
+    /// unlike a note imported then deleted for good (its node gone, its version kept).
+    var isWaiting: Bool { nodeID == nil && version == 0 }
 }
 
 /// Dash's notes, in the database Notes declares (`notes`, owned: Dash creates it, runs

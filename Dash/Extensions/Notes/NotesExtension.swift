@@ -341,8 +341,9 @@ final class NotesExtension: DashExtension {
         return true
     }
 
-    /// What the old folder holds that isn't a note (images, other files, empty folders): never
-    /// brought in, so the folder must not be moved to the Trash while it has any.
+    /// What the old folder holds that isn't in the database: not notes (images, other files,
+    /// empty folders), or notes under one deleted in Dash. The folder must not be moved to the
+    /// Trash while it has any.
     var notImported: [String] { importLines("import.notImported") }
 
     /// Notes and folders brought in under another name ("Plan .md → Plan").
@@ -664,7 +665,7 @@ private struct NotesSettings: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("From the old notes folder").font(.title3.weight(.semibold))
                 if !notes.notImported.isEmpty {
-                    Text("Not notes, so not brought in. They're still in the folder:").font(.callout)
+                    Text("Not brought in (not notes, or under a note you deleted). They're still only in the folder:").font(.callout)
                     List(notes.notImported, id: \.self) { Text($0).font(.callout.monospaced()) }
                 }
                 if !notes.renamedAtImport.isEmpty {
