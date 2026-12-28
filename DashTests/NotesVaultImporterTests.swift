@@ -154,6 +154,8 @@ struct NotesVaultImporterTests {
                 == ["9 notes in the folder, 8 in the database", "Inbox.md: missing", "“the top level” is in another order"])
         #expect(try problems { db in try db.sql.run("UPDATE nodes SET modified = 0 WHERE id = ?", try Self.top(db, "Inbox").id) }.problems
                 == ["Inbox.md: dates differ"])
+        #expect(try problems { db in try db.sql.run("UPDATE nodes SET created = 0 WHERE id = ?", try Self.top(db, "Inbox").id) }.problems
+                == ["Inbox.md: dates differ"])
         #expect(try problems { db in
             let json = try #require(try db.view("all-notes"))
             try db.setView(json.replacingOccurrences(of: "\"Done\"", with: "\"Open\""), for: "all-notes")
