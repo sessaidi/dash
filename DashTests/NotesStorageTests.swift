@@ -610,4 +610,18 @@ struct NotesStorageTests {
         await notes.importing?.value
         #expect(notes.store.notes.count == 9 && notes.notice == nil)
     }
+
+    @Test func losingTheImportedPreferenceDoesNotImportAgain() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-pref-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-pref-\(UUID())")!
+        _ = try await launch(vault, defaults, folder: folder)
+        defaults.removeObject(forKey: "notes.imported")
+        try "New.\n".write(to: vault.appending(path: "New.md"), atomically: true, encoding: .utf8)
+        let (notes, host) = try await launch(vault, defaults, folder: folder)
+        defer { _ = host }
+        #expect(notes.store.note(titled: "New") == nil && notes.folderChanges == ["New.md"])
+        #expect(defaults.bool(forKey: "notes.imported"))
+    }
 }
