@@ -154,21 +154,73 @@ struct NotesStorageTests {
         await notes.importing?.value
     }
 
-    @Test func aNewDatabaseAfterAnImportIsNotTakenForEmptyNotes() async throws {
-        let vault = try NotesVaultImporterTests.makeVault()
-        defer { try? FileManager.default.removeItem(at: vault) }
-        let defaults = UserDefaults(suiteName: "notes-lost-db-\(UUID())")!
-        defaults.set(true, forKey: "notes.imported")
+    /// A launch of Notes over the database files in `folder`, with `defaults` (as Dash keeps them).
+    private func launch(_ vault: URL?, _ defaults: UserDefaults, folder: URL) async throws -> (NotesExtension, TestHost) {
         let notes = notes(vault: vault, defaults: defaults)
-        notes.start(host: try TestHost([notes]))
+        let host = try TestHost([notes])
+        host.databaseFolder = folder
+        notes.start(host: host)
         await notes.importing?.value
-        #expect(notes.store.notes.isEmpty && notes.store.database == nil)
-        #expect(notes.notice?.contains("Restore a copy") == true && notes.canImportFolderAgain)
-        #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
-        // The user chooses to bring the old folder in again.
-        notes.importFolderAgain()
+        await notes.copying?.value
+        return (notes, host)
+    }
+
+    @Test func aLostDatabaseStaysUnavailableAtEveryLaunchAndIsNeverCopied() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-lost-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-lost-db-\(UUID())")!
+        let (first, _) = try await launch(vault, defaults, folder: folder)
+        #expect(first.store.notes.count == 9)
+        let spec = try #require(first.databases.first)
+        let files = DatabaseFiles(root: folder)
+        let copies = files.backups(spec, of: first.id).count
+        // The file goes (moved away, a disk restored without it).
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: files.url(spec, of: first.id).path + suffix) }
+
+        for _ in 0..<2 {
+            let (notes, host) = try await launch(vault, defaults, folder: folder)
+            #expect(notes.store.notes.isEmpty && notes.store.database == nil)
+            #expect(notes.notice?.contains("Restore a copy") == true && notes.canImportFolderAgain)
+            #expect(throws: (any Error).self) { try notes.store.create(title: "Lost") }
+            // Turned off and on again: still not taken for empty notes.
+            notes.stop()
+            notes.start(host: host)
+            await notes.importing?.value
+            #expect(notes.store.database == nil && notes.canImportFolderAgain)
+            await notes.copyIfDue(now: .now.addingTimeInterval(3 * 86_400))
+            #expect(files.backups(spec, of: notes.id).count == copies)
+        }
+
+        // An empty file in its place: the same.
+        try Data().write(to: files.url(spec, of: first.id))
+        let (empty, _) = try await launch(vault, defaults, folder: folder)
+        #expect(empty.store.database == nil && empty.canImportFolderAgain)
+
+        // The user chooses to bring the old folder in again: notes live there from now on.
+        empty.importFolderAgain()
+        await empty.importing?.value
+        #expect(empty.store.notes.count == 9 && empty.notice == nil)
+        let (again, _) = try await launch(vault, defaults, folder: folder)
+        #expect(again.store.notes.count == 9 && again.notice == nil)
+    }
+
+    @Test func anEraseFromSettingsStaysEmptyAtTheNextLaunches() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-erase-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-erase-\(UUID())")!
+        let (notes, host) = try await launch(vault, defaults, folder: folder)
+        #expect(notes.store.notes.count == 9)
+        // As Settings › Erase does: the file emptied in place, then Notes stopped and started.
+        let spec = try #require(notes.databases.first)
+        try await DatabaseFiles(root: folder).erase(spec, of: notes.id, current: try host.database("notes", of: notes)) { _ in }
+        notes.stop()
+        notes.start(host: host)
         await notes.importing?.value
-        #expect(notes.store.database != nil && notes.store.notes.count == 9 && notes.notice == nil)
+        #expect(notes.store.database != nil && notes.store.notes.isEmpty && notes.notice == nil)
+        let (next, _) = try await launch(vault, defaults, folder: folder)
+        #expect(next.store.database != nil && next.store.notes.isEmpty && next.notice == nil)
     }
 
     @Test func anImportThatFailsLeavesNotesInTheFolderUntilNextTime() async throws {

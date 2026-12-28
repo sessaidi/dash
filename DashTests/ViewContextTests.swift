@@ -7,8 +7,11 @@ import Testing
 @Suite("View context")
 struct ViewContextTests {
     func host() throws -> ExtensionHost {
-        try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "view-\(UUID())")!),
-                          extensions: ExtensionHost.builtInExtensions(), inMemory: true)
+        // Notes with preferences and a folder of their own: Dash's are shared by every test.
+        let notes = NotesExtension(defaults: UserDefaults(suiteName: "view-notes-\(UUID())")!,
+                                   vault: FileManager.default.temporaryDirectory.appending(path: "dash-view-\(UUID().uuidString)", directoryHint: .isDirectory))
+        return try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "view-\(UUID())")!),
+                                 extensions: ExtensionHost.builtInExtensions().filter { !($0 is NotesExtension) } + [notes], inMemory: true)
     }
 
     func tool(_ name: String, _ host: ExtensionHost) throws -> DashiiTool {

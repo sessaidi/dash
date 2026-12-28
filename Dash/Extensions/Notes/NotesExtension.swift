@@ -41,8 +41,9 @@ final class NotesExtension: DashExtension {
     private(set) var folderMessage: String?
     /// The look at the old folder made at start, for tests to wait on.
     @ObservationIgnored private(set) var checkingFolder: Task<Void, Never>?
-    /// Whether Notes started once in this launch (its database's newness is only checked then).
-    @ObservationIgnored private var startedOnce = false
+    /// The database Notes last ran on, healthy, in this launch: started again on the same one
+    /// (after an erase or a restore from Settings), an empty one is the user's doing.
+    @ObservationIgnored private var healthy: ObjectIdentifier?
     static let lostDatabase = "Your notes were moved into Dash's notes database, but it's new and empty now. Restore a copy in Settings › Notes › Database, or bring the old notes folder in again."
     /// The copy made at start (after the import, or the day's), for tests to wait on.
     @ObservationIgnored private(set) var copying: Task<Void, Never>?
@@ -85,16 +86,13 @@ final class NotesExtension: DashExtension {
             let database = NotesDatabase(sql)
             self.database = database
             databaseError = nil
-            // Notes were moved into a database before, yet this one was just made: it was lost
-            // or moved away, not emptied (an erase keeps the file). Checked once per launch: a
-            // restart after a restore or an erase is the same file.
-            if !startedOnce, opened.isNew, defaults.bool(forKey: "notes.imported") {
-                importError = nil
-                store.use(.unavailable(Self.lostDatabase))
-            } else {
+            if try isHome(database, sql: sql) {
                 importFolderIfNeeded(into: database)
+            } else {
+                importError = nil
+                healthy = nil
+                store.use(.unavailable(Self.lostDatabase))
             }
-            startedOnce = true
         } catch {
             database = nil
             databaseError = error.localizedDescription
@@ -223,8 +221,32 @@ final class NotesExtension: DashExtension {
         }
     }
 
+    /// Whether `database` is where this Mac's notes live. Notes' preferences and the database
+    /// both keep one id (`notes.home`): a database without it, when the preferences have one,
+    /// is not the notes' (lost, moved away, an empty file) and is never taken for empty notes,
+    /// at this launch or the next. The first database gets the id; an emptied one gets it back
+    /// when it's the one Notes was running on (an erase or restore from Settings).
+    private func isHome(_ database: NotesDatabase, sql: SQLDatabase) throws -> Bool {
+        let stored = try database.meta(Self.homeKey)
+        // Imported before preferences kept the id (or they were lost): the database says so.
+        if try database.meta("import.manifest") != nil { defaults.set(true, forKey: "notes.imported") }
+        if let stored {
+            defaults.set(stored, forKey: Self.homeKey)
+            return true
+        }
+        let expected = defaults.string(forKey: Self.homeKey) ?? (defaults.bool(forKey: "notes.imported") ? "" : nil)
+        guard expected == nil || healthy == ObjectIdentifier(sql) else { return false }
+        let home = expected.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+        try database.setMeta(Self.homeKey, home)
+        defaults.set(home, forKey: Self.homeKey)
+        return true
+    }
+
+    static let homeKey = "notes.home"
+
     /// Notes from the database from now on.
     private func finishStart(on database: NotesDatabase, imported: Bool) {
+        healthy = ObjectIdentifier(database.sql)
         store.use(.database(database))
         store.purgeDeleted()
         startCopies(afterImport: imported)
@@ -295,6 +317,10 @@ final class NotesExtension: DashExtension {
     /// Copies the old notes folder into the database again (the user's choice, from the notice).
     func importFolderAgain() {
         guard let database else { return }
+        // The user chose this database for their notes.
+        let home = defaults.string(forKey: Self.homeKey) ?? UUID().uuidString
+        do { try database.setMeta(Self.homeKey, home) } catch { importError = error.localizedDescription; return }
+        defaults.set(home, forKey: Self.homeKey)
         defaults.removeObject(forKey: "notes.imported")
         importFolderIfNeeded(into: database)
     }
