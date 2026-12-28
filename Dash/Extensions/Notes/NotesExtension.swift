@@ -238,18 +238,22 @@ final class NotesExtension: DashExtension {
     /// Whether `database` is where this Mac's notes live. Notes' preferences and the database
     /// both keep one id (`notes.home`): a database without it, when the preferences have one,
     /// is not the notes' (lost, moved away, an empty file) and is never taken for empty notes,
-    /// at this launch or the next. The first database gets the id; an emptied one gets it back
-    /// when it's the one Notes was running on (an erase or restore from Settings).
+    /// at this launch or the next. The first database gets the id; one with notes (or an
+    /// import) gets it too, since it was made before the id existed (an earlier version, a copy
+    /// restored); an emptied one gets it back when it's the one Notes was running on (an erase or
+    /// restore from Settings).
     private func isHome(_ database: NotesDatabase, sql: SQLDatabase) throws -> Bool {
         let stored = try database.meta(Self.homeKey)
         // Imported before preferences kept the id (or they were lost): the database says so.
-        if try database.meta("import.manifest") != nil { defaults.set(true, forKey: "notes.imported") }
+        let imported = try database.meta("import.manifest") != nil
+        if imported { defaults.set(true, forKey: "notes.imported") }
         if let stored {
             defaults.set(stored, forKey: Self.homeKey)
             return true
         }
         let expected = defaults.string(forKey: Self.homeKey) ?? (defaults.bool(forKey: "notes.imported") ? "" : nil)
-        guard expected == nil || healthy == ObjectIdentifier(sql) else { return false }
+        let hasNotes = try imported || sql.value("SELECT EXISTS(SELECT 1 FROM nodes)") == .integer(1)
+        guard expected == nil || hasNotes || healthy == ObjectIdentifier(sql) else { return false }
         let home = expected.flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
         try database.setMeta(Self.homeKey, home)
         defaults.set(home, forKey: Self.homeKey)

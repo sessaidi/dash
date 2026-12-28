@@ -206,6 +206,35 @@ struct NotesStorageTests {
         #expect(again.store.notes.count == 9 && again.notice == nil)
     }
 
+    @Test func aDatabaseWithNotesButNoHomeMarkIsStillTheNotes() async throws {
+        let vault = try NotesVaultImporterTests.makeVault()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-unmarked-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { [vault, folder].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let defaults = UserDefaults(suiteName: "notes-unmarked-\(UUID())")!
+        let (first, _) = try await launch(vault, defaults, folder: folder)
+        #expect(first.store.notes.count == 9)
+        // Imported by an earlier build, before the mark existed: neither side has it.
+        try first.database?.sql.run("DELETE FROM meta WHERE key = ?", NotesExtension.homeKey)
+        defaults.removeObject(forKey: NotesExtension.homeKey)
+        let (upgraded, _) = try await launch(vault, defaults, folder: folder)
+        #expect(upgraded.store.notes.count == 9 && upgraded.notice == nil)
+        #expect(try upgraded.database?.meta(NotesExtension.homeKey) == defaults.string(forKey: NotesExtension.homeKey))
+        // A copy made before the mark existed, restored: the preferences have it, the copy doesn't.
+        try upgraded.database?.sql.run("DELETE FROM meta WHERE key = ?", NotesExtension.homeKey)
+        let (restored, _) = try await launch(vault, defaults, folder: folder)
+        #expect(restored.store.notes.count == 9 && restored.notice == nil)
+
+        // Notes made in Dash, never imported: the same.
+        let made = UserDefaults(suiteName: "notes-unmarked-made-\(UUID())")!
+        let other = folder.appending(path: "made", directoryHint: .isDirectory)
+        let (fresh, _) = try await launch(nil, made, folder: other)
+        try fresh.store.create(title: "Made in Dash")
+        try fresh.database?.sql.run("DELETE FROM meta WHERE key = ?", NotesExtension.homeKey)
+        made.set(true, forKey: "notes.imported")
+        let (again, _) = try await launch(nil, made, folder: other)
+        #expect(again.store.notes.map(\.title) == ["Made in Dash"] && again.notice == nil)
+    }
+
     @Test func anEraseFromSettingsStaysEmptyAtTheNextLaunches() async throws {
         let vault = try NotesVaultImporterTests.makeVault()
         let folder = FileManager.default.temporaryDirectory.appending(path: "dash-notes-erase-\(UUID().uuidString)", directoryHint: .isDirectory)
