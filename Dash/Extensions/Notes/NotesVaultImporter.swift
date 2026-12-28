@@ -159,9 +159,8 @@ struct NotesVaultImporter: Sendable {
     }
 
     /// Every entry under the vault, read with errors reported: anything that can't be read
-    /// fails the import instead of being left out. Hidden folders (`.git`, `.dash`) are Dash's
-    /// or a tool's, not notes; a hidden cloud placeholder (`.Name.md.icloud`) is a note not
-    /// downloaded yet, so it's listed.
+    /// fails the import instead of being left out. Hidden files and folders (`.git`, a cloud
+    /// placeholder `.Name.md.icloud`, a note Finder hides) are listed, not brought in.
     private func walk() throws -> Walk {
         let manager = FileManager.default
         guard (try? manager.contentsOfDirectory(atPath: vault.path(percentEncoded: false))) != nil else { throw Failure.unreadable("") }
@@ -172,7 +171,7 @@ struct NotesVaultImporter: Sendable {
             return folder.isEmpty ? url.lastPathComponent : "\(folder)/\(url.lastPathComponent)"
         }
         var unreadable: String?
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey]
         let enumerator = manager.enumerator(at: vault, includingPropertiesForKeys: keys, options: []) { url, _ in
             if unreadable == nil { unreadable = relative(url) }
             return true
@@ -183,9 +182,13 @@ struct NotesVaultImporter: Sendable {
         while let url = enumerator?.nextObject() as? URL {
             let path = relative(url), name = url.lastPathComponent
             guard let values = try? url.resourceValues(forKeys: Set(keys)) else { unreadable = unreadable ?? path; continue }
-            if name.hasPrefix(".") {
-                if values.isDirectory == true { enumerator?.skipDescendants() } else if name.hasSuffix(".icloud") { walk.notImported.append(path) }
-                if name.hasSuffix(".icloud") { filled.formUnion(Self.ancestors(of: path)) }
+            // Hidden (a leading dot, or Finder's hidden flag): Notes never showed it, so it isn't
+            // brought in, but it's listed; Dash's own `.dash` and Finder's `.DS_Store` aren't.
+            if name.hasPrefix(".") || values.isHidden == true {
+                if values.isDirectory == true { enumerator?.skipDescendants() }
+                guard name != ".dash", name != ".DS_Store" else { continue }
+                walk.notImported.append(values.isDirectory == true ? path + "/" : path)
+                filled.formUnion(Self.ancestors(of: path))
                 continue
             }
             if values.isSymbolicLink != true, values.isDirectory == true {

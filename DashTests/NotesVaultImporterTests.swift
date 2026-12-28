@@ -245,7 +245,7 @@ struct NotesVaultImporterTests {
         let report = try NotesVaultImporter(vault: vault, database: db).run()
         #expect(report.imported == 9)
         #expect(report.skipped == 0)
-        #expect(report.notImported == ["Empty/", "Empty/Deeper/", "Guides/.Offline.md.icloud", "Guides/Legacy.markdown",
+        #expect(report.notImported == [".git/", "Empty/", "Empty/Deeper/", "Guides/.Offline.md.icloud", "Guides/Legacy.markdown",
                                        "Meetings/board.png", "Shortcut.md", "notes.txt"])
         #expect(try db.meta("import.notImported") == report.notImported.joined(separator: "\n"))
     }
@@ -338,5 +338,21 @@ struct NotesVaultImporterTests {
         let spaced = try #require(try db.children(of: nil).first { $0.title == "Spaced" })
         let json = try #require(try db.view(NotesDatabase.collectionID(spaced.id)))
         #expect(try JSONDecoder().decode(NoteCollectionFile.self, from: Data(json.utf8)).current == .board)
+    }
+
+    @Test func hiddenNotesAndFoldersAreListedNotLost() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        try "Secret.\n".write(to: vault.appending(path: ".Secret.md"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: vault.appending(path: ".Private", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try "Private.\n".write(to: vault.appending(path: ".Private/Note.md"), atomically: true, encoding: .utf8)
+        var flagged = vault.appending(path: "Flagged.md")
+        try "Hidden by Finder.\n".write(to: flagged, atomically: true, encoding: .utf8)
+        var values = URLResourceValues()
+        values.isHidden = true
+        try flagged.setResourceValues(values)
+        let report = try NotesVaultImporter(vault: vault, database: try NotesDatabase.inMemory()).run()
+        #expect(report.imported == 9)
+        #expect(report.notImported == [".Private/", ".Secret.md", ".git/", "Flagged.md", "notes.txt"])
     }
 }

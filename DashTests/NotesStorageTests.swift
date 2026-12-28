@@ -393,7 +393,7 @@ struct NotesStorageTests {
         let notes = notes(vault: vault)
         notes.start(host: try TestHost([notes]))
         await notes.importing?.value
-        #expect(notes.notImported == ["notes.txt"])
+        #expect(notes.notImported == [".git/", "notes.txt"])
         #expect(notes.renamedAtImport == ["Plan .md → Plan"])
     }
 
