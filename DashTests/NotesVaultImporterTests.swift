@@ -355,4 +355,18 @@ struct NotesVaultImporterTests {
         #expect(report.imported == 9)
         #expect(report.notImported == [".Private/", ".Secret.md", ".git/", "Flagged.md", "notes.txt"])
     }
+
+    @Test func foldersNamedAlikeStayApart() throws {
+        let vault = try Self.makeVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        for (folder, note) in [("Work", "A"), ("Work ", "B")] {
+            try FileManager.default.createDirectory(at: vault.appending(path: folder, directoryHint: .isDirectory), withIntermediateDirectories: true)
+            try "\(note).\n".write(to: vault.appending(path: "\(folder)/\(note).md"), atomically: true, encoding: .utf8)
+        }
+        let db = try NotesDatabase.inMemory()
+        let report = try NotesVaultImporter(vault: vault, database: db).run()
+        #expect(report.imported == 11 && report.renamed == ["Work /": "Work 2"])
+        let work = try db.children(of: nil).filter { $0.title.hasPrefix("Work") }
+        #expect(try work.map { try db.children(of: $0.id).map(\.title) } == [["A"], ["B"]])
+    }
 }

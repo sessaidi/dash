@@ -83,6 +83,8 @@ struct NotesVaultImporter: Sendable {
         var names: [String: String] = [:]
         /// Notes this run added, with the parent it put them under.
         var inserted: [String: NoteID?] = [:]
+        /// Into an empty database: every folder is new (two named alike stay two).
+        var first = false
     }
 
     /// A note file of the vault and what it holds.
@@ -131,6 +133,7 @@ struct NotesVaultImporter: Sendable {
         return try database.sql.transaction {
             let first = try database.allRecords().isEmpty
             var progress = Progress()
+            progress.first = first
             try importLevel(snapshot.tree, parent: nil, blocked: false, sources: bySourcePath, progress: &progress)
             progress.report.views = try importViews(snapshot, progress: &progress)
             progress.report.conflicts.sort()
@@ -317,7 +320,7 @@ struct NotesVaultImporter: Sendable {
             } else if !blocked {
                 let path = String(node.id.dropFirst("folder:".count))
                 let trimmed = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let existing = try database.children(of: parent).first(where: {
+                if !progress.first, let existing = try database.children(of: parent).first(where: {
                     $0.kind == .folder && $0.title.caseInsensitiveCompare(trimmed) == .orderedSame
                 }) {
                     id = existing.id
