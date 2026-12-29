@@ -134,6 +134,11 @@ final class DatabaseCenter {
         return made
     }
 
+    /// Why an extension's databases aren't all open, nil when they are (or weren't tried).
+    func failure(of owner: any DashExtension) -> String? {
+        owner.databases.lazy.compactMap { self.failures[Self.key($0.name, owner)] }.first
+    }
+
     // MARK: Settings
 
     /// What Settings shows of one database.
