@@ -181,6 +181,49 @@ struct ExtensionDatabaseTests {
         #expect(center.container(for: item) != nil)
     }
 
+    /// `@Query` on a store without the view's tables closes Dash at that store's next save, so an
+    /// extension's views never get Dash's store in place of its database.
+    func queriesShelves(_ host: ExtensionHost, _ item: any DashExtension) -> Bool {
+        host.container(for: item).schema.entities.contains { $0.name == "ShelfBook" }
+    }
+
+    func makeHost(_ extensions: [any DashExtension] = []) throws -> ExtensionHost {
+        try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "dash-tests-\(UUID())")!), extensions: extensions, inMemory: true)
+    }
+
+    @Test func aPluginLoadedWhileDashRunsHasItsDatabase() throws {
+        let host = try makeHost(), item = Shelf(databases: [Self.owned])
+        try host.addHotLoaded([item])
+        // New, it arrives turned off: its views only need tables to query.
+        #expect(queriesShelves(host, item))
+        host.setEnabled(item, true)
+        #expect(host.databases.container(for: item) != nil && queriesShelves(host, item))
+
+        // A new build of one that was on, approved while Dash runs.
+        let again = try makeHost(), rebuilt = Shelf(databases: [Self.owned])
+        try again.addHotLoaded([rebuilt])
+        #expect(again.isEnabled(rebuilt) && again.databases.container(for: rebuilt) != nil && queriesShelves(again, rebuilt))
+    }
+
+    @Test func anExtensionTurnedOnLaterHasItsDatabase() throws {
+        let item = Shelf(databases: [Self.owned]), host = try makeHost([item])
+        host.setEnabled(item, false)
+        #expect(host.databases.container(for: item) == nil && queriesShelves(host, item))
+        host.setEnabled(item, true)
+        #expect(host.databases.container(for: item) != nil && queriesShelves(host, item))
+    }
+
+    @Test func viewsOfADatabaseThatCantOpenQueryAnEmptyOne() throws {
+        let host = try makeHost(), item = Shelf(databases: [Self.owned])
+        // Without a database of its own, an extension's rows are in Dash's store.
+        #expect(host.container(for: Shelf()) === host.container)
+        let empty = host.container(for: item)
+        #expect(empty !== host.container && queriesShelves(host, item))
+        // One store for every redraw.
+        #expect(host.container(for: item) === empty)
+        try #expect(empty.mainContext.fetchCount(FetchDescriptor<ShelfBook>()) == 0)
+    }
+
     @Test func aModelStillInTheStoreIsNotDeclaredTwice() async throws {
         defer { cleanUp() }
         let both = Shelf(models: [ShelfBook.self], databases: [Self.owned])

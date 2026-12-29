@@ -257,6 +257,7 @@ final class ExtensionHost: ExtensionContext {
         if enabled {
             disabled.remove(item.id)
             databases.retry(item)
+            databases.openNow(item)
             item.start(host: self)
         } else {
             disabled.insert(item.id)
@@ -325,6 +326,7 @@ final class ExtensionHost: ExtensionContext {
         let ordered = items.filter { $0.layer == .integration } + items.filter { $0.layer == .feature }
         for item in ordered where isEnabled(item) {
             DashLog.info("Hot-starting \(item.id) \(item.metadata.version)", category: "plugins")
+            databases.openNow(item)
             item.start(host: self)
         }
         Task {
