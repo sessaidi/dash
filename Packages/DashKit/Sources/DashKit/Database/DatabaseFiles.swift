@@ -158,10 +158,16 @@ public struct DatabaseFiles: Sendable {
 
     private func backupsFolder(of owner: String) -> URL { folder(of: owner).appending(path: "Backups", directoryHint: .isDirectory) }
 
-    /// Copies a database into its extension's Backups folder and drops the oldest copies.
+    /// Copies a database into its extension's Backups folder and drops the oldest copies. A
+    /// damaged one isn't worth a copy: it throws, and the copies there are stay.
     @discardableResult
     public func backUp(_ spec: DatabaseSpec, of owner: String, reason: String = "manual", now: Date = .now) throws -> URL {
-        try copy(spec, of: owner, reason: reason, keep: spec.copies, now: now)
+        let made = try copy(spec, of: owner, reason: reason, keep: spec.copies, now: now)
+        guard Self.isSound(made) else {
+            Self.remove(made)
+            throw DatabaseError.damaged
+        }
+        return made
     }
 
     /// The same, saying how many copies to keep. The version it was at is noted with it: a
@@ -177,7 +183,8 @@ public struct DatabaseFiles: Sendable {
     }
 
     /// Copies any SQLite file to "<folder>/<name>-<date>-<reason>.<ext>" and drops the oldest
-    /// copies of that name. Dash's own store is copied this way too.
+    /// copies of that name, unless the new one is damaged: an older one may be the last that's
+    /// good. Dash's own store is copied this way too.
     @discardableResult
     public static func backUp(_ source: URL, named name: String, into folder: URL, reason: String, keep: Int, now: Date = .now) throws -> URL {
         // Two in one second: the second doesn't take the first's place.
@@ -187,15 +194,23 @@ public struct DatabaseFiles: Sendable {
             number += 1
         }
         try SQLDatabase(url: source, readOnly: true).copy(to: destination)
-        for old in copies(of: name, in: folder, extension: source.pathExtension).dropFirst(keep) { remove(old.url) }
+        let made = copies(of: name, in: folder, extension: source.pathExtension)
+        if made.count > keep, isSound(destination) { for old in made.dropFirst(keep) { remove(old.url) } }
         return destination
+    }
+
+    /// Whether SQLite finds a file whole: copying a damaged one copies the damage.
+    private static func isSound(_ url: URL) -> Bool {
+        guard let result = try? SQLDatabase(url: url, readOnly: true).value("PRAGMA quick_check(1)") else { return false }
+        return result == .text("ok")
     }
 
     /// The copy made before a database's tables change. A change that keeps failing, launch after
     /// launch, makes one copy, not one each time (which would push the older ones out).
     private func backUpBeforeChange(_ spec: DatabaseSpec, of owner: String, from version: Int) throws {
         if let made = record(spec.name, of: owner)?.changing, Self.exists(backupsFolder(of: owner).appending(path: made)) { return }
-        let copy = try backUp(spec, of: owner, reason: "v\(version)")
+        // Kept even when it's damaged: it's what there was before the change.
+        let copy = try copy(spec, of: owner, reason: "v\(version)", keep: spec.copies)
         update(spec.name, of: owner) { $0.changing = copy.lastPathComponent }
     }
 
@@ -240,9 +255,7 @@ public struct DatabaseFiles: Sendable {
     /// When it fails, the database and its copies are what they were.
     public func restore(_ backup: URL, _ spec: DatabaseSpec, of owner: String, current: ExtensionDatabase?) throws -> Bool {
         let copy = try SQLDatabase(url: backup, readOnly: true)
-        guard case .text("ok") = try copy.value("PRAGMA quick_check(1)") else {
-            throw DatabaseError.invalid("This copy is damaged; try another one.")
-        }
+        guard Self.isSound(backup) else { throw DatabaseError.invalid("This copy is damaged; try another one.") }
         let version = spec.isSQL ? try copy.version : record(spec.name, of: owner)?.copies?[backup.lastPathComponent] ?? 0
         guard version <= spec.version else { throw DatabaseError.newer(stored: version, supported: spec.version) }
         if let sql = current?.sql, case .sql(let migrations) = spec.engine {

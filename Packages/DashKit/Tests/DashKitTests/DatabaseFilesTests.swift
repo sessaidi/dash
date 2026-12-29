@@ -177,6 +177,47 @@ struct DatabaseFilesTests {
         #expect(files.backups(other, of: "acme").count == 1)
     }
 
+    /// Overwrites a page in the middle of the file, as a failing disk would: it still opens.
+    func damage(_ url: URL) throws {
+        try SQLDatabase(url: url).execute("PRAGMA journal_mode = DELETE")
+        let file = try FileHandle(forUpdating: url)
+        defer { try? file.close() }
+        let pages = try file.seekToEnd() / 4096
+        try file.seek(toOffset: pages / 2 * 4096)
+        try file.write(contentsOf: Data(repeating: 0xAB, count: 4096))
+    }
+
+    @Test func damagedCopiesNeverPushOutGoodOnes() throws {
+        defer { cleanUp() }
+        let spec = DatabaseSpec.owned(migrations: Self.notes), start = Date(timeIntervalSince1970: 1_700_000_000)
+        try withDatabase(spec) { try #require($0.sql).run("INSERT INTO notes VALUES (?)", each: (0..<2000).map { [.text("note \($0)")] }) }
+        for day in 0..<3 { try files.backUp(spec, of: "acme", now: start.addingTimeInterval(Double(day) * 86_400)) }
+        let good = files.backups(spec, of: "acme").map(\.url)
+        try damage(files.url(spec, of: "acme"))
+        for day in 3..<8 {
+            #expect(throws: DatabaseError.damaged) { try files.backUp(spec, of: "acme", now: start.addingTimeInterval(Double(day) * 86_400)) }
+        }
+        #expect(files.backups(spec, of: "acme").map(\.url) == good)
+        // And one of them puts everything back.
+        #expect(try files.restore(try #require(good.first), spec, of: "acme", current: nil))
+        try withDatabase(spec) { #expect($0.counts().map(\.rows) == [2000]) }
+    }
+
+    @Test func aCopyBeforeAChangeIsKeptWithTheGoodOnesWhenDamaged() throws {
+        defer { cleanUp() }
+        let folder = root.appending(path: "Backups"), store = root.appending(path: "Dash.store"), start = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try autoreleasepool {
+            let database = try SQLDatabase(url: store)
+            try database.migrate(Self.notes)
+            try database.run("INSERT INTO notes VALUES (?)", each: (0..<2000).map { [.text("note \($0)")] })
+        }
+        try DatabaseFiles.backUp(store, named: "Dash", into: folder, reason: "good", keep: 1, now: start)
+        try damage(store)
+        try DatabaseFiles.backUp(store, named: "Dash", into: folder, reason: "damaged", keep: 1, now: start.addingTimeInterval(60))
+        #expect(DatabaseFiles.copies(of: "Dash", in: folder, extension: "store").count == 2)
+    }
+
     @Test func aSpecCanKeepFewerCopies() throws {
         defer { cleanUp() }
         let spec = DatabaseSpec.owned(migrations: Self.notes).keeping(copies: 1)

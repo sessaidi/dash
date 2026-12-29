@@ -30,6 +30,8 @@ public enum DatabaseError: LocalizedError, Sendable, Equatable {
     case newer(stored: Int, supported: Int)
     /// A step of the schema failed and was undone.
     case migration(version: Int, String)
+    /// SQLite finds the file damaged, so it wasn't copied: older copies may be the good ones.
+    case damaged
     /// A name with characters a file name can't have, migrations out of order…
     case invalid(String)
 
@@ -38,6 +40,7 @@ public enum DatabaseError: LocalizedError, Sendable, Equatable {
         case .newer(let stored, let supported):
             "This database is at version \(stored), made by a newer version of the extension, which knows up to \(supported). Update the extension."
         case .migration(let version, let reason): "Updating the database to version \(version) failed: \(reason)"
+        case .damaged: "The database is damaged, so no copy was made and the older ones were kept. Restore one of them."
         case .invalid(let reason): reason
         }
     }
