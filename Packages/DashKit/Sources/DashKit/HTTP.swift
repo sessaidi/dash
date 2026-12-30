@@ -33,12 +33,21 @@ public enum HTTP {
     public static func send(_ request: URLRequest, service: String, session: URLSession = .shared) async throws -> (Data, HTTPURLResponse) {
         try NetworkObserver.observe?(request)
         let started = Date()
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RedirectGuard.shared)
         guard let http = response as? HTTPURLResponse else { throw HTTPError(service: service, status: 0, message: "No HTTP response") }
         HTTPTrace.record(request, status: http.statusCode, bytes: data.count, started: started, service: service)
         DashLog.debug("\(request.httpMethod ?? "GET") \(request.url?.host() ?? "")\(request.url?.path() ?? "") → \(http.statusCode) (\(data.count) bytes)", category: "http")
         try check(data, http, service: service)
         return (data, http)
+    }
+
+    /// Both addresses are the same server: same host and port over the same scheme (or http moved
+    /// to https). Only then do a request's headers follow a redirect.
+    public static func sameServer(_ first: URL, _ second: URL) -> Bool {
+        func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "http" ? 80 : 443) }
+        guard let host = first.host()?.lowercased(), host == second.host()?.lowercased(),
+              let from = first.scheme?.lowercased(), let to = second.scheme?.lowercased() else { return false }
+        return from == to ? port(first) == port(second) : from == "http" && to == "https" && port(first) == 80 && port(second) == 443
     }
 
     /// Throws `HTTPError` for non-2xx responses (304 passes).
@@ -62,6 +71,28 @@ public enum HTTP {
         if let body {
             request.httpBody = try body.data()
             request.setValue("application/json", forHTTPHeaderField: "content-type")
+        }
+        return request
+    }
+}
+
+/// Keeps credentials on the server they're for. URLSession copies a request's headers onto the
+/// redirect it follows, whatever the host: a token header (`PRIVATE-TOKEN`, `DD-API-KEY`…) would
+/// go wherever an answer points. On another server only headers that say nothing about the account
+/// are kept, and a request that isn't a plain read isn't repeated there.
+final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = RedirectGuard()
+    private static let harmless: Set<String> = ["accept", "accept-encoding", "accept-language", "user-agent", "range"]
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        guard let from = task.originalRequest?.url, let to = request.url else { return nil }
+        if HTTP.sameServer(from, to) { return request }
+        // Judged on what was sent: URLSession turns some redirected POSTs into GETs.
+        guard ["GET", "HEAD"].contains(task.originalRequest?.httpMethod?.uppercased() ?? "GET") else { return nil }
+        var request = request
+        for name in (request.allHTTPHeaderFields ?? [:]).keys where !Self.harmless.contains(name.lowercased()) {
+            request.setValue(nil, forHTTPHeaderField: name)
         }
         return request
     }
