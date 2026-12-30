@@ -201,6 +201,9 @@ final class ExtensionHost: ExtensionContext {
         }
     }
 
+    /// An extension's name, on or off; its id when it isn't installed.
+    func name(ofExtension id: String) -> String { extensions.first { $0.id == id }?.name ?? id }
+
     /// Features built on an integration (required or optional).
     func features(using integrationID: String) -> [any DashExtension] {
         extensions.filter { $0.requires.contains(integrationID) || $0.optional.contains(integrationID) }

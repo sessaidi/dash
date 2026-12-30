@@ -422,12 +422,16 @@ extension ExtensionContext {
         extensions.lazy.compactMap { $0 as? T }.first
     }
 
+    /// An integration that's turned on. One the user turned off isn't given to anyone (DashKit
+    /// 2.9): its account is out of use until it's back on. To name it or show its state, look it
+    /// up in `extensions`.
     public func integration(_ id: String) -> (any Integration)? {
-        extensions.lazy.compactMap { $0 as? any Integration }.first { $0.id == id && $0.layer == .integration }
+        extensions.lazy.compactMap { $0 as? any Integration }.first { $0.id == id && $0.layer == .integration && self.isEnabled($0) }
     }
 
+    /// The same by type.
     public func integration<T: Integration>(_ type: T.Type) -> T? {
-        extensions.lazy.compactMap { $0 as? T }.first
+        extensions.lazy.compactMap { $0 as? T }.first { self.isEnabled($0) }
     }
 
     /// Shorthand for `activity.emit` with this extension as the source.

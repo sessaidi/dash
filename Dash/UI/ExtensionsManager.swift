@@ -93,7 +93,7 @@ struct ExtensionDetail: View {
                     ConnectionStatusLabel(integration.connectionState).font(.callout)
                 } else {
                     let missing = host.unmetRequirements(of: item)
-                    Text(!host.isEnabled(item) ? "Turned off" : missing.isEmpty ? "Ready" : "Needs \(missing.map { host.integration($0)?.name ?? $0 }.joined(separator: ", "))")
+                    Text(!host.isEnabled(item) ? "Turned off" : missing.isEmpty ? "Ready" : "Needs \(missing.map(host.name(ofExtension:)).joined(separator: ", "))")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }

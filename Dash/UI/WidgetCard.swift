@@ -54,7 +54,7 @@ struct WidgetCard: View {
                     StateView(.empty(title: "\(owner.name) is turned off", systemImage: "power", message: "Turn it on in Settings › Features."),
                               action: ("Open Settings", { host.openManager(owner.id) }))
                 } else if let owner = host.owner(ofWidget: widget.kind), case let missing = host.unmetRequirements(of: owner), !missing.isEmpty {
-                    StateView(.needsConnection(names: missing.map { host.integration($0)?.name ?? $0 }),
+                    StateView(.needsConnection(names: missing.map(host.name(ofExtension:))),
                               action: ("Connect…", { host.openManager(missing[0]) }))
                 } else if let type {
                     type.content(host.dashboard.configBinding(for: widget), context)
