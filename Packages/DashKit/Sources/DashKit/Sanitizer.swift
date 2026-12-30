@@ -131,9 +131,12 @@ public enum Sanitizer {
             return .array(cleaned)
         case .object(let fields):
             var cleaned = [String: JSONValue](minimumCapacity: fields.count)
+            let namedSecret = namesSecret(fields)
             for (key, field) in fields {
                 let secret: Bool
-                if let known = secretNames[key] {
+                if namedSecret, key == "value" || key == "Value" {
+                    secret = true
+                } else if let known = secretNames[key] {
                     secret = known
                 } else {
                     secret = isSecretName(key)
@@ -147,6 +150,15 @@ public enum Sanitizer {
             }
             return .object(cleaned)
         default: return value
+        }
+    }
+
+    /// A name kept beside its value says whether the value is secret: a container's
+    /// `{"name": "DB_PASSWORD", "value": …}`, a CI variable's `{"key": "DEPLOY_TOKEN", "value": …}`.
+    private static func namesSecret(_ fields: [String: JSONValue]) -> Bool {
+        guard fields["value"]?.string != nil || fields["Value"]?.string != nil else { return false }
+        return ["name", "key", "Name", "Key"].contains { field in
+            fields[field]?.string?.split(separator: "/").contains { isSecretName(String($0)) } == true
         }
     }
 
