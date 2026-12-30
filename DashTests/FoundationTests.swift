@@ -193,9 +193,15 @@ struct HotInstallTests {
         let host = try ExtensionHost(settings: AppSettings(defaults: UserDefaults(suiteName: "dash-tests-\(UUID())")!),
                                      extensions: ExtensionHost.builtInExtensions(), inMemory: true)
         let before = ObjectIdentifier(host.container)
-        try host.addHotLoaded([FakeIntegration(id: "github", connected: true)])
+        // Its own id: a new plugin arrives turned off, and that setting is every test host's.
+        let arrived = FakeIntegration(id: "hot-integration", connected: true)
+        try host.addHotLoaded([arrived])
         #expect(ObjectIdentifier(host.container) == before)
-        #expect(host.integration("github") != nil)
+        // Nobody gets its account until the user turns it on.
+        #expect(host.extensions.contains { $0.id == "hot-integration" } && host.integration("hot-integration") == nil)
+        #expect(host.name(ofExtension: "hot-integration") == arrived.name && host.name(ofExtension: "missing") == "missing")
+        host.setEnabled(arrived, true)
+        #expect(host.integration("hot-integration") != nil)
     }
 }
 
