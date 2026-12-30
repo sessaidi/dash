@@ -85,6 +85,8 @@ public struct ActionExecutor {
     public let undo: (@MainActor (_ input: JSONValue, _ before: JSONValue, _ result: JSONValue) -> ActionUndo?)?
     /// Runs it and returns what changed (an id, a URL…).
     public let run: @MainActor (JSONValue) async throws -> JSONValue
+    /// Settles the input when the action is asked for (DashKit 2.9): see `resolving(_:)`.
+    public private(set) var resolve: (@MainActor (JSONValue) throws -> JSONValue)?
 
     public init(id: String, title: String, summary: String, properties: [String: JSONValue] = [:], required: [String] = [],
                 effect: ActionEffect = .remoteWrite, risk: ActionRisk = .low, idempotent: Bool = false,
@@ -109,6 +111,19 @@ public struct ActionExecutor {
 
     /// The integration that runs it: the id's first part ("atlassian").
     public var integration: String { String(id.split(separator: ".").first ?? "") }
+
+    /// The same action, with its input settled once, when it's asked for: before the approval card
+    /// is drawn, anything is stored or anything runs (DashKit 2.9).
+    ///
+    /// Use it to write down what would otherwise be looked up later (the cluster, account or
+    /// folder in use now), so that what runs is what the card showed even if the user switches in
+    /// between, and Undo goes back to the same place. Use it to check and normalize the input too:
+    /// when it throws, nothing is queued. It can't call the service: nobody has approved anything yet.
+    public func resolving(_ resolve: @escaping @MainActor (JSONValue) throws -> JSONValue) -> ActionExecutor {
+        var copy = self
+        copy.resolve = resolve
+        return copy
+    }
 }
 
 // MARK: - The queue's records
@@ -300,8 +315,9 @@ public final class ActionQueue {
             throw ToolError("Nothing runs “\(request.action)”. Available: \(executors().map(\.id).joined(separator: ", ")).")
         }
         let held = executor.effect == .remoteWrite && !request.requester.isUser
-        var record = ActionRecord(action: executor.id, input: request.input, target: executor.target(request.input),
-                                  summary: request.summary ?? executor.describe(request.input), requester: request.requester,
+        let input = try executor.resolve?(request.input) ?? request.input
+        var record = ActionRecord(action: executor.id, input: input, target: executor.target(input),
+                                  summary: request.summary ?? executor.describe(input), requester: request.requester,
                                   cause: request.cause, effect: executor.effect, risk: executor.risk,
                                   status: held ? .awaitingApproval : .queued, maxAttempts: maxAttempts)
         insert(record)
