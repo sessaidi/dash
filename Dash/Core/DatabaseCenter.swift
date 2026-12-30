@@ -25,6 +25,8 @@ final class DatabaseCenter {
     /// Bumped when a database opens: views drawn before then take its container.
     private var openings = 0
     @ObservationIgnored private var readers: [String: ExtensionDatabase] = [:]
+    /// What views query while their database isn't open, by extension (`emptyContainer`).
+    @ObservationIgnored private var empties: [String: ModelContainer] = [:]
 
     /// Where integrations kept their tables before DashKit 2.8 ("<extension>.store"). They're
     /// copies of what was fetched, so once an integration's mirror is open its old file goes.
@@ -54,6 +56,12 @@ final class DatabaseCenter {
                 if open[Self.key(spec.name, item)] == nil { _ = try? register(result, spec, of: item) }
             }
         }
+    }
+
+    /// Opens an extension's databases before it starts while Dash runs: a plugin just loaded, or one
+    /// turned on that was off at launch.
+    func openNow(_ owner: any DashExtension) {
+        for spec in owner.databases { _ = try? database(spec.name, of: owner) }
     }
 
     func database(_ name: String, of owner: any DashExtension) throws -> ExtensionDatabase {
@@ -113,6 +121,22 @@ final class DatabaseCenter {
             if let container = open[Self.key(spec.name, owner)]?.container { return container }
         }
         return nil
+    }
+
+    /// An empty store with the tables an extension's views query, for when its database isn't open
+    /// (it's turned off, or the file can't be read). nil when it declares none. `@Query` on a store
+    /// without its table closes Dash at that store's next save, so Dash's own can't stand in.
+    func emptyContainer(for owner: any DashExtension) -> ModelContainer? {
+        guard let spec = owner.databases.first(where: { !$0.models.isEmpty }) else { return nil }
+        if let known = empties[owner.id] { return known }
+        let made = (try? DatabaseFiles.openInMemory(spec, of: owner.id)).flatMap { ExtensionDatabase($0).container }
+        empties[owner.id] = made
+        return made
+    }
+
+    /// Why an extension's databases aren't all open, nil when they are (or weren't tried).
+    func failure(of owner: any DashExtension) -> String? {
+        owner.databases.lazy.compactMap { self.failures[Self.key($0.name, owner)] }.first
     }
 
     // MARK: Settings

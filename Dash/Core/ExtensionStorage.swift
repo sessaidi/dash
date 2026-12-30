@@ -11,9 +11,10 @@ extension ExtensionHost {
         item.models.map { model in (String(describing: model), count(model)) }
     }
 
-    /// The container an extension's views query with `@Query`: its own database's, or Dash's store.
+    /// The container an extension's views query with `@Query`: its own database's (an empty one
+    /// while it isn't open), or Dash's store when it has none.
     func container(for item: (any DashExtension)?) -> ModelContainer {
-        item.flatMap(databases.container) ?? container
+        item.flatMap { databases.container(for: $0) ?? databases.emptyContainer(for: $0) } ?? container
     }
 
     private func count<T: PersistentModel>(_ type: T.Type) -> Int {
