@@ -101,9 +101,10 @@ struct IntegrationSafetyTests {
         #expect(try RequestTarget("/pods/web%252Fproxy").segments == ["pods", "web", "proxy"])
         #expect(try RequestTarget("/projects/acme%2Fapi/tags").segments == ["projects", "acme", "api", "tags"])
         #expect(try RequestTarget("/a/100%25").segments == ["a", "100%"])
+        #expect(try RequestTarget("/branches/fix%2F%23123/").segments == ["branches", "fix", "#123"])
     }
 
-    @Test(arguments: ["pods", "//evil.test/x", "https://evil.test/x", "/a/../b", "/a/%2e%2e/b", "/a/%252e%252e/b", "/a/.", "/a#b", "/a%0Ab", "/a%23b/%3Fc=d/..%2f"])
+    @Test(arguments: ["pods", "//evil.test/x", "https://evil.test/x", "/a/../b", "/a/%2e%2e/b", "/a/%252e%252e/b", "/a/.", "/a#b", "/namespaces//secrets", "/namespaces/%2Fsecrets", "/a%5Cb", "/a%0Ab", "/a%23b/%3Fc=d/..%2f"])
     func anAmbiguousPathIsRefused(_ path: String) {
         #expect(throws: ToolError.self) { try RequestTarget(path) }
     }
@@ -111,7 +112,12 @@ struct IntegrationSafetyTests {
     // MARK: Actions settled when they're asked for
 
     private func queue(_ ran: @escaping @MainActor (JSONValue) -> Void, current: @escaping @MainActor () -> String) -> ActionQueue {
-        let executor = ActionExecutor(
+        let executor = executor(ran, current: current)
+        return ActionQueue(executors: { [executor] }, sleep: { _ in })
+    }
+
+    private func executor(_ ran: @escaping @MainActor (JSONValue) -> Void, current: @escaping @MainActor () -> String) -> ActionExecutor {
+        ActionExecutor(
             id: "acme.app.restart", title: "Restart", summary: "Restart an app.", idempotent: true,
             target: { "\($0["cluster"]?.string ?? "?")/\($0["name"]?.string ?? "?")" },
             undo: { input, _, _ in ActionUndo(action: "acme.app.restart", input: input) }
@@ -120,7 +126,6 @@ struct IntegrationSafetyTests {
                 guard input["name"]?.string?.isEmpty == false else { throw ToolError("Name an app.") }
                 return input["cluster"] == nil ? input.merging(["cluster": .string(current())]) : input
             }
-        return ActionQueue(executors: { [executor] }, sleep: { _ in })
     }
 
     @Test func anActionRunsOnWhatItWasProposedFor() async throws {
@@ -141,6 +146,40 @@ struct IntegrationSafetyTests {
             try await queue.submit(ActionRequest(action: "acme.app.restart", input: [:], requester: .dashii))
         }
         #expect(queue.records.isEmpty)
+    }
+
+    /// Records from before inputs were settled: they say nothing about where they were for.
+    @Test func anOldRecordNeverRunsOnWhatIsInUseNow() async throws {
+        let store = MemoryActionStore()
+        func old(_ status: ActionStatus, _ input: JSONValue) -> ActionRecord {
+            ActionRecord(action: "acme.app.restart", input: input, target: "api", summary: "Restart api", requester: .dashii, cause: nil,
+                         effect: .remoteWrite, risk: .low, status: status, maxAttempts: 3)
+        }
+        let waiting = old(.awaitingApproval, ["name": "api"]), failed = old(.failed, ["name": "api"])
+        var done = old(.done, ["name": "api"])
+        done.undo = ActionUndo(action: "acme.app.restart", input: ["name": "api"])
+        let complete = old(.awaitingApproval, ["name": "api", "cluster": "staging"])
+        for record in [waiting, failed, done, complete] { store.save(record) }
+
+        var ran: [JSONValue] = []
+        let queue = ActionQueue(store: store, executors: { [self.executor({ ran.append($0) }, current: { "production" })] }, sleep: { _ in })
+        #expect(await queue.approve(waiting.id)?.status == .failed)
+        #expect(await queue.retry(failed.id)?.status == .failed)
+        await #expect(throws: ToolError.self) { try await queue.undo(done.id) }
+        #expect(ran.isEmpty)
+        #expect(await queue.approve(complete.id)?.status == .done)
+        #expect(ran.map { $0["cluster"]?.string } == ["staging"])
+        // The mark survives being saved.
+        let settled = try await queue.submit(ActionRequest(action: "acme.app.restart", input: ["name": "api"], requester: .dashii))
+        #expect(try JSONDecoder().decode(ActionRecord.self, from: JSONEncoder().encode(settled)).settled == true)
+    }
+
+    @Test func anEscapedHostIsNeverAllowed() throws {
+        let google = IntegrationConnection(baseURL: try #require(URL(string: "https://www.googleapis.com")), hosts: [".googleapis.com"])
+        #expect(google.allows(try #require(URL(string: "https://run.googleapis.com/x"))))
+        for host in ["evil.test%2F.googleapis.com", "evil.test%23.googleapis.com", "evil.test%40x.googleapis.com"] {
+            #expect(!google.allows(try #require(URL(string: "https://\(host)/x"))), "\(host)")
+        }
     }
 
     // MARK: Turned off
@@ -164,6 +203,8 @@ struct IntegrationSafetyTests {
         #expect(cleaned[1]?["value"]?.string == Sanitizer.mask)
         #expect(cleaned[2]?["Value"]?.string == Sanitizer.mask)
         #expect(cleaned[3]?["value"] == "debug")
+        #expect(Sanitizer.clean(["secretName": "db", "TOKEN_TTL": "3600", "name": "TokenType", "value": "bearer"])
+            == ["secretName": "db", "TOKEN_TTL": "3600", "name": "TokenType", "value": "bearer"])
         #expect(cleaned[4]?["valueFrom"]?["secretKeyRef"]?["key"] == "url")
     }
 }
