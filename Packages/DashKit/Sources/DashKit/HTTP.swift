@@ -41,6 +41,13 @@ public enum HTTP {
         return (data, http)
     }
 
+    /// One request without `send`'s check of the status, for answers whose errors need reading (a
+    /// sign-in's `invalid_grant`): credentials stay on the server they're for here too.
+    public static func data(for request: URLRequest, session: URLSession = .shared) async throws -> (Data, URLResponse) {
+        try NetworkObserver.observe?(request)
+        return try await session.data(for: request, delegate: RedirectGuard.shared)
+    }
+
     /// Both addresses are the same server: same host and port over the same scheme (or http moved
     /// to https). Only then do a request's headers follow a redirect.
     public static func sameServer(_ first: URL, _ second: URL) -> Bool {
