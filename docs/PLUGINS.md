@@ -363,6 +363,11 @@ var executors: [ActionExecutor] {
   the user clicks Approve in Settings › Automation › Actions; a `.local` action runs at once.
   Dashii and agents propose with the `action_propose` tool; hooks with the "Queue an action"
   action (Flows).
+- **Settled when asked for**: a proposed action may run hours later. Add
+  `.resolving { input in … }` to write down whatever `run` would otherwise look up then (the
+  cluster, account or folder in use now) and to check and normalize the input. The card, the run
+  and Undo all use the settled input, so what runs is what the user approved; when it throws,
+  nothing is queued. It must not call the service.
 - **Retries**: passing errors (network, 429, 5xx) are tried up to 3 times with growing waits.
   Mark writes that are safe to repeat `idempotent: true`; others stop after an error that may
   mean the request landed (a timeout, a dropped connection, 500, 504), and the record says so.
@@ -506,6 +511,14 @@ DashKit 2.8 added databases for extensions: `DashExtension.databases`, `Database
 `DatabaseError`. `Ingestor` became a module of DashKit, with `IngestDatabase(_:)` over a declared
 database: drop the `Packages/Ingestor` package from `project.yml` and keep `import Ingestor`.
 Plugins that use either need `2.8.0`; `models` still works.
+
+DashKit 2.9 added guards every integration shares. `ActionExecutor.resolving(_:)` settles an
+action's input when it's asked for (see Actions). `RequestTarget` reads a raw API path the way a
+server would, escapes undone: check its `segments` and `query`, never the text. `HTTP.send` drops
+credentials when a redirect leaves the server (`HTTP.sameServer(_:_:)`) and doesn't repeat a write
+there. `host.integration(_:)` returns only integrations that are turned on; look in
+`host.extensions` for one that may be off. `Sanitizer` masks a `value` whose `name` or `key` says
+it's secret. Plugins that use the new API need `2.9.0`; the rest applies to every plugin.
 
 A new **major** version may break the API. Dash refuses a plugin built for another major (the
 user is told to update it from the Marketplace) and one needing a newer minor than it has. Set
