@@ -169,6 +169,8 @@ public enum Sanitizer {
         let lower = parts.joined(separator: "_")
         if ["author", "authors", "authored", "authored_at", "auth_type", "authorization_url"].contains(lower) { return false }
         if parts.contains(where: { ["count", "counts", "limit", "budget", "usage", "used"].contains($0) }) { return false }
+        // About a secret, not one: "secretName", "TOKEN_TTL", "TokenType", "SecretScanning".
+        if parts.count > 1, ["name", "names", "ttl", "type", "expiry", "expiration", "scanning"].contains(parts.last) { return false }
         if parts.last == "tokens", parts.contains(where: { ["max", "input", "output", "total", "prompt", "completion", "cache"].contains($0) }) { return false }
         // A paging cursor ("nextPageToken", "page_token", "continuationToken") must reach the
         // next request as sent: masked, the next page is asked for with "[REDACTED]".
