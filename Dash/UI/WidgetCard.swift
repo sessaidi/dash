@@ -56,6 +56,8 @@ struct WidgetCard: View {
                 } else if let owner = host.owner(ofWidget: widget.kind), case let missing = host.unmetRequirements(of: owner), !missing.isEmpty {
                     StateView(.needsConnection(names: missing.map(host.name(ofExtension:))),
                               action: ("Connect…", { host.openManager(missing[0]) }))
+                } else if let owner = host.owner(ofWidget: widget.kind), let failure = host.databases.failure(of: owner) {
+                    StateView(.failed(title: "\(owner.name)’s database isn’t open", message: failure), action: ("Open Settings", { host.openManager(owner.id) }))
                 } else if let type {
                     type.content(host.dashboard.configBinding(for: widget), context)
                         .modelContainer(host.container(for: host.owner(ofWidget: widget.kind)))
