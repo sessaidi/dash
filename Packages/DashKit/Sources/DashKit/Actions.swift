@@ -194,6 +194,9 @@ public struct ActionRecord: Identifiable, Codable, Hashable, Sendable {
     public var undoneBy: UUID?
     /// The record this one undoes, so a reversal that failed and is retried still marks it undone.
     public var undoes: UUID?
+    /// Its input was settled when it was asked for (`ActionExecutor.resolving`). Records from
+    /// before DashKit 2.9, or from a plugin that didn't settle its actions yet, don't say so.
+    public internal(set) var settled: Bool?
 
     public init(id: UUID = UUID(), action: String, input: JSONValue, target: String, summary: String, requester: ActionRequester,
                 cause: String?, effect: ActionEffect, risk: ActionRisk, status: ActionStatus, maxAttempts: Int, createdAt: Date = .now) {
@@ -320,6 +323,7 @@ public final class ActionQueue {
                                   summary: request.summary ?? executor.describe(input), requester: request.requester,
                                   cause: request.cause, effect: executor.effect, risk: executor.risk,
                                   status: held ? .awaitingApproval : .queued, maxAttempts: maxAttempts)
+        record.settled = executor.resolve == nil ? nil : true
         insert(record)
         if held {
             activity?.emit("action.awaiting", source: executor.integration, title: "\(request.requester.label) proposes: \(record.summary)",
@@ -341,10 +345,27 @@ public final class ActionQueue {
             update(record)
             return record
         }
+        guard record.settled == true || Self.isSettled(record.input, for: executor) else {
+            record.status = .failed
+            record.error = Self.askAgain
+            record.finishedAt = .now
+            update(record)
+            return record
+        }
         record.status = .queued
         update(record)
         return await run(record, with: executor)
     }
+
+    /// Whether an input kept from before an executor settled them would run as it was shown:
+    /// settling it now changes nothing. Otherwise it would be the cluster in use today that's
+    /// filled in, not the one it was for.
+    private static func isSettled(_ input: JSONValue, for executor: ActionExecutor) -> Bool {
+        guard let resolve = executor.resolve else { return true }
+        return (try? resolve(input)) == input
+    }
+
+    private static let askAgain = "This was asked for before Dash recorded everything it needs to run exactly what was shown. Ask for it again."
 
     public func reject(_ id: UUID) {
         guard var record = record(id), record.status == .awaitingApproval else { return }
@@ -365,6 +386,11 @@ public final class ActionQueue {
     @discardableResult
     public func retry(_ id: UUID) async -> ActionRecord? {
         guard var record = record(id), record.status == .failed, let executor = executor(record.action) else { return nil }
+        guard record.settled == true || Self.isSettled(record.input, for: executor) else {
+            record.error = Self.askAgain
+            update(record)
+            return record
+        }
         record.attempts = 0
         record.error = nil
         // The state may have changed since the first try: undo must restore what this run changes.
@@ -384,6 +410,9 @@ public final class ActionQueue {
     @discardableResult
     public func undo(_ id: UUID) async throws -> ActionRecord {
         guard var record = record(id), record.canUndo, let undo = record.undo else { throw ToolError("This action can't be undone.") }
+        if record.settled != true, let executor = executor(undo.action), !Self.isSettled(undo.input, for: executor) {
+            throw ToolError("This was done before Dash recorded everything Undo needs to go back to the same place. Reverse it by hand.")
+        }
         var reversed = try await submit(ActionRequest(action: undo.action, input: undo.input, requester: .user,
                                                       cause: "Undo of \(record.summary)"))
         reversed.undoes = record.id
