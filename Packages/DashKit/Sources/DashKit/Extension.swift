@@ -176,7 +176,8 @@ public struct IntegrationConnection: Sendable {
 
     /// True if a full URL stays on this account's hosts.
     public func allows(_ url: URL) -> Bool {
-        guard url.scheme == "https", let host = url.host() else { return false }
+        // An escaped host ("evil.test%2F.googleapis.com") ends one way here and may lead elsewhere.
+        guard url.scheme == "https", let host = url.host(), !host.contains("%") else { return false }
         // "googleapis.com" allows googleapis.com and its subdomains, never "evilgoogleapis.com".
         return host == baseURL.host() || hosts.contains { allowed in
             let domain = allowed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
