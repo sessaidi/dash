@@ -456,14 +456,8 @@ final class MarketplaceFeature: DashExtension {
         Self.pluginInstalls[id] = nil
     }
 
-    /// Starts a fresh Dash and quits this one, so installed plugins load.
-    func relaunch() {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
-    }
+    /// Quits this Dash and opens it again, so installed plugins load.
+    func relaunch() throws { try Relaunch.now() }
 
     // MARK: Claude tools
 
@@ -579,7 +573,9 @@ private struct MarketplaceView: View {
             if marketplace.needsRelaunch {
                 SettingsGroup("Relaunch") {
                     SettingsRow("A loaded plugin was updated or removed", "Relaunch Dash to finish.") {
-                        Button("Relaunch Now") { marketplace.relaunch() }.buttonStyle(.borderedProminent)
+                        Button("Relaunch Now") {
+                            do { try marketplace.relaunch() } catch { self.error = error.localizedDescription }
+                        }.buttonStyle(.borderedProminent)
                     }
                 }
             }
